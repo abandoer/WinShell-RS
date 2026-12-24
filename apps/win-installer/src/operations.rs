@@ -150,17 +150,6 @@ fn preflight_install(
     if files.is_empty() {
         return Err("所选组件没有可安装文件".to_string());
     }
-    let missing: Vec<&str> = files
-        .iter()
-        .copied()
-        .filter(|name| !payload::has_payload(name))
-        .collect();
-    if !missing.is_empty() {
-        return Err(format!(
-            "安装包缺少嵌入文件：{}；请运行 scripts/build-installer.ps1 重新构建安装器",
-            missing.join("、")
-        ));
-    }
     // Failing closed on a corrupt manifest before creating a restore point or
     // touching files prevents leaving files the uninstaller cannot track.
     // An existing manifest with active takeover is a supported upgrade case:
@@ -184,6 +173,21 @@ fn preflight_install(
         .map(|name| (*name).to_string())
         .collect();
     takeover_selection.validate_features(&merged_files)?;
+
+    // Check the embedded payload last: manifest and selection errors are more
+    // actionable and must not be shadowed by a bare workspace build that has
+    // not staged `target/installer-payload` yet.
+    let missing: Vec<&str> = files
+        .iter()
+        .copied()
+        .filter(|name| !payload::has_payload(name))
+        .collect();
+    if !missing.is_empty() {
+        return Err(format!(
+            "安装包缺少嵌入文件：{}；请运行 scripts/build-installer.ps1 重新构建安装器",
+            missing.join("、")
+        ));
+    }
 
     if !takeover_selection.is_empty() {
         let state_dir = takeover::state_dir();
@@ -653,6 +657,21 @@ mod tests {
         )
         .unwrap();
         save_manifest(&dir, &existing).unwrap();
+        // A bare workspace test build (`cargo test` without a staged
+        // `target/installer-payload`) cannot embed taskmgr.exe; only assert the
+        // payload guard in that case. Full upgrade behaviour is exercised when
+        // the payload is present (as in scripts/build-installer.ps1 output).
+        if !payload::has_payload("win-taskmgr.exe") {
+            let err = preflight_install(
+                &[ComponentId::Taskmgr],
+                dir.to_string_lossy().as_ref(),
+                &TakeoverSelection::none(),
+            )
+            .unwrap_err();
+            assert!(err.contains("缺少嵌入文件"), "unexpected: {err}");
+            let _ = std::fs::remove_dir_all(&dir);
+            return;
+        }
         // The same directory with active takeover used to be rejected before
         // restore-point creation; it is now accepted as an upgrade and returns
         // the existing manifest so the caller can restore first.

@@ -5750,6 +5750,7 @@ mod tests {
             assert!(count > 5, "expected full item menu, got {count} items");
 
             let mut copy_path_id = None;
+            let mut labels = Vec::new();
             for pos in 0..count {
                 let mut buf = [0u16; 256];
                 let len = GetMenuStringW(menu, pos as u32, Some(&mut buf), MENU_ITEM_FLAGS(0x400));
@@ -5757,14 +5758,27 @@ mod tests {
                     continue;
                 }
                 let label = String::from_utf16_lossy(&buf[..len as usize]);
-                if label.contains("复制文件地址") || label.contains("Copy as path") {
+                labels.push(label.clone());
+                // Labels are localized and may contain a mnemonic '&' or a
+                // trailing accelerator, so normalise before matching.
+                let plain: String = label
+                    .chars()
+                    .filter(|ch| *ch != '&')
+                    .collect::<String>()
+                    .to_lowercase();
+                if plain.contains("复制文件地址")
+                    || plain.contains("复制为路径")
+                    || plain.contains("copy as path")
+                {
                     copy_path_id = Some(GetMenuItemID(menu, pos));
                     break;
                 }
             }
             let _ = DestroyMenu(menu);
 
-            let cmd = copy_path_id.expect("menu should expose 复制文件地址 / Copy as path");
+            let cmd = copy_path_id.unwrap_or_else(|| {
+                panic!("menu should expose 复制文件地址 / Copy as path; got: {labels:?}")
+            });
             let previous = read_unicode_clipboard();
             // Like the production `present_shell_context_menu`, the owner must
             // be a real window on this thread; passing a null HWND makes Shell
