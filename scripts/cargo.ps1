@@ -6,11 +6,17 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 # The workspace uses the Rust 1.100.1 GNU toolchain (see rust-toolchain.toml and the
 # per-directory rustup override). `rustc --print sysroot` resolves the active
 # toolchain honouring both.
-$sysroot = (& rustc --print sysroot | Select-Object -First 1)
-if ($LASTEXITCODE -ne 0 -or -not $sysroot) {
-    Write-Error 'rustc not found; install the Rust GNU toolchain first.'
+# Capture the whole output first: piping straight into `Select-Object -First 1`
+# can stop the pipeline early and leave $LASTEXITCODE unset on some PowerShell
+# versions, which made this guard fail on fresh CI runners.
+$rustcRaw = & rustc --print sysroot 2>&1
+$rustcExit = $LASTEXITCODE
+$sysroot = ($rustcRaw | Where-Object { $_.ToString().Trim() } | Select-Object -First 1)
+if ($rustcExit -ne 0 -or -not $sysroot) {
+    Write-Error "rustc not found; install the Rust GNU toolchain first. (exit=$rustcExit sysroot='$sysroot')"
     exit 1
 }
+$sysroot = $sysroot.ToString().Trim()
 $selfContained = Join-Path $sysroot 'lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained'
 if ((Test-Path -LiteralPath $selfContained) -and ($env:PATH -notlike "*$selfContained*")) {
     $env:PATH = "$selfContained;$env:PATH"
