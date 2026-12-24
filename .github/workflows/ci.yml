@@ -39,20 +39,28 @@ jobs:
           rustup run 1.100.1-x86_64-pc-windows-gnu cargo clippy --version
           rustup run 1.100.1-x86_64-pc-windows-gnu rustfmt --version
 
-      # The 1.100 GNU toolchain no longer bundles `as` / `windres` (needed by
-      # dlltool and embed-resource). Copy the missing binutils from 1.99.1, the
-      # last GNU toolchain that shipped them — same fix as the local setup.
-      - name: Restore GNU binutils (as / windres) for Rust 1.100.1
+      # The 1.100.1 GNU toolchain's bundled rust-mingw lacks assembler and
+      # resource-compiler tools (`as`, `windres`, `ar`) that dlltool and
+      # embed-resource need. On the runner install MSYS2 binutils, put them on
+      # PATH, and copy the tool executables next to the bundled dlltool (which
+      # spawns `as` from its own directory).
+      - name: Provide GNU binutils (as / windres / ar) for Rust 1.100.1
         run: |
-          rustup toolchain install 1.99.1-x86_64-pc-windows-gnu --profile minimal
-          $src = "$env:USERPROFILE\.rustup\toolchains\1.99.1-x86_64-pc-windows-gnu\lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained"
+          $pacman = 'C:\msys64\usr\bin\pacman.exe'
+          if (-not (Test-Path -LiteralPath $pacman)) { throw 'MSYS2 pacman not found on runner' }
+          & $pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-binutils
+          if ($LASTEXITCODE -ne 0) { throw 'pacman failed to install mingw-w64-ucrt-x86_64-binutils' }
+          $bin = 'C:\msys64\ucrt64\bin'
           $dst = "$env:USERPROFILE\.rustup\toolchains\1.100.1-x86_64-pc-windows-gnu\lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained"
-          Get-ChildItem -LiteralPath $src -File | Where-Object { -not (Test-Path -LiteralPath (Join-Path $dst $_.Name)) } | ForEach-Object {
-            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $dst $_.Name)
+          foreach ($name in 'as.exe', 'windres.exe', 'ar.exe', 'objcopy.exe', 'strip.exe', 'ranlib.exe') {
+            $srcFile = Join-Path $bin $name
+            if (-not (Test-Path -LiteralPath $srcFile)) { throw "$name not found in $bin" }
+            $dstFile = Join-Path $dst $name
+            if (-not (Test-Path -LiteralPath $dstFile)) { Copy-Item -LiteralPath $srcFile -Destination $dstFile }
           }
-          foreach ($tool in 'as.exe', 'windres.exe') {
-            if (-not (Test-Path -LiteralPath (Join-Path $dst $tool))) { throw "$tool missing from 1.100.1 self-contained binutils" }
-          }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+          $env:PATH = "$bin;$env:PATH"
+          & (Join-Path $dst 'as.exe') --version | Select-Object -First 1
 
       - name: Cache cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
