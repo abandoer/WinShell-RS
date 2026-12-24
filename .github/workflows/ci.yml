@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows / fmt / clippy / test / build
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Single source of truth is rust-toolchain.toml:
+      # 1.100.1-x86_64-pc-windows-gnu + rustfmt + clippy.
+      # Do not pin the toolchain in the workflow: dtolnay/rust-toolchain defaults
+      # to the MSVC host triple, which conflicts with the repository's GNU file.
+      - name: Install Rust toolchain from rust-toolchain.toml
+        run: |
+          rustup show
+          rustc --version
+          cargo clippy --version
+          rustfmt --version
+
+      # The 1.100 GNU toolchain no longer bundles `as` / `windres` (needed by
+      # dlltool and embed-resource). Copy the missing binutils from 1.99.1, the
+      # last GNU toolchain that shipped them — same fix as the local setup.
+      - name: Restore GNU binutils (as / windres) for Rust 1.100.1
+        run: |
+          rustup toolchain install 1.99.1-x86_64-pc-windows-gnu --profile minimal
+          $src = "$env:USERPROFILE\.rustup\toolchains\1.99.1-x86_64-pc-windows-gnu\lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained"
+          $dst = "$env:USERPROFILE\.rustup\toolchains\1.100.1-x86_64-pc-windows-gnu\lib\rustlib\x86_64-pc-windows-gnu\bin\self-contained"
+          Get-ChildItem -LiteralPath $src -File | Where-Object { -not (Test-Path -LiteralPath (Join-Path $dst $_.Name)) } | ForEach-Object {
+            Copy-Item -LiteralPath $_.FullName -Destination (Join-Path $dst $_.Name)
+          }
+          foreach ($tool in 'as.exe', 'windres.exe') {
+            if (-not (Test-Path -LiteralPath (Join-Path $dst $tool))) { throw "$tool missing from 1.100.1 self-contained binutils" }
+          }
+
+      - name: Cache cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      # Advisory only: this repository has legacy formatting and the current phase
+      # forbids a repository-wide `cargo fmt` rewrite. Keep the check visible in CI
+      # without blocking work until formatting is scheduled separately.
+      - name: rustfmt check (advisory)
+        continue-on-error: true
+        run: .\scripts\cargo.ps1 fmt --all -- --check
+
+      # Note: PowerShell 7.6 consumes the first standalone `--` passed to a script,
+      # so the extra `--` is required for cargo to receive `-- -D warnings`.
+      - name: clippy
+        run: .\scripts\cargo.ps1 clippy --workspace --all-targets -- -- -D warnings
+
+      - name: test
+        run: .\scripts\cargo.ps1 test --workspace --no-fail-fast
+
+      - name: build
+        run: .\scripts\cargo.ps1 build --workspace --all-targets

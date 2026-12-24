@@ -1,0 +1,25 @@
+# Rust 构建产物（不纳入版本管理）
+/target/
+**/target/
+
+# 临时日志与本地产物
+*.log
+*.tmp
+*.bak
+.vs/
+.idea/
+
+# 生成的安装器发布产物（由 scripts/build-installer.ps1 重建）
+/dist/
+
+# 隐藏桌面验证产物（日志 / 截图 / 编译出的夹具 exe / 临时夹具目录）
+# 只跟踪 verification 下的脚本与 C# 驱动源码，其余均可由脚本重建
+/verification/*.stdout.txt
+/verification/*.log.stdout.txt
+/verification/*.png
+/verification/*.exe
+/verification/*.txt
+/verification/*-fixture/
+/verification/align-fixture/
+/verification/hidden-recycle-dialog-*/
+/verification/hidden-start-audit-fixture/

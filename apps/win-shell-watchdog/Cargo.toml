@@ -1,0 +1,15 @@
+[package]
+name = "win-shell-watchdog"
+description = "Shell host watchdog: monitors the host process, restarts within budget, then restores system shell (drill-capable)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+win-shell-setup = { path = "../../crates/win-shell-setup" }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+    "Win32_UI_WindowsAndMessaging",
+] }

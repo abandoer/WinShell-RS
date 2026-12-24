@@ -1,0 +1,13 @@
+[package]
+name = "win-taskmgr"
+description = "Rust Task Manager (Win11 26H2 layout baseline): live processes, performance charts, details and material diagnostics."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+win-sysinfo = { path = "../../crates/win-sysinfo" }
+win-fs = { path = "../../crates/win-fs" }
+winui-core = { path = "../../crates/winui-core" }

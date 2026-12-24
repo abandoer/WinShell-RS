@@ -1,0 +1,13 @@
+[package]
+name = "win-taskmgr-install"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Installs/restores the Task Manager IFEO takeover (taskmgr.exe + Ctrl+Shift+Esc) with backup"
+
+[dependencies]
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Registry",
+] }

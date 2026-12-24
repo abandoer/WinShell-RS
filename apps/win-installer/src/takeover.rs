@@ -1,0 +1,2849 @@
+//! Post-install system takeover orchestration.
+//!
+//! The guided installer copies components first, then elevates itself once
+//! (`--takeover-helper`) to apply the selected takeover items atomically:
+//! * Shell: per-user Shell policy + explorer IFEO, launch `win-shell-host.exe`
+//!   with the interactive user's token, verify its desktop/taskbar windows and
+//!   `Shell_TrayWnd`, then end the native `explorer.exe` in the same session.
+//! * File manager: folder default verbs / background verb routed to `win-files`.
+//! * Task manager: `taskmgr.exe` IFEO debugger routed to `win-taskmgr.exe`
+//!   with an existing-compatible backup format.
+//! * Optional services: record start type + running state, stop and disable
+//!   WSearch / SysMain / DiagTrack / WerSvc.
+//!
+//! Any failure rolls back every system change made in this run (and restarts
+//! explorer with the saved user token when the shell had already been
+//! switched). Uninstall restores the recorded state through
+//! `--takeover-restore-helper` before deleting files; the caller launches the
+//! native explorer again with its normal (non-elevated) token after the helper
+//! returns.
+
+use std::ffi::c_void;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::process::CommandExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE, HWND, LPARAM, LUID, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
+use windows::Win32::Security::{
+    AdjustTokenPrivileges, DuplicateTokenEx, GetTokenInformation, LookupPrivilegeValueW,
+    SE_PRIVILEGE_ENABLED, SecurityImpersonation, TOKEN_ADJUST_PRIVILEGES, TOKEN_ALL_ACCESS,
+    TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_PRIVILEGES, TOKEN_QUERY, TokenElevation, TokenPrimary,
+};
+use windows::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
+use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+use windows::Win32::System::Services::{
+    ChangeServiceConfigW, CloseServiceHandle, ControlService, ENUM_SERVICE_TYPE, OpenSCManagerW,
+    OpenServiceW, QUERY_SERVICE_CONFIGW, QueryServiceConfigW, QueryServiceStatus, SC_HANDLE,
+    SC_MANAGER_CONNECT, SERVICE_CHANGE_CONFIG, SERVICE_CONTROL_STOP, SERVICE_DISABLED,
+    SERVICE_ERROR, SERVICE_NO_CHANGE, SERVICE_QUERY_CONFIG, SERVICE_QUERY_STATUS, SERVICE_RUNNING,
+    SERVICE_START, SERVICE_START_PENDING, SERVICE_START_TYPE, SERVICE_STATUS, SERVICE_STOP,
+    SERVICE_STOPPED,
+};
+use windows::Win32::System::Threading::{
+    CreateProcessW, CreateProcessWithTokenW, GetCurrentProcess, GetCurrentProcessId,
+    LOGON_WITH_PROFILE, OpenProcess, OpenProcessToken, PROCESS_CREATION_FLAGS, PROCESS_INFORMATION,
+    PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
+};
+use windows::Win32::UI::Shell::{
+    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, SW_HIDE,
+};
+use windows::core::{BOOL, PCWSTR, PWSTR};
+
+use win_shell_setup::plan::quote_exe;
+use win_shell_setup::{
+    PlanFeatures, RegValueData, RegistryBase, install_confirmed_production_for, load_snapshot,
+    restore_confirmed_production,
+};
+
+use crate::components::ComponentId;
+
+pub const TAKEOVER_HELPER_FLAG: &str = "--takeover-helper";
+pub const TAKEOVER_RESTORE_HELPER_FLAG: &str = "--takeover-restore-helper";
+pub const STATE_DIR_OVERRIDE_ENV: &str = "WINSHELL_INSTALLER_STATE_DIR";
+
+const WAIT_HELPER_APPLY_MS: u32 = 240_000;
+const WAIT_HELPER_RESTORE_MS: u32 = 180_000;
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const WMI_TERMINATE_TIMEOUT: Duration = Duration::from_secs(20);
+const HRESULT_CANCELLED_UAC: u32 = 0x8007_04C7;
+const TASKMGR_IFEO_KEY: &str =
+    r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe";
+const SERVICES_BACKUP_HEADER: &str = "WINSHELL_SERVICES_BACKUP_V1";
+const TASKMGR_BACKUP_HEADER_EXISTED: &str = "debugger_existed=1";
+const TASKMGR_BACKUP_HEADER_ABSENT: &str = "debugger_existed=0";
+
+// ---------------------------------------------------------------------------
+// Selection model (GUI, CLI, manifest)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum TakeoverFeature {
+    Shell,
+    FileManager,
+    TaskManager,
+}
+
+impl TakeoverFeature {
+    pub const ALL: [Self; 3] = [Self::Shell, Self::FileManager, Self::TaskManager];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Shell => "shell",
+            Self::FileManager => "files",
+            Self::TaskManager => "taskmgr",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "shell" | "host" | "desktop" => Some(Self::Shell),
+            "files" | "filemanager" | "file-manager" | "explorer" => Some(Self::FileManager),
+            "taskmgr" | "taskmanager" | "task-manager" => Some(Self::TaskManager),
+            _ => None,
+        }
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Shell => "接管桌面与任务栏外壳",
+            Self::FileManager => "接管文件管理器",
+            Self::TaskManager => "接管任务管理器",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Shell => "立即启用 WinShell 桌面、任务栏与开始菜单，并退出原 explorer.exe",
+            Self::FileManager => "文件夹默认用 WinShell 文件资源管理器打开（含右键菜单）",
+            Self::TaskManager => "打开任务管理器时默认进入 WinShell 任务管理器",
+        }
+    }
+
+    pub fn required_files(self) -> &'static [&'static str] {
+        match self {
+            Self::Shell => &[
+                "win-shell-host.exe",
+                "win-files.exe",
+                "win-start.exe",
+                "win-shell-launcher.exe",
+            ],
+            Self::FileManager => &["win-files.exe"],
+            Self::TaskManager => &["win-taskmgr.exe"],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum OptionalService {
+    WSearch,
+    SysMain,
+    DiagTrack,
+    WerSvc,
+}
+
+impl OptionalService {
+    pub const ALL: [Self; 4] = [Self::WSearch, Self::SysMain, Self::DiagTrack, Self::WerSvc];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::WSearch => "WSearch",
+            Self::SysMain => "SysMain",
+            Self::DiagTrack => "DiagTrack",
+            Self::WerSvc => "WerSvc",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        let lower = value.trim().to_ascii_lowercase();
+        Self::ALL
+            .into_iter()
+            .find(|service| service.name().to_ascii_lowercase() == lower)
+    }
+
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::WSearch => "Windows Search（WSearch）",
+            Self::SysMain => "SysMain 内存预读（SysMain）",
+            Self::DiagTrack => "连接用户体验与遥测（DiagTrack）",
+            Self::WerSvc => "Windows 错误报告（WerSvc）",
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::WSearch => "停止并禁用搜索索引服务，降低后台内存与磁盘占用",
+            Self::SysMain => "停止并禁用预读服务，可降低后台磁盘与内存占用",
+            Self::DiagTrack => "停止并禁用遥测收集服务，减少后台上报占用",
+            Self::WerSvc => "停止并禁用错误报告服务，减少后台崩溃上报占用",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TakeoverSelection {
+    pub shell: bool,
+    pub file_manager: bool,
+    pub task_manager: bool,
+    pub services: Vec<OptionalService>,
+}
+
+impl TakeoverSelection {
+    #[cfg(test)]
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        !self.shell && !self.file_manager && !self.task_manager && self.services.is_empty()
+    }
+
+    pub fn features(&self) -> Vec<TakeoverFeature> {
+        let mut result = Vec::new();
+        if self.shell {
+            result.push(TakeoverFeature::Shell);
+        }
+        if self.file_manager {
+            result.push(TakeoverFeature::FileManager);
+        }
+        if self.task_manager {
+            result.push(TakeoverFeature::TaskManager);
+        }
+        result
+    }
+
+    pub fn features_csv(&self) -> String {
+        let features = self.features();
+        if features.is_empty() {
+            return "none".to_string();
+        }
+        features
+            .iter()
+            .map(|feature| feature.id())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    pub fn services_csv(&self) -> String {
+        if self.services.is_empty() {
+            return "none".to_string();
+        }
+        self.services
+            .iter()
+            .map(|service| service.name())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    pub fn parse_features_csv(csv: &str) -> Result<(bool, bool, bool), String> {
+        let mut shell = false;
+        let mut file_manager = false;
+        let mut task_manager = false;
+        for token in csv.split(',') {
+            let token = token.trim();
+            if token.is_empty() {
+                continue;
+            }
+            if token.eq_ignore_ascii_case("all") {
+                shell = true;
+                file_manager = true;
+                task_manager = true;
+                continue;
+            }
+            if token.eq_ignore_ascii_case("none") {
+                continue;
+            }
+            let Some(feature) = TakeoverFeature::parse(token) else {
+                return Err(format!("未知接管项：{token}"));
+            };
+            match feature {
+                TakeoverFeature::Shell => shell = true,
+                TakeoverFeature::FileManager => file_manager = true,
+                TakeoverFeature::TaskManager => task_manager = true,
+            }
+        }
+        Ok((shell, file_manager, task_manager))
+    }
+
+    pub fn parse_services_csv(csv: &str) -> Result<Vec<OptionalService>, String> {
+        let mut result = Vec::new();
+        for token in csv.split(',') {
+            let token = token.trim();
+            if token.is_empty() {
+                continue;
+            }
+            if token.eq_ignore_ascii_case("all") {
+                for service in OptionalService::ALL {
+                    if !result.contains(&service) {
+                        result.push(service);
+                    }
+                }
+                continue;
+            }
+            if token.eq_ignore_ascii_case("none") {
+                continue;
+            }
+            let Some(service) = OptionalService::parse(token) else {
+                return Err(format!(
+                    "未知服务：{token}（可选 WSearch、SysMain、DiagTrack、WerSvc）"
+                ));
+            };
+            if !result.contains(&service) {
+                result.push(service);
+            }
+        }
+        Ok(result)
+    }
+
+    pub fn from_cli_csv(
+        features_csv: Option<&str>,
+        services_csv: Option<&str>,
+    ) -> Result<Self, String> {
+        let (shell, file_manager, task_manager) =
+            Self::parse_features_csv(features_csv.unwrap_or("none"))?;
+        let services = Self::parse_services_csv(services_csv.unwrap_or("none"))?;
+        Ok(Self {
+            shell,
+            file_manager,
+            task_manager,
+            services,
+        })
+    }
+
+    pub fn validate_features(&self, available_files: &[String]) -> Result<(), String> {
+        for feature in self.features() {
+            for required in feature.required_files() {
+                if !available_files.iter().any(|file| file == required) {
+                    return Err(match feature {
+                        TakeoverFeature::Shell => {
+                            "接管桌面与任务栏外壳需要同时安装“桌面与任务栏外壳”组件（host）".to_string()
+                        }
+                        TakeoverFeature::FileManager => {
+                            "接管文件管理器需要同时安装文件资源管理器（files）或桌面与任务栏外壳（host）组件".to_string()
+                        }
+                        TakeoverFeature::TaskManager => {
+                            "接管任务管理器需要同时安装任务管理器（taskmgr）组件".to_string()
+                        }
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TakeoverRecord {
+    pub features: Vec<TakeoverFeature>,
+    pub services: Vec<OptionalService>,
+}
+
+impl TakeoverRecord {
+    pub fn from_selection(selection: &TakeoverSelection) -> Self {
+        Self {
+            features: selection.features(),
+            services: canonical_services(&selection.services),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.features.is_empty() && self.services.is_empty()
+    }
+
+    pub fn has_feature(&self, feature: TakeoverFeature) -> bool {
+        self.features.contains(&feature)
+    }
+
+    pub fn canonical(&self) -> Self {
+        let mut features: Vec<TakeoverFeature> = TakeoverFeature::ALL
+            .into_iter()
+            .filter(|feature| self.features.contains(feature))
+            .collect();
+        features.sort();
+        Self {
+            features,
+            services: canonical_services(&self.services),
+        }
+    }
+
+    /// Every restore action needed to return the system to its pre-takeover
+    /// state. Used when upgrading an already-active install: restore first so
+    /// old binaries are unlocked and backups are consumed, then install new
+    /// files and re-apply the selected takeover cleanly.
+    pub fn restore_actions(&self) -> Vec<RestoreAction> {
+        let record = self.canonical();
+        let mut actions = Vec::new();
+        if record.has_feature(TakeoverFeature::Shell) {
+            actions.push(RestoreAction::Shell);
+        } else if record.has_feature(TakeoverFeature::FileManager) {
+            actions.push(RestoreAction::Files);
+        }
+        if record.has_feature(TakeoverFeature::TaskManager) {
+            actions.push(RestoreAction::TaskManager);
+        }
+        if !record.services.is_empty() {
+            actions.push(RestoreAction::Services);
+        }
+        actions.sort();
+        actions
+    }
+}
+
+fn canonical_services(services: &[OptionalService]) -> Vec<OptionalService> {
+    let mut result: Vec<OptionalService> = OptionalService::ALL
+        .into_iter()
+        .filter(|service| services.contains(service))
+        .collect();
+    result.sort();
+    result
+}
+
+/// One atomic restore unit handled by the elevated uninstall helper.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RestoreAction {
+    Shell,
+    Files,
+    TaskManager,
+    Services,
+}
+
+impl RestoreAction {
+    pub fn id(self) -> &'static str {
+        match self {
+            Self::Shell => "shell",
+            Self::Files => "files",
+            Self::TaskManager => "taskmgr",
+            Self::Services => "services",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "shell" => Some(Self::Shell),
+            "files" | "filemanager" => Some(Self::Files),
+            "taskmgr" | "taskmanager" => Some(Self::TaskManager),
+            "services" => Some(Self::Services),
+            _ => None,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Shell => "桌面与任务栏外壳",
+            Self::Files => "文件夹默认打开方式",
+            Self::TaskManager => "任务管理器接管",
+            Self::Services => "已停用的系统服务",
+        }
+    }
+}
+
+pub fn parse_actions_csv(csv: &str) -> Result<Vec<RestoreAction>, String> {
+    let mut actions = Vec::new();
+    for token in csv.split(',') {
+        let token = token.trim();
+        if token.is_empty() || token.eq_ignore_ascii_case("none") {
+            continue;
+        }
+        let Some(action) = RestoreAction::parse(token) else {
+            return Err(format!("未知恢复动作：{token}"));
+        };
+        if !actions.contains(&action) {
+            actions.push(action);
+        }
+    }
+    actions.sort();
+    Ok(actions)
+}
+
+pub fn actions_csv(actions: &[RestoreAction]) -> String {
+    if actions.is_empty() {
+        "none".to_string()
+    } else {
+        actions
+            .iter()
+            .map(|action| action.id())
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UninstallTakeoverPlan {
+    pub actions: Vec<RestoreAction>,
+    pub updated_record: TakeoverRecord,
+    pub restart_explorer: bool,
+}
+
+/// Decides which takeover items must be restored for an uninstall plan.
+///
+/// The registry snapshot created by `win-shell-setup` is one unit (shell and
+/// folder verbs share it), so removing either `win-shell-host.exe` or the last
+/// `win-files.exe` restores the whole snapshot and clears both record flags.
+/// Services are restored when no components remain. Task manager IFEO is
+/// restored as soon as `win-taskmgr.exe` is being removed.
+pub fn plan_uninstall_restore(
+    record: &TakeoverRecord,
+    remaining_components: &[ComponentId],
+    remaining_files: &[String],
+) -> UninstallTakeoverPlan {
+    let record = record.canonical();
+    let has_file = |name: &str| remaining_files.iter().any(|file| file == name);
+    let mut actions = Vec::new();
+    let mut updated = record.clone();
+
+    let shell_active = record.has_feature(TakeoverFeature::Shell);
+    let files_active = record.has_feature(TakeoverFeature::FileManager);
+    if shell_active || files_active {
+        let keep_shell = shell_active
+            && has_file("win-shell-host.exe")
+            && has_file("win-files.exe")
+            && has_file("win-shell-launcher.exe");
+        let keep_files = files_active && has_file("win-files.exe");
+        if (shell_active && !keep_shell) || (files_active && !keep_files) {
+            actions.push(if shell_active {
+                RestoreAction::Shell
+            } else {
+                RestoreAction::Files
+            });
+            updated.features.retain(|feature| {
+                !matches!(
+                    feature,
+                    TakeoverFeature::Shell | TakeoverFeature::FileManager
+                )
+            });
+        }
+    }
+
+    let taskmgr_active = record.has_feature(TakeoverFeature::TaskManager);
+    if taskmgr_active && !has_file("win-taskmgr.exe") {
+        actions.push(RestoreAction::TaskManager);
+        updated
+            .features
+            .retain(|feature| *feature != TakeoverFeature::TaskManager);
+    }
+
+    if remaining_components.is_empty() && !record.services.is_empty() {
+        actions.push(RestoreAction::Services);
+        updated.services.clear();
+    }
+
+    actions.sort();
+    let restart_explorer = actions.contains(&RestoreAction::Shell);
+    UninstallTakeoverPlan {
+        actions,
+        updated_record: updated,
+        restart_explorer,
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Paths and backups
+// ---------------------------------------------------------------------------
+
+pub fn state_dir() -> PathBuf {
+    if let Some(override_dir) = std::env::var_os(STATE_DIR_OVERRIDE_ENV)
+        && !override_dir.is_empty()
+    {
+        return PathBuf::from(override_dir);
+    }
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("win-shell-rs")
+}
+
+pub fn shell_backup_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("shell-backup.txt")
+}
+
+pub fn taskmgr_backup_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("taskmgr-ifeo-backup.txt")
+}
+
+pub fn services_backup_path(state_dir: &Path) -> PathBuf {
+    state_dir.join("services-backup.txt")
+}
+
+fn restore_marker_path(state_dir: &Path, action: RestoreAction) -> PathBuf {
+    state_dir.join(format!("restore-done-{}.txt", action.id()))
+}
+
+fn write_restore_marker(state_dir: &Path, action: RestoreAction) -> Result<(), String> {
+    fs::create_dir_all(state_dir)
+        .map_err(|err| format!("创建状态目录 {} 失败：{err}", state_dir.display()))?;
+    fs::write(restore_marker_path(state_dir, action), b"restored\n")
+        .map_err(|err| format!("写入恢复完成标记失败：{err}"))
+}
+
+/// Removes restore-completion markers after the manifest has been updated.
+pub fn clear_restore_markers(state_dir: &Path) {
+    for action in [
+        RestoreAction::Shell,
+        RestoreAction::Files,
+        RestoreAction::TaskManager,
+        RestoreAction::Services,
+    ] {
+        let _ = fs::remove_file(restore_marker_path(state_dir, action));
+    }
+}
+
+fn clear_markers_for_apply(state_dir: &Path, selection: &TakeoverSelection) {
+    if selection.shell || selection.file_manager {
+        let _ = fs::remove_file(restore_marker_path(state_dir, RestoreAction::Shell));
+        let _ = fs::remove_file(restore_marker_path(state_dir, RestoreAction::Files));
+    }
+    if selection.task_manager {
+        let _ = fs::remove_file(restore_marker_path(state_dir, RestoreAction::TaskManager));
+    }
+    if !selection.services.is_empty() {
+        let _ = fs::remove_file(restore_marker_path(state_dir, RestoreAction::Services));
+    }
+}
+
+/// All restore actions needed to undo a takeover selection (used when the
+/// manifest cannot be saved right after a successful takeover).
+pub fn selection_restore_actions(selection: &TakeoverSelection) -> Vec<RestoreAction> {
+    let mut actions = Vec::new();
+    if selection.shell {
+        actions.push(RestoreAction::Shell);
+    } else if selection.file_manager {
+        actions.push(RestoreAction::Files);
+    }
+    if selection.task_manager {
+        actions.push(RestoreAction::TaskManager);
+    }
+    if !selection.services.is_empty() {
+        actions.push(RestoreAction::Services);
+    }
+    actions
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TaskmgrBackup {
+    debugger_existed: bool,
+    debugger: String,
+}
+
+fn encode_taskmgr_backup(backup: &TaskmgrBackup) -> String {
+    format!(
+        "debugger_existed={}\ndebugger={}\n",
+        if backup.debugger_existed { 1 } else { 0 },
+        backup.debugger
+    )
+}
+
+fn parse_taskmgr_backup(text: &str) -> Result<TaskmgrBackup, String> {
+    let lines: Vec<&str> = text
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(|line| line.trim_end_matches('\r'))
+        .filter(|line| !line.is_empty())
+        .collect();
+    if lines.len() != 2 {
+        return Err("任务管理器接管备份格式错误（应为两行）".to_string());
+    }
+    let existed = match lines[0] {
+        TASKMGR_BACKUP_HEADER_EXISTED => true,
+        TASKMGR_BACKUP_HEADER_ABSENT => false,
+        _ => return Err("任务管理器接管备份缺少 debugger_existed 标志".to_string()),
+    };
+    let Some(debugger) = lines[1].strip_prefix("debugger=") else {
+        return Err("任务管理器接管备份缺少 debugger 字段".to_string());
+    };
+    if debugger.contains(['\r', '\n']) {
+        return Err("任务管理器接管备份包含非法换行".to_string());
+    }
+    if existed && debugger.is_empty() {
+        return Err("任务管理器接管备份记录了空的原 Debugger".to_string());
+    }
+    if !existed && !debugger.is_empty() {
+        return Err("任务管理器接管备份标志与原值不一致".to_string());
+    }
+    Ok(TaskmgrBackup {
+        debugger_existed: existed,
+        debugger: debugger.to_string(),
+    })
+}
+
+fn write_new_private_file(path: &Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("创建状态目录 {} 失败：{err}", parent.display()))?;
+    }
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|err| {
+            if err.kind() == std::io::ErrorKind::AlreadyExists {
+                format!(
+                    "备份文件已存在：{}；请先恢复原系统设置后再重试",
+                    path.display()
+                )
+            } else {
+                format!("创建备份文件 {} 失败：{err}", path.display())
+            }
+        })?;
+    file.write_all(content.as_bytes())
+        .and_then(|_| file.flush())
+        .map_err(|err| {
+            let _ = fs::remove_file(path);
+            format!("写入备份文件 {} 失败：{err}", path.display())
+        })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ServiceBackupEntry {
+    service: OptionalService,
+    start_type: u32,
+    was_running: bool,
+}
+
+fn encode_services_backup(entries: &[ServiceBackupEntry]) -> String {
+    let mut output = String::from(SERVICES_BACKUP_HEADER);
+    output.push('\n');
+    for entry in entries {
+        output.push_str(&format!(
+            "service\t{}\t{}\t{}\n",
+            entry.service.name(),
+            entry.start_type,
+            if entry.was_running { 1 } else { 0 }
+        ));
+    }
+    output
+}
+
+fn parse_services_backup(text: &str) -> Result<Vec<ServiceBackupEntry>, String> {
+    let mut lines = text.trim_start_matches('\u{feff}').lines();
+    match lines.next().map(|line| line.trim_end_matches('\r')) {
+        Some(header) if header == SERVICES_BACKUP_HEADER => {}
+        _ => return Err("服务备份文件头不匹配".to_string()),
+    }
+    let mut entries: Vec<ServiceBackupEntry> = Vec::new();
+    for (index, raw_line) in lines.enumerate() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.trim().is_empty() {
+            continue;
+        }
+        let parts: Vec<&str> = line.split('\t').collect();
+        if parts.len() != 4 || parts[0] != "service" {
+            return Err(format!("服务备份第 {} 行格式错误", index + 2));
+        }
+        let Some(service) = OptionalService::parse(parts[1]) else {
+            return Err(format!(
+                "服务备份第 {} 行包含未知服务：{}",
+                index + 2,
+                parts[1]
+            ));
+        };
+        let start_type = parts[2]
+            .parse::<u32>()
+            .map_err(|_| format!("服务备份第 {} 行启动类型非法", index + 2))?;
+        if start_type > 4 {
+            return Err(format!("服务备份第 {} 行启动类型超出范围", index + 2));
+        }
+        let was_running = match parts[3] {
+            "1" => true,
+            "0" => false,
+            _ => return Err(format!("服务备份第 {} 行运行状态非法", index + 2)),
+        };
+        if entries.iter().any(|entry| entry.service == service) {
+            return Err(format!("服务备份第 {} 行重复服务：{}", index + 2, parts[1]));
+        }
+        entries.push(ServiceBackupEntry {
+            service,
+            start_type,
+            was_running,
+        });
+    }
+    if entries.is_empty() {
+        return Err("服务备份文件为空".to_string());
+    }
+    Ok(entries)
+}
+
+// ---------------------------------------------------------------------------
+// Win32 helpers
+// ---------------------------------------------------------------------------
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain(Some(0)).collect()
+}
+
+fn wide_path(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain(Some(0)).collect()
+}
+
+fn win32_code(error: &windows::core::Error) -> u32 {
+    let raw = error.code().0 as u32;
+    if raw & 0xFFFF_F000 == 0x8007_0000 {
+        raw & 0xFFFF
+    } else {
+        raw
+    }
+}
+
+fn format_win32(error: &windows::core::Error) -> String {
+    format!("Win32 错误 {}", win32_code(error))
+}
+
+/// Best effort: enables SeDebugPrivilege for this elevated helper so ending
+/// the user's explorer.exe works even when its process DACL only grants debug
+/// privilege holders. Failure is ignored; termination will report the error.
+fn enable_debug_privilege() {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(
+            GetCurrentProcess(),
+            TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+            &mut token,
+        )
+        .is_err()
+        {
+            return;
+        }
+        let name = wide("SeDebugPrivilege");
+        let mut luid = LUID::default();
+        if LookupPrivilegeValueW(PCWSTR::null(), PCWSTR(name.as_ptr()), &mut luid).is_ok() {
+            let privileges = TOKEN_PRIVILEGES {
+                PrivilegeCount: 1,
+                Privileges: [windows::Win32::Security::LUID_AND_ATTRIBUTES {
+                    Luid: luid,
+                    Attributes: SE_PRIVILEGE_ENABLED,
+                }],
+            };
+            let _ = AdjustTokenPrivileges(token, false, Some(&privileges), 0, None, None);
+        }
+        let _ = CloseHandle(token);
+    }
+}
+
+fn process_is_elevated() -> bool {
+    unsafe {
+        let mut token = HANDLE::default();
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+            return false;
+        }
+        let mut elevation = TOKEN_ELEVATION::default();
+        let mut returned = 0u32;
+        let ok = GetTokenInformation(
+            token,
+            TokenElevation,
+            Some(&mut elevation as *mut TOKEN_ELEVATION as *mut c_void),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut returned,
+        )
+        .is_ok();
+        let _ = CloseHandle(token);
+        ok && elevation.TokenIsElevated != 0
+    }
+}
+
+fn current_session_id() -> Option<u32> {
+    let mut session = 0u32;
+    let ok = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut session) }.is_ok();
+    ok.then_some(session)
+}
+
+#[derive(Clone, Debug)]
+struct ProcessInfo {
+    pid: u32,
+    name: String,
+    path: Option<PathBuf>,
+}
+
+fn list_processes() -> Vec<ProcessInfo> {
+    let mut processes = Vec::new();
+    let snapshot = match unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) } {
+        Ok(handle) => handle,
+        Err(_) => return processes,
+    };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    if unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok() {
+        loop {
+            let end = entry
+                .szExeFile
+                .iter()
+                .position(|&ch| ch == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..end]);
+            let pid = entry.th32ProcessID;
+            let path = process_image_path(pid);
+            processes.push(ProcessInfo { pid, name, path });
+            if unsafe { Process32NextW(snapshot, &mut entry) }.is_err() {
+                break;
+            }
+        }
+    }
+    let _ = unsafe { CloseHandle(snapshot) };
+    processes
+}
+
+fn process_image_path(pid: u32) -> Option<PathBuf> {
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+        let mut buffer = vec![0u16; 1024];
+        let mut size = buffer.len() as u32;
+        let ok = QueryFullProcessImageNameW(
+            process,
+            PROCESS_NAME_FORMAT(0),
+            PWSTR(buffer.as_mut_ptr()),
+            &mut size,
+        )
+        .is_ok();
+        let _ = CloseHandle(process);
+        if !ok || size == 0 {
+            return None;
+        }
+        Some(PathBuf::from(String::from_utf16_lossy(
+            &buffer[..size as usize],
+        )))
+    }
+}
+
+fn same_process_path(a: &Path, b: &Path) -> bool {
+    let norm = |path: &Path| {
+        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        canonical
+            .to_string_lossy()
+            .trim_matches('"')
+            .to_ascii_lowercase()
+    };
+    norm(a) == norm(b)
+}
+
+fn session_pids_by_name(exe_name: &str) -> Vec<u32> {
+    let Some(session) = current_session_id() else {
+        return Vec::new();
+    };
+    let own_pid = std::process::id();
+    list_processes()
+        .into_iter()
+        .filter(|proc| proc.pid != own_pid && proc.name.eq_ignore_ascii_case(exe_name))
+        .filter(|proc| {
+            let mut sid = 0u32;
+            unsafe { ProcessIdToSessionId(proc.pid, &mut sid) }.is_ok() && sid == session
+        })
+        .map(|proc| proc.pid)
+        .collect()
+}
+
+fn wait_pid_gone(pid: u32, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
+            Ok(process) => {
+                let wait = unsafe { WaitForSingleObject(process, 250) };
+                let _ = unsafe { CloseHandle(process) };
+                if wait == WAIT_OBJECT_0 {
+                    return true;
+                }
+            }
+            Err(err) if win32_code(&err) == 87 => return true,
+            Err(_) => {}
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+}
+
+/// Windows 11 26H2 (build 26300) can deny `TerminateProcess` on the interactive
+/// `explorer.exe` even for an elevated caller with SeDebugPrivilege, while the
+/// WMI provider service (running as SYSTEM) is still allowed to terminate it.
+/// Use `Win32_Process.Terminate` as a narrowly-scoped fallback after the native
+/// call is rejected with access denied; the PID is numeric and validated.
+fn terminate_pid_via_wmi(pid: u32) -> Result<(), String> {
+    let script = format!(
+        "$ErrorActionPreference='Stop';$p=Get-CimInstance -ClassName Win32_Process -Filter 'ProcessId={pid}';if($null -eq $p){{exit 0}};$r=Invoke-CimMethod -InputObject $p -MethodName Terminate -Arguments @{{Reason=0}};if($r.ReturnValue -ne 0){{[Console]::Error.WriteLine('ReturnValue='+$r.ReturnValue);exit 1}}"
+    );
+    let root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let bundled = root
+        .join("System32")
+        .join("WindowsPowerShell")
+        .join("v1.0")
+        .join("powershell.exe");
+    let powershell = if bundled.is_file() {
+        bundled
+    } else {
+        PathBuf::from("powershell.exe")
+    };
+    let mut child = Command::new(&powershell)
+        .args([
+            "-NoLogo",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            &script,
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|err| format!("启动 WMI 终止辅助进程失败：{err}"))?;
+    let mut stderr = child.stderr.take();
+    let deadline = Instant::now() + WMI_TERMINATE_TIMEOUT;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(format!("WMI 终止进程 {pid} 超时"));
+                }
+                std::thread::sleep(Duration::from_millis(80));
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("等待 WMI 终止辅助进程失败：{err}"));
+            }
+        }
+    };
+    let mut error_text = String::new();
+    if let Some(pipe) = stderr.as_mut() {
+        let _ = pipe.read_to_string(&mut error_text);
+    }
+    if !status.success() {
+        let detail = error_text.trim();
+        return Err(format!(
+            "WMI 终止进程 {pid} 失败（退出码 {:?}）：{}",
+            status.code(),
+            if detail.is_empty() {
+                "无错误输出"
+            } else {
+                detail
+            }
+        ));
+    }
+    if !wait_pid_gone(pid, Duration::from_secs(8)) {
+        return Err(format!("WMI 已请求终止进程 {pid}，但进程未在 8 秒内退出"));
+    }
+    Ok(())
+}
+
+fn terminate_pid(pid: u32) -> Result<(), String> {
+    unsafe {
+        let process = match OpenProcess(
+            PROCESS_TERMINATE | PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION,
+            false,
+            pid,
+        ) {
+            Ok(process) => process,
+            // ERROR_INVALID_PARAMETER: the process already exited.
+            Err(err) if win32_code(&err) == 87 => return Ok(()),
+            Err(err) if win32_code(&err) == 5 => return terminate_pid_via_wmi(pid),
+            Err(err) => {
+                return Err(format!("打开进程 {pid} 失败：{}", format_win32(&err)));
+            }
+        };
+        if WaitForSingleObject(process, 0) == WAIT_OBJECT_0 {
+            let _ = CloseHandle(process);
+            return Ok(());
+        }
+        let result = TerminateProcess(process, 1);
+        let wait = WaitForSingleObject(process, 4000);
+        let _ = CloseHandle(process);
+        if let Err(err) = result {
+            // The target may have exited between OpenProcess and TerminateProcess.
+            if wait == WAIT_OBJECT_0 {
+                return Ok(());
+            }
+            if win32_code(&err) == 5 {
+                return terminate_pid_via_wmi(pid);
+            }
+            return Err(format!("结束进程 {pid} 失败：{}", format_win32(&err)));
+        }
+        if wait != WAIT_OBJECT_0 {
+            return Err(format!("进程 {pid} 未在 4 秒内退出"));
+        }
+        Ok(())
+    }
+}
+
+fn wait_no_process_in_session(exe_name: &str, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if session_pids_by_name(exe_name).is_empty() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+}
+
+fn stop_install_dir_processes(install_dir: &Path, exe_name: &str) -> Result<Vec<u32>, String> {
+    let expected = install_dir.join(exe_name);
+    let mut stopped = Vec::new();
+    for proc in list_processes() {
+        if !proc.name.eq_ignore_ascii_case(exe_name) {
+            continue;
+        }
+        let Some(path) = &proc.path else {
+            continue;
+        };
+        if !same_process_path(path, &expected) {
+            continue;
+        }
+        terminate_pid(proc.pid)?;
+        stopped.push(proc.pid);
+    }
+    Ok(stopped)
+}
+
+/// Stops WinShell host/watchdog processes that live in `install_dir`.
+fn stop_shell_processes(install_dir: &Path) -> Result<Vec<u32>, String> {
+    let mut stopped = Vec::new();
+    // Watchdog first so it cannot relaunch the host while we stop it.
+    stopped.extend(stop_install_dir_processes(
+        install_dir,
+        "win-shell-watchdog.exe",
+    )?);
+    stopped.extend(stop_install_dir_processes(
+        install_dir,
+        "win-shell-host.exe",
+    )?);
+    Ok(stopped)
+}
+
+/// Force-stops every running WinShell executable whose image lives in
+/// `install_dir` (watchdog first, then host/launcher, then UI apps). Used by
+/// the uninstaller so users never have to manually close Start menu, Explorer,
+/// Task Manager or background tray/launcher processes before uninstalling.
+/// Only processes whose executable path matches `install_dir\<name>` are
+/// touched; unrelated processes and the installer itself are never stopped.
+pub fn force_stop_shell_processes(install_dir: &Path) -> (Vec<String>, Vec<String>) {
+    force_stop_shell_processes_inner(install_dir, true)
+}
+
+/// Stops only WinShell UI apps from `install_dir` while keeping the active
+/// `win-shell-host.exe` / `win-shell-watchdog.exe` alive. Used before the UAC
+/// elevation step: the elevated helper stops host/watchdog only after the
+/// original Shell registration has been restored, so cancelling UAC or a
+/// restore failure can never leave the desktop without a shell.
+pub fn force_stop_ui_processes(install_dir: &Path) -> (Vec<String>, Vec<String>) {
+    force_stop_shell_processes_inner(install_dir, false)
+}
+
+fn force_stop_shell_processes_inner(
+    install_dir: &Path,
+    include_host_shell: bool,
+) -> (Vec<String>, Vec<String>) {
+    const STOP_NAMES: &[&str] = &[
+        "win-shell-watchdog.exe",
+        "win-shell-host.exe",
+        "win-shell-launcher.exe",
+        "win-taskmgr-install.exe",
+        "win-shell-install.exe",
+        "win-start.exe",
+        "win-island.exe",
+        "win-files.exe",
+        "win-taskmgr.exe",
+    ];
+    let priority = |name: &str| {
+        STOP_NAMES
+            .iter()
+            .position(|candidate| candidate.eq_ignore_ascii_case(name))
+    };
+    let own_exe = std::env::current_exe().ok();
+    let mut targets: Vec<(usize, ProcessInfo)> = list_processes()
+        .into_iter()
+        .filter(|proc| proc.pid != std::process::id())
+        .filter_map(|proc| {
+            let rank = priority(&proc.name)?;
+            let is_host_shell = proc.name.eq_ignore_ascii_case("win-shell-watchdog.exe")
+                || proc.name.eq_ignore_ascii_case("win-shell-host.exe");
+            if !include_host_shell && is_host_shell {
+                return None;
+            }
+            let path = proc.path.as_ref()?;
+            let expected = install_dir.join(&proc.name);
+            if !same_process_path(path, &expected) {
+                return None;
+            }
+            if own_exe
+                .as_ref()
+                .is_some_and(|own| same_process_path(path, own))
+            {
+                return None;
+            }
+            Some((rank, proc))
+        })
+        .collect();
+    targets.sort_by_key(|(rank, proc)| (*rank, proc.pid));
+    let mut stopped = Vec::new();
+    let mut failed = Vec::new();
+    for (_, proc) in targets {
+        match terminate_pid(proc.pid) {
+            Ok(()) => stopped.push(format!("{} (PID {})", proc.name, proc.pid)),
+            Err(err) => failed.push(format!("{} (PID {}): {err}", proc.name, proc.pid)),
+        }
+    }
+    (stopped, failed)
+}
+
+struct OwnedHandle(HANDLE);
+
+impl Drop for OwnedHandle {
+    fn drop(&mut self) {
+        if !self.0.0.is_null() {
+            unsafe {
+                let _ = CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+struct OwnedScHandle(SC_HANDLE);
+
+impl Drop for OwnedScHandle {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe {
+                let _ = CloseServiceHandle(self.0);
+            }
+        }
+    }
+}
+
+fn explorer_primary_token() -> Result<OwnedHandle, String> {
+    let explorer_pids = session_pids_by_name("explorer.exe");
+    let pid = *explorer_pids.first().ok_or_else(|| {
+        "当前桌面会话中没有正在运行的 explorer.exe，无法以普通用户权限启动 WinShell 外壳"
+            .to_string()
+    })?;
+    unsafe {
+        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+            .map_err(|err| format!("打开 explorer.exe 进程失败：{}", format_win32(&err)))?;
+        let process = OwnedHandle(process);
+        let mut raw_token = HANDLE::default();
+        OpenProcessToken(process.0, TOKEN_DUPLICATE | TOKEN_QUERY, &mut raw_token)
+            .map_err(|err| format!("读取 explorer.exe 令牌失败：{}", format_win32(&err)))?;
+        let raw_token = OwnedHandle(raw_token);
+        let mut primary = HANDLE::default();
+        DuplicateTokenEx(
+            raw_token.0,
+            TOKEN_ALL_ACCESS,
+            None,
+            SecurityImpersonation,
+            TokenPrimary,
+            &mut primary,
+        )
+        .map_err(|err| format!("复制 explorer.exe 普通用户令牌失败：{}", format_win32(&err)))?;
+        Ok(OwnedHandle(primary))
+    }
+}
+
+fn launch_process_with_token(
+    token: &OwnedHandle,
+    exe: &Path,
+    cwd: &Path,
+    args: &[&str],
+) -> Result<(u32, OwnedHandle), String> {
+    let application = wide_path(exe);
+    let mut command_line = format!("\"{}\"", exe.display());
+    for arg in args {
+        command_line.push(' ');
+        command_line.push_str(arg);
+    }
+    let mut command_line = wide(&command_line);
+    let cwd_w = wide_path(cwd);
+    let startup = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut info = PROCESS_INFORMATION::default();
+    unsafe {
+        CreateProcessWithTokenW(
+            token.0,
+            LOGON_WITH_PROFILE,
+            PCWSTR(application.as_ptr()),
+            Some(PWSTR(command_line.as_mut_ptr())),
+            PROCESS_CREATION_FLAGS(0),
+            None,
+            PCWSTR(cwd_w.as_ptr()),
+            &startup,
+            &mut info,
+        )
+        .map_err(|err| {
+            format!(
+                "以普通用户权限启动 {} 失败：{}",
+                exe.display(),
+                format_win32(&err)
+            )
+        })?;
+        let _ = CloseHandle(info.hThread);
+        Ok((info.dwProcessId, OwnedHandle(info.hProcess)))
+    }
+}
+
+fn process_exited(process: &OwnedHandle) -> bool {
+    unsafe { WaitForSingleObject(process.0, 0) == WAIT_OBJECT_0 }
+}
+
+#[derive(Default)]
+struct HostWindowProbe {
+    pid: u32,
+    desktop: bool,
+    taskbar: bool,
+}
+
+unsafe extern "system" fn enum_windows_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    let probe = unsafe { &mut *(lparam.0 as *mut HostWindowProbe) };
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid != probe.pid || !unsafe { IsWindowVisible(hwnd).as_bool() } {
+        return BOOL(1);
+    }
+    let mut buffer = [0u16; 256];
+    let len = unsafe { GetWindowTextW(hwnd, &mut buffer) } as usize;
+    if len == 0 {
+        return BOOL(1);
+    }
+    let title = String::from_utf16_lossy(&buffer[..len.min(buffer.len())]);
+    if title.starts_with("WinShellDesktop:") {
+        probe.desktop = true;
+    } else if title.starts_with("WinShellTaskbar:") {
+        probe.taskbar = true;
+    }
+    BOOL(1)
+}
+
+fn host_windows(pid: u32) -> (bool, bool) {
+    let mut probe = HostWindowProbe {
+        pid,
+        ..Default::default()
+    };
+    let _ = unsafe {
+        EnumWindows(
+            Some(enum_windows_proc),
+            LPARAM(&mut probe as *mut HostWindowProbe as isize),
+        )
+    };
+    (probe.desktop, probe.taskbar)
+}
+
+fn shell_tray_window_owned_by(pid: u32) -> bool {
+    let Ok(hwnd) = (unsafe {
+        windows::Win32::UI::WindowsAndMessaging::FindWindowW(
+            PCWSTR(wide("Shell_TrayWnd").as_ptr()),
+            PCWSTR::null(),
+        )
+    }) else {
+        return false;
+    };
+    let mut owner = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut owner)) };
+    owner == pid
+}
+
+fn wait_host_ready(pid: u32, process: &OwnedHandle, timeout: Duration) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if process_exited(process) {
+            return Err("WinShell 外壳启动后提前退出".to_string());
+        }
+        let (desktop, taskbar) = host_windows(pid);
+        if desktop && taskbar {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "等待 WinShell 外壳窗口超时（desktop={desktop} taskbar={taskbar}）"
+            ));
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+}
+
+fn wait_shell_tray_ready(pid: u32, process: &OwnedHandle, timeout: Duration) -> Result<(), String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if process_exited(process) {
+            return Err("WinShell 外壳在接管托盘区域前退出".to_string());
+        }
+        if !session_pids_by_name("explorer.exe").is_empty() {
+            return Err("原生 explorer.exe 在接管过程中重新出现".to_string());
+        }
+        if shell_tray_window_owned_by(pid) {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err("等待 WinShell 外壳注册 Shell_TrayWnd 超时".to_string());
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+fn start_explorer_with_token(token: &OwnedHandle) -> Result<(), String> {
+    if !session_pids_by_name("explorer.exe").is_empty() {
+        return Ok(());
+    }
+    let root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let explorer = root.join("explorer.exe");
+    let mut last_error = String::new();
+    for _ in 0..3 {
+        match launch_process_with_token(token, &explorer, &root, &[]) {
+            Ok((_pid, process)) => {
+                drop(process);
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < deadline {
+                    if !session_pids_by_name("explorer.exe").is_empty() {
+                        return Ok(());
+                    }
+                    std::thread::sleep(Duration::from_millis(150));
+                }
+                last_error = "explorer.exe 启动后未保持运行".to_string();
+            }
+            Err(err) => last_error = err,
+        }
+        std::thread::sleep(Duration::from_millis(400));
+    }
+    Err(format!("恢复 Windows 资源管理器失败：{last_error}"))
+}
+
+// ---------------------------------------------------------------------------
+// Services (SCM)
+// ---------------------------------------------------------------------------
+
+fn service_access() -> u32 {
+    SERVICE_QUERY_CONFIG
+        | SERVICE_CHANGE_CONFIG
+        | SERVICE_STOP
+        | SERVICE_START
+        | SERVICE_QUERY_STATUS
+}
+
+fn open_scm() -> Result<OwnedScHandle, String> {
+    unsafe {
+        OpenSCManagerW(PCWSTR::null(), PCWSTR::null(), SC_MANAGER_CONNECT)
+            .map(OwnedScHandle)
+            .map_err(|err| format!("打开服务控制管理器失败：{}", format_win32(&err)))
+    }
+}
+
+fn open_service(
+    scm: &OwnedScHandle,
+    service: OptionalService,
+    access: u32,
+) -> Result<OwnedScHandle, String> {
+    let name = wide(service.name());
+    unsafe {
+        OpenServiceW(scm.0, PCWSTR(name.as_ptr()), access)
+            .map(OwnedScHandle)
+            .map_err(|err| {
+                format!(
+                    "打开系统服务 {} 失败：{}",
+                    service.name(),
+                    format_win32(&err)
+                )
+            })
+    }
+}
+
+fn query_service_start_type(service: &OwnedScHandle, spec: OptionalService) -> Result<u32, String> {
+    let mut needed = 0u32;
+    unsafe {
+        let probe = QueryServiceConfigW(service.0, None, 0, &mut needed);
+        if let Err(err) = probe
+            && win32_code(&err) != ERROR_INSUFFICIENT_BUFFER.0
+        {
+            return Err(format!(
+                "查询服务 {} 配置失败：{}",
+                spec.name(),
+                format_win32(&err)
+            ));
+        }
+    }
+    let bytes = (needed as usize).max(4096).div_ceil(8) * 8;
+    let mut buffer = vec![0u64; bytes / 8];
+    let mut needed_now = 0u32;
+    let config = buffer.as_mut_ptr() as *mut QUERY_SERVICE_CONFIGW;
+    unsafe {
+        QueryServiceConfigW(
+            service.0,
+            Some(config),
+            (buffer.len() * 8) as u32,
+            &mut needed_now,
+        )
+        .map_err(|err| format!("查询服务 {} 配置失败：{}", spec.name(), format_win32(&err)))?;
+        Ok((*config).dwStartType.0)
+    }
+}
+
+fn query_service_running(service: &OwnedScHandle, spec: OptionalService) -> Result<bool, String> {
+    let mut status = SERVICE_STATUS::default();
+    unsafe { QueryServiceStatus(service.0, &mut status) }
+        .map_err(|err| format!("查询服务 {} 状态失败：{}", spec.name(), format_win32(&err)))?;
+    Ok(status.dwCurrentState == SERVICE_RUNNING || status.dwCurrentState == SERVICE_START_PENDING)
+}
+
+fn wait_service_state(
+    service: &OwnedScHandle,
+    _spec: OptionalService,
+    want: windows::Win32::System::Services::SERVICE_STATUS_CURRENT_STATE,
+    timeout: Duration,
+) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let mut status = SERVICE_STATUS::default();
+        if unsafe { QueryServiceStatus(service.0, &mut status) }.is_ok()
+            && status.dwCurrentState == want
+        {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+fn change_service_start_type(
+    service: &OwnedScHandle,
+    spec: OptionalService,
+    start_type: u32,
+) -> Result<(), String> {
+    unsafe {
+        ChangeServiceConfigW(
+            service.0,
+            ENUM_SERVICE_TYPE(SERVICE_NO_CHANGE),
+            SERVICE_START_TYPE(start_type),
+            SERVICE_ERROR(SERVICE_NO_CHANGE),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            None,
+            PCWSTR::null(),
+            PCWSTR::null(),
+            PCWSTR::null(),
+            PCWSTR::null(),
+        )
+        .map_err(|err| {
+            format!(
+                "修改服务 {} 启动类型失败：{}",
+                spec.name(),
+                format_win32(&err)
+            )
+        })
+    }
+}
+
+fn stop_service(service: &OwnedScHandle, spec: OptionalService) -> Result<(), String> {
+    let mut status = SERVICE_STATUS::default();
+    let result = unsafe { ControlService(service.0, SERVICE_CONTROL_STOP, &mut status) };
+    if let Err(err) = result
+        && win32_code(&err) != 1062
+    // ERROR_SERVICE_NOT_ACTIVE
+    {
+        return Err(format!(
+            "停止服务 {} 失败：{}",
+            spec.name(),
+            format_win32(&err)
+        ));
+    }
+    if !wait_service_state(service, spec, SERVICE_STOPPED, Duration::from_secs(20)) {
+        return Err(format!("等待服务 {} 停止超时", spec.name()));
+    }
+    Ok(())
+}
+
+fn start_service(service: &OwnedScHandle, spec: OptionalService) -> Result<(), String> {
+    let result = unsafe { windows::Win32::System::Services::StartServiceW(service.0, None) };
+    if let Err(err) = result
+        && win32_code(&err) != 1056
+    // ERROR_SERVICE_ALREADY_RUNNING
+    {
+        return Err(format!(
+            "启动服务 {} 失败：{}",
+            spec.name(),
+            format_win32(&err)
+        ));
+    }
+    if !wait_service_state(service, spec, SERVICE_RUNNING, Duration::from_secs(30)) {
+        return Err(format!("等待服务 {} 启动超时", spec.name()));
+    }
+    Ok(())
+}
+
+fn apply_services(services: &[OptionalService], backup_path: &Path) -> Result<usize, String> {
+    if services.is_empty() {
+        return Ok(0);
+    }
+    let scm = open_scm()?;
+    let mut opened: Vec<(OptionalService, OwnedScHandle)> = Vec::new();
+    let mut backup_entries: Vec<ServiceBackupEntry> = Vec::new();
+    for &spec in services {
+        let handle = open_service(&scm, spec, service_access())?;
+        let start_type = query_service_start_type(&handle, spec)?;
+        let was_running = query_service_running(&handle, spec)?;
+        backup_entries.push(ServiceBackupEntry {
+            service: spec,
+            start_type,
+            was_running,
+        });
+        opened.push((spec, handle));
+    }
+    write_new_private_file(backup_path, &encode_services_backup(&backup_entries))?;
+
+    let mut changed: Vec<ServiceBackupEntry> = Vec::new();
+    for ((spec, handle), entry) in opened.iter().zip(backup_entries.iter()) {
+        let step_result = (|| -> Result<(), String> {
+            if entry.was_running {
+                stop_service(handle, *spec)?;
+            }
+            if entry.start_type != SERVICE_DISABLED.0 {
+                change_service_start_type(handle, *spec, SERVICE_DISABLED.0)?;
+            }
+            Ok(())
+        })();
+        if let Err(err) = step_result {
+            // Roll back services touched so far and the current one.
+            let mut rollback_errors = Vec::new();
+            let mut to_restore = changed.clone();
+            to_restore.push(entry.clone());
+            for done in to_restore.iter().rev() {
+                if let Some((_, done_handle)) =
+                    opened.iter().find(|(name, _)| *name == done.service)
+                    && let Err(restore_err) = restore_one_service(done_handle, done)
+                {
+                    rollback_errors.push(restore_err);
+                }
+            }
+            if rollback_errors.is_empty() {
+                let _ = fs::remove_file(backup_path);
+                return Err(format!("{err}；已回滚本次修改的服务配置"));
+            }
+            // Keep the backup so the outer helper / a retry can recover.
+            return Err(format!(
+                "{err}；服务回滚出现失败：{}；备份文件已保留：{}",
+                rollback_errors.join("；"),
+                backup_path.display()
+            ));
+        }
+        changed.push(entry.clone());
+    }
+    Ok(backup_entries.len())
+}
+
+fn restore_one_service(handle: &OwnedScHandle, entry: &ServiceBackupEntry) -> Result<(), String> {
+    if entry.start_type != SERVICE_DISABLED.0 {
+        change_service_start_type(handle, entry.service, entry.start_type)?;
+    }
+    if entry.was_running {
+        let running = query_service_running(handle, entry.service)?;
+        if !running {
+            start_service(handle, entry.service)?;
+        }
+    }
+    Ok(())
+}
+
+fn restore_services_from_backup(backup_path: &Path, remove_backup: bool) -> Result<usize, String> {
+    let text = fs::read_to_string(backup_path)
+        .map_err(|err| format!("读取服务备份 {} 失败：{err}", backup_path.display()))?;
+    let entries = parse_services_backup(&text)?;
+    let scm = open_scm()?;
+    let mut failures = Vec::new();
+    for entry in &entries {
+        let result = (|| -> Result<(), String> {
+            let handle = open_service(&scm, entry.service, service_access())?;
+            restore_one_service(&handle, entry)
+        })();
+        if let Err(err) = result {
+            failures.push(err);
+        }
+    }
+    if !failures.is_empty() {
+        return Err(format!(
+            "恢复系统服务失败：{}；备份文件已保留以便重试：{}",
+            failures.join("；"),
+            backup_path.display()
+        ));
+    }
+    if remove_backup {
+        fs::remove_file(backup_path).map_err(|err| {
+            format!(
+                "服务已恢复，但删除备份文件 {} 失败：{err}",
+                backup_path.display()
+            )
+        })?;
+    }
+    Ok(entries.len())
+}
+
+// ---------------------------------------------------------------------------
+// Taskmgr IFEO
+// ---------------------------------------------------------------------------
+
+fn read_taskmgr_debugger() -> Result<Option<String>, String> {
+    let base = RegistryBase::hklm();
+    match base
+        .read(TASKMGR_IFEO_KEY, "Debugger")
+        .map_err(|code| format!("读取任务管理器 IFEO 原值失败（Win32 错误 {code}）"))?
+    {
+        None => Ok(None),
+        Some(RegValueData::Sz(text)) => Ok(Some(text)),
+        Some(RegValueData::ExpandSz(_))
+        | Some(RegValueData::Dword(_))
+        | Some(RegValueData::Binary { .. }) => Err(
+            "任务管理器 IFEO 的 Debugger 原值不是 REG_SZ 字符串，无法安全备份，已中止".to_string(),
+        ),
+    }
+}
+
+fn apply_taskmgr_ifeo(install_dir: &Path, backup_path: &Path) -> Result<(), String> {
+    if backup_path.exists() {
+        return Err(format!(
+            "任务管理器接管备份已存在：{}；请先恢复原设置后再重试",
+            backup_path.display()
+        ));
+    }
+    let key_existed = RegistryBase::hklm().key_exists(TASKMGR_IFEO_KEY);
+    let previous = read_taskmgr_debugger()?;
+    let backup = TaskmgrBackup {
+        debugger_existed: previous.is_some(),
+        debugger: previous.unwrap_or_default(),
+    };
+    write_new_private_file(backup_path, &encode_taskmgr_backup(&backup))?;
+    let target = quote_exe(&install_dir.join("win-taskmgr.exe"));
+    if let Err(code) =
+        RegistryBase::hklm().write(TASKMGR_IFEO_KEY, "Debugger", &RegValueData::Sz(target))
+    {
+        let _ = fs::remove_file(backup_path);
+        if !key_existed {
+            RegistryBase::hklm().delete_key_if_empty(TASKMGR_IFEO_KEY);
+        }
+        return Err(format!(
+            "写入任务管理器 IFEO 失败（Win32 错误 {code}）{}",
+            takeover_ifeo_hint(code)
+        ));
+    }
+    Ok(())
+}
+
+fn restore_taskmgr_ifeo(backup_path: &Path, remove_backup: bool) -> Result<(), String> {
+    let text = fs::read_to_string(backup_path).map_err(|err| {
+        format!(
+            "读取任务管理器接管备份 {} 失败：{err}",
+            backup_path.display()
+        )
+    })?;
+    let backup = parse_taskmgr_backup(&text)?;
+    let base = RegistryBase::hklm();
+    if backup.debugger_existed {
+        base.write(
+            TASKMGR_IFEO_KEY,
+            "Debugger",
+            &RegValueData::Sz(backup.debugger),
+        )
+        .map_err(|code| format!("恢复任务管理器 IFEO 失败（Win32 错误 {code}）"))?;
+    } else {
+        base.delete_value(TASKMGR_IFEO_KEY, "Debugger")
+            .map_err(|code| format!("删除任务管理器 IFEO 失败（Win32 错误 {code}）"))?;
+        base.delete_key_if_empty(TASKMGR_IFEO_KEY);
+    }
+    if remove_backup {
+        fs::remove_file(backup_path).map_err(|err| {
+            format!(
+                "任务管理器接管已恢复，但删除备份文件 {} 失败：{err}",
+                backup_path.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Elevated helper invocation (parent side)
+// ---------------------------------------------------------------------------
+
+fn helper_result_path(prefix: &str) -> PathBuf {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_nanos())
+        .unwrap_or(0);
+    std::env::temp_dir().join(format!(
+        "winshell-{prefix}-{}-{nanos}.result",
+        std::process::id()
+    ))
+}
+
+fn run_elevated_helper(
+    parameters: &str,
+    timeout_ms: u32,
+    result_path: &Path,
+) -> Result<String, String> {
+    let _ = fs::remove_file(result_path);
+    let exe = std::env::current_exe()
+        .map_err(|err| format!("无法确定安装器路径，不能执行管理员辅助操作：{err}"))?;
+    let verb = wide("runas");
+    let exe_w = wide_path(&exe);
+    let params_w = wide(parameters);
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_NO_UI,
+        hwnd: HWND::default(),
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(exe_w.as_ptr()),
+        lpParameters: PCWSTR(params_w.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    if let Err(err) = unsafe { ShellExecuteExW(&mut info) } {
+        let code = err.code().0 as u32;
+        if code == HRESULT_CANCELLED_UAC {
+            return Err(
+                "未获得管理员权限（已取消用户账户控制授权），已中止且未修改系统设置".to_string(),
+            );
+        }
+        return Err(format!("启动管理员辅助进程失败：{err}"));
+    }
+    let process = info.hProcess;
+    if process.0.is_null() {
+        return Err("启动管理员辅助进程失败：未返回进程句柄".to_string());
+    }
+    let wait = unsafe { WaitForSingleObject(process, timeout_ms) };
+    if wait == WAIT_TIMEOUT {
+        let _ = unsafe { TerminateProcess(process, 1) };
+    }
+    let _ = unsafe { CloseHandle(process) };
+    if wait == WAIT_TIMEOUT {
+        let _ = fs::remove_file(result_path);
+        return Err(format!(
+            "管理员辅助操作超时（{} 秒），已终止",
+            timeout_ms / 1000
+        ));
+    }
+    if wait != WAIT_OBJECT_0 {
+        let _ = fs::remove_file(result_path);
+        return Err("等待管理员辅助进程失败".to_string());
+    }
+    let text = match fs::read_to_string(result_path) {
+        Ok(text) => text,
+        Err(err) => {
+            return Err(format!(
+                "管理员辅助进程未返回结果（{err}）；请检查是否被安全软件拦截，或稍后重试"
+            ));
+        }
+    };
+    let _ = fs::remove_file(result_path);
+    parse_helper_result(&text)
+}
+
+fn parse_helper_result(text: &str) -> Result<String, String> {
+    let line = text
+        .trim_start_matches('\u{feff}')
+        .trim()
+        .lines()
+        .next()
+        .unwrap_or("")
+        .trim();
+    if let Some(message) = line.strip_prefix("OK|") {
+        return Ok(message.trim().to_string());
+    }
+    if let Some(message) = line.strip_prefix("ERR|") {
+        let message = message.trim();
+        return Err(if message.is_empty() {
+            "未知错误".to_string()
+        } else {
+            message.to_string()
+        });
+    }
+    Err("管理员辅助进程返回的结果格式无效".to_string())
+}
+
+/// Quotes one argument using the Windows `CommandLineToArgvW` rules,
+/// including escaping trailing backslashes so a directory like `E:\` does not
+/// swallow the closing quote.
+fn quote_param(value: &str) -> String {
+    let trimmed = value.trim_end_matches('"');
+    let mut out = String::with_capacity(trimmed.len() + 2);
+    out.push('"');
+    let mut backslashes = 0usize;
+    for ch in trimmed.chars() {
+        match ch {
+            '\\' => {
+                backslashes += 1;
+                out.push('\\');
+            }
+            '"' => {
+                for _ in 0..=backslashes {
+                    out.push('\\');
+                }
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                backslashes = 0;
+                out.push(ch);
+            }
+        }
+    }
+    for _ in 0..backslashes {
+        out.push('\\');
+    }
+    out.push('"');
+    out
+}
+
+/// Runs the elevated apply helper for `selection` and returns its summary.
+pub fn apply_takeover(
+    state_dir: &Path,
+    install_dir: &Path,
+    selection: &TakeoverSelection,
+) -> Result<String, String> {
+    if selection.is_empty() {
+        return Ok("未选择系统接管项".to_string());
+    }
+    let result_path = helper_result_path("takeover");
+    let result_text = result_path.to_string_lossy().into_owned();
+    let no_ifeo = shell_no_ifeo_requested();
+    let parameters = format!(
+        "{TAKEOVER_HELPER_FLAG} {} {} {} {} {} {}",
+        quote_param(&result_text),
+        quote_param(&state_dir.to_string_lossy()),
+        quote_param(&install_dir.to_string_lossy()),
+        quote_param(&selection.features_csv()),
+        quote_param(&selection.services_csv()),
+        if no_ifeo { "1" } else { "0" },
+    );
+    run_elevated_helper(&parameters, WAIT_HELPER_APPLY_MS, &result_path)
+        .map_err(|err| format!("系统接管失败：{err}"))
+}
+
+/// Runs the elevated restore helper for `actions` and returns its summary.
+pub fn restore_takeover(
+    state_dir: &Path,
+    install_dir: &Path,
+    actions: &[RestoreAction],
+) -> Result<String, String> {
+    if actions.is_empty() {
+        return Ok(String::new());
+    }
+    let result_path = helper_result_path("takeover-restore");
+    let result_text = result_path.to_string_lossy().into_owned();
+    let parameters = format!(
+        "{TAKEOVER_RESTORE_HELPER_FLAG} {} {} {} {}",
+        quote_param(&result_text),
+        quote_param(&state_dir.to_string_lossy()),
+        quote_param(&install_dir.to_string_lossy()),
+        quote_param(&actions_csv(actions)),
+    );
+    run_elevated_helper(&parameters, WAIT_HELPER_RESTORE_MS, &result_path)
+        .map_err(|err| format!("恢复原系统设置失败：{err}"))
+}
+
+/// Starts native `explorer.exe` from the non-elevated installer process.
+/// Uses CreateProcessW with bInheritHandles=FALSE: a long-lived GUI child must
+/// never inherit the caller's stdout/stderr pipes (scripted uninstall
+/// redirection would otherwise stay open until explorer exits).
+pub fn launch_native_explorer() -> Result<(), String> {
+    let root = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let explorer = root.join("explorer.exe");
+    if !explorer.is_file() {
+        return Err(format!("找不到系统资源管理器：{}", explorer.display()));
+    }
+    let application = wide_path(&explorer);
+    let mut command_line = wide(&format!("\"{}\"", explorer.display()));
+    let cwd = wide_path(&root);
+    let startup = STARTUPINFOW {
+        cb: std::mem::size_of::<STARTUPINFOW>() as u32,
+        ..Default::default()
+    };
+    let mut info = PROCESS_INFORMATION::default();
+    unsafe {
+        CreateProcessW(
+            PCWSTR(application.as_ptr()),
+            Some(PWSTR(command_line.as_mut_ptr())),
+            None,
+            None,
+            false,
+            PROCESS_CREATION_FLAGS(0),
+            None,
+            PCWSTR(cwd.as_ptr()),
+            &startup,
+            &mut info,
+        )
+        .map_err(|err| format!("启动 Windows 资源管理器失败：{}", format_win32(&err)))?;
+        let _ = CloseHandle(info.hThread);
+        let _ = CloseHandle(info.hProcess);
+    }
+    Ok(())
+}
+
+pub fn native_explorer_running() -> bool {
+    !session_pids_by_name("explorer.exe").is_empty()
+}
+
+/// Waits until explorer.exe is present in the current session.
+pub fn wait_native_explorer(timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if native_explorer_running() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
+/// True when a `win-shell-host.exe` process from `install_dir` is running in
+/// the current session (used to decide whether explorer needs rescuing after
+/// a failed restore helper).
+pub fn shell_host_running(install_dir: &Path) -> bool {
+    let expected = install_dir.join("win-shell-host.exe");
+    let Some(session) = current_session_id() else {
+        return false;
+    };
+    list_processes().into_iter().any(|proc| {
+        if !proc.name.eq_ignore_ascii_case("win-shell-host.exe") {
+            return false;
+        }
+        let mut sid = 0u32;
+        if unsafe { ProcessIdToSessionId(proc.pid, &mut sid) }.is_err() || sid != session {
+            return false;
+        }
+        proc.path
+            .as_ref()
+            .map(|path| same_process_path(path, &expected))
+            .unwrap_or(false)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Helper entry points (elevated process)
+// ---------------------------------------------------------------------------
+
+/// Environment flag enabling Shell policy takeover without `explorer.exe` IFEO
+/// for machines whose security HIPS blocks IFEO registry writes.
+pub const SHELL_NO_IFEO_ENV: &str = "WINSHELL_INSTALLER_SHELL_NO_IFEO";
+
+pub fn shell_no_ifeo_requested() -> bool {
+    std::env::var(SHELL_NO_IFEO_ENV)
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+}
+
+pub fn takeover_ifeo_hint(code: u32) -> String {
+    if code == 5 {
+        "（IFEO 写入被系统/安全软件拒绝：若机器运行火绒 HipsDaemon 或 360 等 HIPS 主动防御，其会拦截 Image File Execution Options Debugger 修改（即使管理员权限亦然）。请在安全软件中放行本安装器与 WinShell 目录或临时关闭注册表/IFEO 保护后重试；Shell 接管也可加 `--shell-no-ifeo` 使用不写 explorer IFEO 的策略接管模式）".to_string()
+    } else {
+        String::new()
+    }
+}
+
+pub fn try_run_helper(args: &[String]) -> Option<i32> {
+    match args.first().map(String::as_str) {
+        Some(TAKEOVER_HELPER_FLAG) => Some(run_apply_helper_cli(&args[1..])),
+        Some(TAKEOVER_RESTORE_HELPER_FLAG) => Some(run_restore_helper_cli(&args[1..])),
+        _ => None,
+    }
+}
+
+fn run_apply_helper_cli(args: &[String]) -> i32 {
+    if args.len() != 6 {
+        return 2;
+    }
+    let result_path = &args[0];
+    let _ = fs::remove_file(result_path);
+    let state_dir = PathBuf::from(&args[1]);
+    let install_dir = PathBuf::from(&args[2]);
+    let outcome = helper_apply(&state_dir, &install_dir, &args[3], &args[4], args[5] == "1");
+    match outcome {
+        Ok(message) => {
+            let _ = fs::write(result_path, format!("OK|{message}"));
+            0
+        }
+        Err(message) => {
+            let _ = fs::write(result_path, format!("ERR|{message}"));
+            1
+        }
+    }
+}
+
+fn run_restore_helper_cli(args: &[String]) -> i32 {
+    if args.len() != 4 {
+        return 2;
+    }
+    let result_path = &args[0];
+    let _ = fs::remove_file(result_path);
+    let state_dir = PathBuf::from(&args[1]);
+    let install_dir = PathBuf::from(&args[2]);
+    let outcome = helper_restore(&state_dir, &install_dir, &args[3]);
+    match outcome {
+        Ok(message) => {
+            let _ = fs::write(result_path, format!("OK|{message}"));
+            0
+        }
+        Err(message) => {
+            let _ = fs::write(result_path, format!("ERR|{message}"));
+            1
+        }
+    }
+}
+
+/// Removes the `\\?\` prefix that `fs::canonicalize` adds on Windows. Registry
+/// values (folder verbs, Shell policy, IFEO debugger) must use ordinary drive
+/// or UNC paths so Explorer and Windows logon can execute them.
+fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let text = path.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        let bytes = rest.as_bytes();
+        if bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'\\'
+        {
+            return PathBuf::from(rest);
+        }
+    }
+    path
+}
+
+fn helper_apply(
+    state_dir: &Path,
+    install_dir: &Path,
+    features_csv: &str,
+    services_csv: &str,
+    shell_no_ifeo: bool,
+) -> Result<String, String> {
+    if !process_is_elevated() {
+        return Err("系统接管辅助进程未获得管理员权限".to_string());
+    }
+    enable_debug_privilege();
+    let (shell, file_manager, task_manager) = TakeoverSelection::parse_features_csv(features_csv)?;
+    let services = TakeoverSelection::parse_services_csv(services_csv)?;
+    if !shell && !file_manager && !task_manager && services.is_empty() {
+        return Err("未选择任何接管项".to_string());
+    }
+    let install_dir = strip_verbatim_prefix(
+        fs::canonicalize(install_dir).map_err(|err| format!("安装目录不可访问：{err}"))?,
+    );
+    let selection = TakeoverSelection {
+        shell,
+        file_manager,
+        task_manager,
+        services: services.clone(),
+    };
+    let available: Vec<String> = fs::read_dir(&install_dir)
+        .map_err(|err| format!("读取安装目录失败：{err}"))?
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.path().is_file())
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .collect();
+    selection.validate_features(&available)?;
+
+    let shell_backup = shell_backup_path(state_dir);
+    let taskmgr_backup = taskmgr_backup_path(state_dir);
+    let services_backup = services_backup_path(state_dir);
+    if (shell || file_manager) && shell_backup.exists() {
+        return Err(format!(
+            "Shell/文件夹接管备份已存在：{}；请先卸载恢复原系统后再重新接管",
+            shell_backup.display()
+        ));
+    }
+    if task_manager && taskmgr_backup.exists() {
+        return Err(format!(
+            "任务管理器接管备份已存在：{}；请先卸载恢复原系统后再重新接管",
+            taskmgr_backup.display()
+        ));
+    }
+    if !services.is_empty() && services_backup.exists() {
+        return Err(format!(
+            "服务停用备份已存在：{}；请先卸载恢复原系统后再重新接管",
+            services_backup.display()
+        ));
+    }
+    if shell && !list_processes_by_name("win-shell-host.exe").is_empty() {
+        return Err(
+            "检测到已有 WinShell 外壳进程在运行；请先退出该外壳后再执行接管，未做任何修改"
+                .to_string(),
+        );
+    }
+    // All backup preflight checks passed; stale restore markers from an
+    // earlier uninstall cannot apply to this fresh takeover.
+    clear_markers_for_apply(state_dir, &selection);
+
+    // Capture the user's primary token before touching anything: it is needed
+    // to launch the host de-elevated and to restore explorer on rollback.
+    let explorer_token = if shell {
+        Some(explorer_primary_token()?)
+    } else {
+        None
+    };
+
+    let mut applied_shell = false;
+    let mut applied_taskmgr = false;
+    let mut applied_services = false;
+    let rollback = |applied_shell: bool,
+                    applied_taskmgr: bool,
+                    applied_services: bool,
+                    explorer_token: Option<&OwnedHandle>|
+     -> Vec<String> {
+        let mut failures = Vec::new();
+        if let Err(err) = stop_shell_processes(&install_dir) {
+            failures.push(err);
+        }
+        if applied_shell && let Err(err) = restore_confirmed_production(&shell_backup) {
+            failures.push(err.to_string());
+        }
+        if applied_taskmgr && let Err(err) = restore_taskmgr_ifeo(&taskmgr_backup, true) {
+            failures.push(err);
+        }
+        if (applied_services || services_backup.exists())
+            && let Err(err) = restore_services_from_backup(&services_backup, true)
+        {
+            failures.push(err);
+        }
+        if let Some(token) = explorer_token
+            && let Err(err) = start_explorer_with_token(token)
+        {
+            failures.push(err);
+        }
+        failures
+    };
+
+    let mut registry_count = 0usize;
+    if shell || file_manager {
+        let features = PlanFeatures {
+            shell,
+            file_manager,
+            explorer_ifeo: !(shell && shell_no_ifeo),
+        };
+        match install_confirmed_production_for(&install_dir, &shell_backup, features) {
+            Ok(outcome) => {
+                registry_count = outcome
+                    .lines
+                    .iter()
+                    .filter(|line| line.contains("已写入"))
+                    .count();
+                applied_shell = true;
+            }
+            Err(err) => {
+                // The engine removes its backup when it rolled back cleanly.
+                // If the backup is still present, some registry writes may
+                // remain; restore from that snapshot before returning.
+                applied_shell = shell_backup.exists();
+                let failures = rollback(applied_shell, false, false, explorer_token.as_ref());
+                return Err(with_rollback_note(
+                    format!("写入 Shell/文件夹注册表失败：{err}"),
+                    failures,
+                ));
+            }
+        }
+    }
+
+    if task_manager {
+        if let Err(err) = apply_taskmgr_ifeo(&install_dir, &taskmgr_backup) {
+            let failures = rollback(applied_shell, false, false, explorer_token.as_ref());
+            return Err(with_rollback_note(err, failures));
+        }
+        applied_taskmgr = true;
+    }
+
+    if !services.is_empty() {
+        if let Err(err) = apply_services(&services, &services_backup) {
+            let services_may_be_dirty = applied_services || services_backup.exists();
+            let failures = rollback(
+                applied_shell,
+                applied_taskmgr,
+                services_may_be_dirty,
+                explorer_token.as_ref(),
+            );
+            return Err(with_rollback_note(err, failures));
+        }
+        applied_services = true;
+    }
+
+    let mut host_pid = 0u32;
+    if shell {
+        let host_exe = install_dir.join("win-shell-host.exe");
+        let token = explorer_token
+            .as_ref()
+            .ok_or_else(|| "缺少普通用户令牌".to_string());
+        let token = match token {
+            Ok(token) => token,
+            Err(err) => {
+                let failures = rollback(applied_shell, applied_taskmgr, applied_services, None);
+                return Err(with_rollback_note(err, failures));
+            }
+        };
+        let launch = launch_process_with_token(token, &host_exe, &install_dir, &[]);
+        let (pid, process) = match launch {
+            Ok(value) => value,
+            Err(err) => {
+                let failures = rollback(
+                    applied_shell,
+                    applied_taskmgr,
+                    applied_services,
+                    Some(token),
+                );
+                return Err(with_rollback_note(err, failures));
+            }
+        };
+        host_pid = pid;
+        if let Err(err) = wait_host_ready(pid, &process, Duration::from_secs(25)) {
+            let _ = terminate_pid(pid);
+            let failures = rollback(
+                applied_shell,
+                applied_taskmgr,
+                applied_services,
+                Some(token),
+            );
+            return Err(with_rollback_note(err, failures));
+        }
+
+        // End native explorer in this session only. If any explorer remains or
+        // the host dies, roll back and bring explorer back with the user token.
+        let explorer_pids = session_pids_by_name("explorer.exe");
+        let mut kill_error = None;
+        for explorer_pid in explorer_pids {
+            if let Err(err) = terminate_pid(explorer_pid) {
+                kill_error = Some(err);
+                break;
+            }
+        }
+        if kill_error.is_none()
+            && !wait_no_process_in_session("explorer.exe", Duration::from_secs(8))
+        {
+            kill_error = Some("等待 explorer.exe 退出超时".to_string());
+        }
+        if kill_error.is_none() {
+            // Give the host a moment to notice the exit; its tray retry runs
+            // once per second and `wait_shell_tray_ready` waits up to 15s.
+            std::thread::sleep(Duration::from_millis(300));
+            if process_exited(&process) {
+                kill_error = Some("接管后 WinShell 外壳进程意外退出".to_string());
+            }
+        }
+        if let Some(err) = kill_error {
+            // If explorer is still alive we must not kill it; stop host first.
+            if !session_pids_by_name("explorer.exe").is_empty() {
+                let _ = terminate_pid(pid);
+            }
+            drop(process);
+            let failures = rollback(
+                applied_shell,
+                applied_taskmgr,
+                applied_services,
+                Some(token),
+            );
+            // rollback restores registry and makes sure explorer is running;
+            // also stop our host after registry restore so it cannot linger.
+            let _ = stop_shell_processes(&install_dir);
+            return Err(with_rollback_note(err, failures));
+        }
+        if let Err(err) = wait_shell_tray_ready(host_pid, &process, Duration::from_secs(15)) {
+            drop(process);
+            let failures = rollback(
+                applied_shell,
+                applied_taskmgr,
+                applied_services,
+                Some(token),
+            );
+            let _ = stop_shell_processes(&install_dir);
+            return Err(with_rollback_note(err, failures));
+        }
+    }
+
+    let mut parts = Vec::new();
+    if registry_count > 0 {
+        parts.push(format!(
+            "已写入 {registry_count} 项 Shell/文件管理器接管设置"
+        ));
+    }
+    if task_manager {
+        parts.push("已接管任务管理器".to_string());
+    }
+    if !services.is_empty() {
+        parts.push(format!("已停止并禁用 {} 个后台服务", services.len()));
+    }
+    if shell {
+        parts.push(format!("已切换桌面/任务栏/开始菜单（host PID {host_pid}）"));
+        if shell_no_ifeo {
+            parts.push("已按 --shell-no-ifeo 模式跳过 explorer IFEO（兼容 HIPS 拦截）".to_string());
+        }
+    }
+    Ok(parts.join("；"))
+}
+
+fn list_processes_by_name(exe_name: &str) -> Vec<u32> {
+    list_processes()
+        .into_iter()
+        .filter(|proc| proc.pid != std::process::id() && proc.name.eq_ignore_ascii_case(exe_name))
+        .map(|proc| proc.pid)
+        .collect()
+}
+
+fn with_rollback_note(error: String, failures: Vec<String>) -> String {
+    if failures.is_empty() {
+        format!("{error}；已回滚本次系统修改")
+    } else {
+        format!(
+            "{error}；回滚时出现 {} 项失败：{}（请保留备份文件以便恢复）",
+            failures.len(),
+            failures.join("；")
+        )
+    }
+}
+
+fn helper_restore(
+    state_dir: &Path,
+    install_dir: &Path,
+    actions_csv: &str,
+) -> Result<String, String> {
+    if !process_is_elevated() {
+        return Err("恢复原系统设置辅助进程未获得管理员权限".to_string());
+    }
+    let actions = parse_actions_csv(actions_csv)?;
+    if actions.is_empty() {
+        return Err("未指定要恢复的接管项".to_string());
+    }
+    let shell_backup = shell_backup_path(state_dir);
+    let taskmgr_backup = taskmgr_backup_path(state_dir);
+    let services_backup = services_backup_path(state_dir);
+    let shell_action = actions.contains(&RestoreAction::Shell);
+    let files_action = actions.contains(&RestoreAction::Files);
+    let restore_registry = shell_action || files_action;
+    let restore_taskmgr = actions.contains(&RestoreAction::TaskManager);
+    let restore_services = actions.contains(&RestoreAction::Services);
+    let marker = |action: RestoreAction| restore_marker_path(state_dir, action);
+
+    // Validate every requested backup before making any change. If a backup is
+    // already gone but its completion marker exists, that action was finished
+    // by an earlier helper run whose caller failed to update the manifest.
+    let mut skip_registry = false;
+    if restore_registry {
+        if shell_backup.is_file() {
+            load_snapshot(&shell_backup).map_err(|err| format!("{err}；未做任何修改"))?;
+        } else {
+            let mut all_marked = true;
+            for action in &actions {
+                if matches!(action, RestoreAction::Shell | RestoreAction::Files)
+                    && !marker(*action).is_file()
+                {
+                    all_marked = false;
+                }
+            }
+            if all_marked {
+                skip_registry = true;
+            } else {
+                return Err(format!(
+                    "未找到 Shell/文件管理器接管备份：{}，且没有恢复完成标记；未做任何修改",
+                    shell_backup.display()
+                ));
+            }
+        }
+    }
+    let mut skip_taskmgr = false;
+    if restore_taskmgr {
+        if taskmgr_backup.is_file() {
+            let text = fs::read_to_string(&taskmgr_backup).map_err(|err| {
+                format!(
+                    "读取任务管理器接管备份 {} 失败：{err}；未做任何修改",
+                    taskmgr_backup.display()
+                )
+            })?;
+            parse_taskmgr_backup(&text)?;
+        } else if marker(RestoreAction::TaskManager).is_file() {
+            skip_taskmgr = true;
+        } else {
+            return Err(format!(
+                "未找到任务管理器接管备份：{}，且没有恢复完成标记；未做任何修改",
+                taskmgr_backup.display()
+            ));
+        }
+    }
+    let mut skip_services = false;
+    if restore_services {
+        if services_backup.is_file() {
+            let text = fs::read_to_string(&services_backup).map_err(|err| {
+                format!(
+                    "读取服务停用备份 {} 失败：{err}；未做任何修改",
+                    services_backup.display()
+                )
+            })?;
+            parse_services_backup(&text)?;
+        } else if marker(RestoreAction::Services).is_file() {
+            skip_services = true;
+        } else {
+            return Err(format!(
+                "未找到服务停用备份：{}，且没有恢复完成标记；未做任何修改",
+                services_backup.display()
+            ));
+        }
+    }
+
+    let mut summary_parts = Vec::new();
+    // Restore services first (most likely to hit a dependency error) while the
+    // active WinShell desktop is still alive, so a failure happens before the
+    // shell process is touched.
+    if restore_services {
+        if skip_services {
+            summary_parts.push("系统服务此前已恢复".to_string());
+        } else {
+            // Keep the backup until the completion marker is on disk, so a
+            // failed marker write can always be retried safely.
+            let count = restore_services_from_backup(&services_backup, false)?;
+            write_restore_marker(state_dir, RestoreAction::Services)?;
+            fs::remove_file(&services_backup).map_err(|err| {
+                format!(
+                    "系统服务已恢复，但删除备份文件 {} 失败：{err}",
+                    services_backup.display()
+                )
+            })?;
+            summary_parts.push(format!("已恢复 {count} 个系统服务的原状态"));
+        }
+    }
+    if restore_taskmgr {
+        if skip_taskmgr {
+            summary_parts.push("任务管理器接管此前已恢复".to_string());
+        } else {
+            restore_taskmgr_ifeo(&taskmgr_backup, false)?;
+            write_restore_marker(state_dir, RestoreAction::TaskManager)?;
+            fs::remove_file(&taskmgr_backup).map_err(|err| {
+                format!(
+                    "任务管理器接管已恢复，但删除备份文件 {} 失败：{err}",
+                    taskmgr_backup.display()
+                )
+            })?;
+            summary_parts.push("已恢复任务管理器原设置".to_string());
+        }
+    }
+    if restore_registry {
+        if skip_registry {
+            summary_parts.push("Shell/文件管理器接管此前已恢复".to_string());
+        } else {
+            restore_confirmed_production(&shell_backup)
+                .map_err(|err| format!("恢复 Shell/文件管理器失败：{err}"))?;
+            for action in &actions {
+                if matches!(action, RestoreAction::Shell | RestoreAction::Files) {
+                    write_restore_marker(state_dir, *action)?;
+                }
+            }
+            summary_parts.push("已恢复原 Shell/文件管理器注册表设置".to_string());
+        }
+    }
+    // Elevated cleanup: the non-elevated uninstaller may not be allowed to
+    // terminate a higher-integrity host/watchdog/UI app, and killing the host
+    // before the original Shell registration is restored would make Winlogon
+    // restart the still-registered win-shell-host.exe in a loop. Stop every
+    // WinShell process from the install directory only after the restore
+    // operations above succeeded; the uninstaller then launches Explorer and
+    // removes the now-unlocked binaries.
+    let (stopped_all, failed_all) = force_stop_shell_processes(install_dir);
+    if !failed_all.is_empty() {
+        let status = if summary_parts.is_empty() {
+            "原系统设置尚未修改".to_string()
+        } else {
+            format!("已恢复：{}", summary_parts.join("；"))
+        };
+        return Err(format!(
+            "{status}；但无法停止正在运行的 WinShell 程序：{}",
+            failed_all.join("；")
+        ));
+    }
+    if !stopped_all.is_empty() {
+        summary_parts.push(format!(
+            "已强制停止 {} 个正在运行的 WinShell 程序",
+            stopped_all.len()
+        ));
+    }
+    if summary_parts.is_empty() {
+        summary_parts.push("原系统接管设置已恢复".to_string());
+    }
+    Ok(summary_parts.join("；"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strip_verbatim_prefix_keeps_normal_executable_paths() {
+        assert_eq!(
+            strip_verbatim_prefix(PathBuf::from(r"\\?\C:\WinShell-Test")),
+            PathBuf::from(r"C:\WinShell-Test")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\WinShell")),
+            PathBuf::from(r"\\server\share\WinShell")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(PathBuf::from(r"C:\WinShell-Test")),
+            PathBuf::from(r"C:\WinShell-Test")
+        );
+    }
+
+    #[test]
+    fn quote_param_handles_spaces_and_trailing_backslash() {
+        assert_eq!(
+            quote_param(r"C:\Program Files\WinShell"),
+            r#""C:\Program Files\WinShell""#
+        );
+        assert_eq!(quote_param(r"E:\"), r#""E:\\""#);
+        assert_eq!(quote_param(r#"a"b"#), r#""a\"b""#);
+    }
+
+    #[test]
+    fn selection_csv_round_trip_and_aliases() {
+        let selection =
+            TakeoverSelection::from_cli_csv(Some("all"), Some("all")).expect("parse all");
+        assert!(selection.shell && selection.file_manager && selection.task_manager);
+        assert_eq!(selection.services.len(), 4);
+        assert_eq!(selection.features_csv(), "shell,files,taskmgr");
+        assert_eq!(selection.services_csv(), "WSearch,SysMain,DiagTrack,WerSvc");
+
+        let custom =
+            TakeoverSelection::from_cli_csv(Some("shell,filemanager"), Some("wsearch,DiagTrack"))
+                .unwrap();
+        assert!(custom.shell && custom.file_manager && !custom.task_manager);
+        assert_eq!(
+            custom.services,
+            vec![OptionalService::WSearch, OptionalService::DiagTrack]
+        );
+
+        let none = TakeoverSelection::from_cli_csv(None, None).unwrap();
+        assert!(none.is_empty());
+        assert_eq!(none.features_csv(), "none");
+        assert_eq!(none.services_csv(), "none");
+    }
+
+    #[test]
+    fn selection_rejects_unknown_tokens() {
+        assert!(TakeoverSelection::from_cli_csv(Some("bogus"), None).is_err());
+        assert!(TakeoverSelection::from_cli_csv(None, Some("bogus")).is_err());
+    }
+
+    #[test]
+    fn feature_validation_requires_relevant_components() {
+        let selection = TakeoverSelection {
+            shell: true,
+            file_manager: true,
+            task_manager: true,
+            services: Vec::new(),
+        };
+        let files_only = vec!["win-files.exe".to_string()];
+        let err = selection.validate_features(&files_only).unwrap_err();
+        assert!(err.contains("桌面与任务栏外壳"), "unexpected: {err}");
+
+        let all_files = vec![
+            "win-files.exe".to_string(),
+            "win-taskmgr.exe".to_string(),
+            "win-start.exe".to_string(),
+            "win-shell-host.exe".to_string(),
+            "win-shell-launcher.exe".to_string(),
+        ];
+        selection.validate_features(&all_files).unwrap();
+    }
+
+    #[test]
+    fn taskmgr_backup_round_trip_and_strict_parse() {
+        let existed = TaskmgrBackup {
+            debugger_existed: true,
+            debugger: r#""C:\Tools\dbg.exe""#.to_string(),
+        };
+        assert_eq!(
+            parse_taskmgr_backup(&encode_taskmgr_backup(&existed)).unwrap(),
+            existed
+        );
+        let absent = TaskmgrBackup {
+            debugger_existed: false,
+            debugger: String::new(),
+        };
+        assert_eq!(
+            parse_taskmgr_backup(&encode_taskmgr_backup(&absent)).unwrap(),
+            absent
+        );
+        assert!(parse_taskmgr_backup("debugger_existed=2\ndebugger=\n").is_err());
+        assert!(parse_taskmgr_backup("debugger_existed=1\n").is_err());
+        assert!(parse_taskmgr_backup("debugger_existed=0\ndebugger=x\n").is_err());
+        assert!(parse_taskmgr_backup("debugger_existed=1\ndebugger=x\nextra=1\n").is_err());
+    }
+
+    #[test]
+    fn services_backup_round_trip_and_rejects_corruption() {
+        let entries = vec![
+            ServiceBackupEntry {
+                service: OptionalService::WSearch,
+                start_type: 2,
+                was_running: true,
+            },
+            ServiceBackupEntry {
+                service: OptionalService::SysMain,
+                start_type: 3,
+                was_running: false,
+            },
+        ];
+        let text = encode_services_backup(&entries);
+        assert_eq!(parse_services_backup(&text).unwrap(), entries);
+        assert!(parse_services_backup("WIN_SHELL_SERVICES_BACKUP_V0\n").is_err());
+        assert!(
+            parse_services_backup(
+                "WINSHELL_SERVICES_BACKUP_V1\nservice\tWSearch\t2\t0\nservice\tWSearch\t3\t0\n"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_services_backup("WINSHELL_SERVICES_BACKUP_V1\nservice\tWSearch\t9\t0\n").is_err()
+        );
+        assert!(parse_services_backup("WINSHELL_SERVICES_BACKUP_V1\n").is_err());
+    }
+
+    #[test]
+    fn actions_round_trip() {
+        let actions = vec![
+            RestoreAction::Services,
+            RestoreAction::Shell,
+            RestoreAction::TaskManager,
+            RestoreAction::Files,
+            RestoreAction::Shell,
+        ];
+        let mut unique = actions.clone();
+        unique.sort();
+        unique.dedup();
+        let parsed = parse_actions_csv(&actions_csv(&unique)).unwrap();
+        assert_eq!(parsed, unique);
+        assert!(parse_actions_csv("services,unknown").is_err());
+    }
+
+    #[test]
+    fn uninstall_plan_restores_dependencies_and_services() {
+        let record = TakeoverRecord {
+            features: vec![
+                TakeoverFeature::Shell,
+                TakeoverFeature::FileManager,
+                TakeoverFeature::TaskManager,
+            ],
+            services: vec![OptionalService::WSearch],
+        };
+        // Uninstall host while Files and Task Manager remain: snapshot (shell +
+        // folder verbs) must both be restored, and win-files.exe stays on disk.
+        let remaining_components = vec![ComponentId::Files, ComponentId::Taskmgr];
+        let remaining_files = vec!["win-files.exe".to_string(), "win-taskmgr.exe".to_string()];
+        let plan = plan_uninstall_restore(&record, &remaining_components, &remaining_files);
+        assert_eq!(plan.actions, vec![RestoreAction::Shell]);
+        assert!(plan.restart_explorer);
+        assert_eq!(
+            plan.updated_record.features,
+            vec![TakeoverFeature::TaskManager]
+        );
+        assert_eq!(plan.updated_record.services, vec![OptionalService::WSearch]);
+
+        // Uninstall files only while host and Task Manager remain: shared
+        // win-files stays, nothing is restored.
+        let remaining_components = vec![ComponentId::Host, ComponentId::Taskmgr];
+        let remaining_files = vec![
+            "win-files.exe".to_string(),
+            "win-shell-host.exe".to_string(),
+            "win-shell-launcher.exe".to_string(),
+            "win-taskmgr.exe".to_string(),
+        ];
+        let plan = plan_uninstall_restore(&record, &remaining_components, &remaining_files);
+        assert!(plan.actions.is_empty());
+        assert_eq!(plan.updated_record, record.canonical());
+
+        // Uninstall taskmgr only: taskmgr IFEO restored, shell/files and
+        // services kept while other components remain.
+        let remaining_components = vec![ComponentId::Host, ComponentId::Files];
+        let remaining_files = vec![
+            "win-files.exe".to_string(),
+            "win-shell-host.exe".to_string(),
+            "win-shell-launcher.exe".to_string(),
+        ];
+        let plan = plan_uninstall_restore(&record, &remaining_components, &remaining_files);
+        assert_eq!(plan.actions, vec![RestoreAction::TaskManager]);
+        assert!(!plan.restart_explorer);
+        assert_eq!(
+            plan.updated_record.features,
+            vec![TakeoverFeature::Shell, TakeoverFeature::FileManager]
+        );
+        assert_eq!(plan.updated_record.services, vec![OptionalService::WSearch]);
+
+        // Final component removal restores everything.
+        let plan = plan_uninstall_restore(&record, &[], &[]);
+        assert_eq!(
+            plan.actions,
+            vec![
+                RestoreAction::Shell,
+                RestoreAction::TaskManager,
+                RestoreAction::Services
+            ]
+        );
+        assert!(plan.updated_record.is_empty());
+    }
+
+    #[test]
+    fn uninstall_plan_for_files_only_snapshot() {
+        let record = TakeoverRecord {
+            features: vec![TakeoverFeature::FileManager],
+            services: Vec::new(),
+        };
+        let remaining_components = vec![ComponentId::Taskmgr];
+        let remaining_files = vec!["win-taskmgr.exe".to_string()];
+        let plan = plan_uninstall_restore(&record, &remaining_components, &remaining_files);
+        assert_eq!(plan.actions, vec![RestoreAction::Files]);
+        assert!(!plan.restart_explorer);
+        assert!(plan.updated_record.is_empty());
+    }
+
+    #[test]
+    fn upgrade_restore_actions_cover_full_record() {
+        let all = TakeoverRecord {
+            features: vec![
+                TakeoverFeature::TaskManager,
+                TakeoverFeature::FileManager,
+                TakeoverFeature::Shell,
+            ],
+            services: vec![OptionalService::WSearch, OptionalService::WerSvc],
+        };
+        assert_eq!(
+            all.restore_actions(),
+            vec![
+                RestoreAction::Shell,
+                RestoreAction::TaskManager,
+                RestoreAction::Services
+            ]
+        );
+        let files_only = TakeoverRecord {
+            features: vec![TakeoverFeature::FileManager],
+            services: Vec::new(),
+        };
+        assert_eq!(files_only.restore_actions(), vec![RestoreAction::Files]);
+        assert!(TakeoverRecord::default().restore_actions().is_empty());
+    }
+}

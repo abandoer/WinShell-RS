@@ -1,0 +1,10 @@
+[package]
+name = "win-shell-install"
+description = "Shell integration installer/restorer with dry-run, isolated HKCU drill mode and backup/rollback"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+win-shell-setup = { path = "../../crates/win-shell-setup" }

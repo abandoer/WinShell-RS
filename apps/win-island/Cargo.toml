@@ -1,0 +1,33 @@
+[package]
+name = "win-island"
+description = "WinShell Island: a small top-center dynamic island for Windows with music, search, calendar, notes, shelf, quick controls and process overview."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+win-sysinfo = { path = "../../crates/win-sysinfo" }
+windows = { workspace = true, features = [
+    "std",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Memory",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Foundation",
+    "Media",
+    "Media_Control",
+] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+png = "0.18"

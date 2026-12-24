@@ -1,0 +1,18 @@
+[package]
+name = "winui-core"
+description = "Fluent 2 shell theme tokens and DWM material availability policy for the Rust Windows shell."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Registry",
+    "Win32_UI_Accessibility",
+    "Win32_UI_WindowsAndMessaging",
+] }

@@ -1,0 +1,18 @@
+[package]
+name = "dwm-spike"
+description = "Phase 0 spike: verify documented DWM system backdrops on this machine."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+win-dwm = { path = "../../crates/win-dwm" }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_Controls",
+    "Win32_UI_WindowsAndMessaging",
+] }

@@ -1,0 +1,13 @@
+[package]
+name = "win-files"
+description = "Rust File Explorer (Win11 26H2 layout baseline): navigation pane, command bar, breadcrumbs, details view."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+win-fs = { path = "../../crates/win-fs" }
+win-sysinfo = { path = "../../crates/win-sysinfo" }
+winui-core = { path = "../../crates/winui-core" }

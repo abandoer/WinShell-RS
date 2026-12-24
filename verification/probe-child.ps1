@@ -1,0 +1,2 @@
+param([Parameter(Mandatory = $true)][string]$LogPath)
+"hidden-child-ok pid=$PID session=$([System.Diagnostics.Process]::GetCurrentProcess().SessionId)" | Set-Content -LiteralPath $LogPath -Encoding UTF8

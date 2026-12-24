@@ -1,0 +1,32 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/win-dwm",
+    "crates/win-sysinfo",
+    "crates/win-fs",
+    "crates/winui-core",
+    "crates/win-shell-setup",
+    "apps/dwm-spike",
+    "apps/gpui-spike",
+    "apps/win-taskmgr",
+    "apps/win-taskmgr-install",
+    "apps/win-files",
+    "apps/win-start",
+    "apps/win-island",
+    "apps/win-shell-host",
+    "apps/win-shell-install",
+    "apps/win-shell-launcher",
+    "apps/win-shell-watchdog",
+    "apps/win-installer",
+    "tools/rc-pp",
+    "tools/shader-precompile",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.88"
+
+[workspace.dependencies]
+windows = { version = "0.101.0", default-features = false }

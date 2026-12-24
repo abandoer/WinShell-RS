@@ -1,0 +1,23 @@
+[package]
+name = "win-shell-host"
+description = "Rust Windows 11 shell host (P4 first slice): desktop icon layer, taskbar, running-window buttons, tray clock."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+win-fs = { path = "../../crates/win-fs" }
+win-sysinfo = { path = "../../crates/win-sysinfo" }
+winui-core = { path = "../../crates/winui-core" }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Registry",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
