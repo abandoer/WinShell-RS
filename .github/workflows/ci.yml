@@ -15,6 +15,12 @@ jobs:
   windows:
     name: Windows / fmt / clippy / test / build
     runs-on: windows-latest
+    env:
+      # The runner's older rustup rejects a host triple inside a
+      # rust-toolchain.toml `channel`; pin the same 1.100.1 GNU toolchain via
+      # the env var (higher precedence than the repo file) so every rustup
+      # proxy call in scripts\cargo.ps1 resolves to it.
+      RUSTUP_TOOLCHAIN: 1.100.1-x86_64-pc-windows-gnu
     defaults:
       run:
         shell: pwsh
@@ -23,16 +29,15 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # Single source of truth is rust-toolchain.toml:
-      # 1.100.1-x86_64-pc-windows-gnu + rustfmt + clippy.
-      # Do not pin the toolchain in the workflow: dtolnay/rust-toolchain defaults
-      # to the MSVC host triple, which conflicts with the repository's GNU file.
-      - name: Install Rust toolchain from rust-toolchain.toml
+      # Same toolchain as rust-toolchain.toml (1.100.1 GNU + rustfmt + clippy).
+      # Installed explicitly because the runner's rustup cannot parse a host
+      # triple in the TOML `channel` field.
+      - name: Install Rust 1.100.1 GNU toolchain (clippy + rustfmt)
         run: |
-          rustup show
-          rustc --version
-          cargo clippy --version
-          rustfmt --version
+          rustup toolchain install 1.100.1-x86_64-pc-windows-gnu --profile minimal --component clippy --component rustfmt
+          rustup run 1.100.1-x86_64-pc-windows-gnu rustc --version
+          rustup run 1.100.1-x86_64-pc-windows-gnu cargo clippy --version
+          rustup run 1.100.1-x86_64-pc-windows-gnu rustfmt --version
 
       # The 1.100 GNU toolchain no longer bundles `as` / `windres` (needed by
       # dlltool and embed-resource). Copy the missing binutils from 1.99.1, the
