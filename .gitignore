@@ -23,3 +23,7 @@
 /verification/align-fixture/
 /verification/hidden-recycle-dialog-*/
 /verification/hidden-start-audit-fixture/
+/verification/hidden-anim-probe/
+/verification/hidden-recycle-icon-probe/
+/verification/notifications-196/runtime/
+/verification/notifications-196/real-runtime/
