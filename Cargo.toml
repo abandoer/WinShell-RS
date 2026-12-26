@@ -6,6 +6,7 @@ members = [
     "crates/win-fs",
     "crates/winui-core",
     "crates/win-shell-setup",
+    "crates/win-shellhook",
     "apps/dwm-spike",
     "apps/gpui-spike",
     "apps/win-taskmgr",
@@ -23,7 +24,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.105"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 rust-version = "1.88"
