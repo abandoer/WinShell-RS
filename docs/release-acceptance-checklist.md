@@ -155,7 +155,7 @@ V2 已完成并经本地验证（不再作为缺口）：
 - 第 4 节管理员集成（任务管理器 IFEO、整壳安装/恢复）全部通过且恢复后无备份文件、无 `Debugger`/Shell 残留、系统 Explorer 与任务管理器正常；
 - 收尾检查：无残留 `win-shell-*.exe`/`win-taskmgr*.exe`/`win-files.exe`/`win-start.exe` 测试进程；`HKCU\Software\win-shell-rs-drill` 不存在；亮度 30%；关闭测试用的 `WIN_START_POWER_DRY_RUN`/`WIN_SHELL_QUICK_DRY_RUN` 等环境变量。
 
-发布打包：使用 `target\final-release\` 中的最终 release 可执行文件、脚本、许可证与文档（校验值见 `target\final-release\SHA256SUMS.txt`）；压缩包为 `target\final-release-win-shell-rs.zip`。如发布到 GitHub，保留根目录 `LICENSE-MIT` / `LICENSE-APACHE` 及 `docs/research-notes.md` 的“仅参考思路、不复制代码/资源”声明。
+发布打包：使用 `target\final-release\` 中的最终 release 可执行文件、脚本、许可证与文档（校验值见 `target\final-release\SHA256SUMS.txt`）；压缩包为 `target\final-release-win-shell-rs.zip`。如发布到 GitHub，保留根目录 `LICENSE` 及 `docs/research-notes.md` 的“仅参考思路、不复制代码/资源”声明。
 
 ## 9. 可选组件安装器验收（2026-12-20；2026-12-21 增加卸载、安装前还原点、Fluent 界面重绘、原创图标与鼠标移动闪烁修复）
 

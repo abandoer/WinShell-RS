@@ -634,14 +634,14 @@ win-shell-rs/
   3. `win-shell-install`：`--exe-dir` 相对路径转为绝对路径；`plan.rs` 预检由 `exists()` 改为 `is_file()`。只读冒烟：相对 `target\release` 生成绝对路径且无警告，缺失目录输出 3 条“缺少目标可执行文件”警告。
   4. `win-files` 外部拖拽：`DragOutcome::None` 分支不再删除任何源路径（旧逻辑在部分源已不存在时会盲删其余源）；仅 `DragOutcome::Move` 调用 `remove_moved_source` 并统计失败；`DROPEFFECT_NONE`/取消拖拽一律保留源文件。
   5. `win-fs`：新增大小写不敏感、基于 `symlink_metadata`/规范化的自包含目录检测，阻断复制/移动目录到自身或后代（含大小写变体）；覆盖已存在文件改为直接 `rename` 原子替换，不再先删目标；移动后源清理改用安全 `remove_path_tree`；新增测试 `copy_and_move_into_case_variant_descendant_are_rejected`。
-  6. `restore-shell.ps1`/`restore-taskmgr.ps1`：UAC 子进程为空时明确失败；`-Launch` 使用 `%SystemRoot%\System32\taskmgr.exe` 绝对路径。新增 `LICENSE-MIT`、`LICENSE-APACHE` 标准文本与发布验收清单 `docs/release-acceptance-checklist.md`；README 顶部更新当前发布口径并去除过时的“生产只读计划”描述。
+  6. `restore-shell.ps1`/`restore-taskmgr.ps1`：UAC 子进程为空时明确失败；`-Launch` 使用 `%SystemRoot%\System32\taskmgr.exe` 绝对路径。新增 `LICENSE`（MIT + Claude 禁止使用附加条款）标准文本与发布验收清单 `docs/release-acceptance-checklist.md`；README 顶部更新当前发布口径并去除过时的“生产只读计划”描述。
 - **复核确认未改项**：电源 `LockWorkStation`/`SetSuspendState`/`ExitWindowsEx` 提权与 dry-run；无线电 WinRT 切换失败回读；多屏壁纸精确匹配纯函数；`win-shell-host` 开始菜单按屏定位；`win-shell-watchdog` 默认只读、生产恢复需管理员 token 与显式 `--confirm-production-restore`；全工程生产代码无 `.unwrap()`/`.expect()`（仅保留 1 处无害 `unreachable!()`）。浅色/高对比度主题确认尚未实现，已在基线第 8 节与计划第 13 节如实列为后续范围。
 - **验证结果**：
   - `cargo check --workspace --all-targets` 0 警告（`target\final-review2-check.log`）；`cargo test --workspace --no-fail-fast` **174 passed + 1 ignored、0 failed、0 warnings**（`target\final-review2-test.log`）。
   - `cargo build --workspace --all-targets` 成功（`target\final-review2-debug-build.log`）；8 个 release 可执行文件重新构建成功、0 警告（`target\final-review2-release-build.log`）。
   - 只读冒烟：`win-taskmgr-install status` 无备份且未设置 Debugger；`win-shell-install status` 10 项均未设置、无备份；`plan` 10 项且带绝对路径；`win-shell-launcher --dry-run` 正确分流到 `win-files.exe --path C:\Windows\System32`。
   - 隐藏桌面回归（不占第一桌面）：`recycle-hidden-test.ps1` PASS（清空后 `leftover_recycle_entries=0 desktop_ini_kept=True`，`target\final-review2-recycle-hidden.log`）；`p4-shell-drill.ps1` `DRILL_RESULT=PASS`（`target\final-review2-drill.log`）；`p4-host-desktop.ps1` 桌面菜单/框选/拖拽/重命名/删除确认/新建文件夹全部通过（`target\final-review2-p4-host-desktop.ps1.log`）。`p4-host-interact.ps1` 旧脚本的固定点击坐标（922/828）已因任务栏固定项变化失效，属测试脚本硬编码过期，不是产品回归；开始按钮交互不在本轮代码改动范围，由历史脚本与 `docs\release-acceptance-checklist.md` 第 3.4 节单轮人工验收覆盖。
-  - 发布产物：`target\final-release\`（8 个 release exe + `scripts\` + `docs\` 验收/基线/计划/调研 + `README.md` + `LICENSE-MIT` + `LICENSE-APACHE` + `SHA256SUMS.txt`）；压缩包 `target\final-release-win-shell-rs.zip`（更新文档后重新生成，最终大小与哈希见 `target\final-release-sha256.txt`）。**旧 `target\b16-release.zip` 与旧下载链接不再代表最新版本。**
+  - 发布产物：`target\final-release\`（8 个 release exe + `scripts\` + `docs\` 验收/基线/计划/调研 + `README.md` + `LICENSE` + `SHA256SUMS.txt`）；压缩包 `target\final-release-win-shell-rs.zip`（更新文档后重新生成，最终大小与哈希见 `target\final-release-sha256.txt`）。**旧 `target\b16-release.zip` 与旧下载链接不再代表最新版本。**
 - **仍留给用户（#94，按 `docs\release-acceptance-checklist.md` 单轮执行）**：真实物理交互桌面 DWM 材质复验、真实 Wi-Fi/蓝牙开关、真实睡眠/关机/重启、Hyper-V 基线 VM/ISO、GitHub Actions 远程实跑（CI 已改为 GNU 1.100.1 工具链）；强制项（管理员任务管理器 IFEO 与整壳安装/恢复）请按清单第 4 节执行并确认备份/恢复无残留。用户回来后按清单走一轮即可决定是否发布。
 
 ## 16. V2 补齐主题/强调色/缩放/看门狗/clippy（2026-12-19）
