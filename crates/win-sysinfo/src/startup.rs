@@ -101,6 +101,10 @@ enum StartupSource {
         /// Application User Model ID (`<PackageFamilyName>!<ApplicationId>`) used
         /// with `IApplicationActivationManager` at logon.
         aumid: Option<String>,
+        /// Manifest `uap10:Parameters` (for example `--hidden` for full-trust
+        /// desktop startup tasks such as Microsoft Rewards). Must be forwarded
+        /// during activation so the task starts in its declared background mode.
+        arguments: Option<String>,
     },
 }
 
@@ -725,6 +729,12 @@ fn collect_packaged_startup_apps(apps: &mut Vec<StartupApp>) {
                 .extension_executable
                 .or(task.app_executable)
                 .unwrap_or_default();
+            let startup_arguments = task
+                .parameters
+                .as_deref()
+                .map(str::trim)
+                .filter(|params| !params.is_empty())
+                .map(str::to_string);
             let command = if exe.is_empty() {
                 // The manifest did not declare an entry point executable; keep a
                 // stable, non-empty launch reference for display and diagnostics.
@@ -732,9 +742,9 @@ fn collect_packaged_startup_apps(apps: &mut Vec<StartupApp>) {
             } else {
                 let full = install_dir.join(exe.replace('/', "\\"));
                 let mut command = format!("\"{}\"", full.display());
-                if let Some(params) = task.parameters.filter(|p| !p.trim().is_empty()) {
+                if let Some(params) = startup_arguments.as_deref() {
                     command.push(' ');
-                    command.push_str(params.trim());
+                    command.push_str(params);
                 }
                 command
             };
@@ -769,6 +779,7 @@ fn collect_packaged_startup_apps(apps: &mut Vec<StartupApp>) {
                     package_family_name: package_family_name.clone(),
                     task_id: task.task_id,
                     aumid,
+                    arguments: startup_arguments,
                 },
             });
         }
@@ -1315,8 +1326,9 @@ pub fn launch_startup_command(command: &str) -> Result<(), u32> {
 }
 
 /// Activates a packaged startup task through `IApplicationActivationManager`
-/// using its AUMID (`<PackageFamilyName>!<ApplicationId>`).
-fn activate_packaged_startup(aumid: &str) -> Result<(), u32> {
+/// using its AUMID (`<PackageFamilyName>!<ApplicationId>`), forwarding the
+/// manifest startup parameters (e.g. `--hidden` for full-trust desktop tasks).
+fn activate_packaged_startup(aumid: &str, arguments: Option<&str>) -> Result<(), u32> {
     if aumid.trim().is_empty() {
         return Err(87);
     }
@@ -1327,8 +1339,13 @@ fn activate_packaged_startup(aumid: &str) -> Result<(), u32> {
                 CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER)
                     .map_err(|err| err.code().0 as u32)?;
             let aumid_w = wide_str(aumid);
+            let arguments = arguments.map(str::trim).filter(|args| !args.is_empty());
+            let arguments_w = arguments.map(wide_str);
+            let arguments_ptr = arguments_w
+                .as_ref()
+                .map_or(PCWSTR::null(), |args| PCWSTR(args.as_ptr()));
             manager
-                .ActivateApplication(PCWSTR(aumid_w.as_ptr()), PCWSTR::null(), AO_NONE)
+                .ActivateApplication(PCWSTR(aumid_w.as_ptr()), arguments_ptr, AO_NONE)
                 .map(|_| ())
                 .map_err(|err| err.code().0 as u32)
         })();
@@ -1348,9 +1365,11 @@ pub fn launch_startup_app(app: &StartupApp) -> Result<(), u32> {
     match &app.source {
         StartupSource::Registry { .. } => launch_startup_command(&app.command),
         StartupSource::Folder { path, .. } => crate::open_shell_target(&path.to_string_lossy()),
-        StartupSource::Packaged { aumid, .. } => {
+        StartupSource::Packaged {
+            aumid, arguments, ..
+        } => {
             if let Some(aumid) = aumid
-                && activate_packaged_startup(aumid).is_ok()
+                && activate_packaged_startup(aumid, arguments.as_deref()).is_ok()
             {
                 return Ok(());
             }

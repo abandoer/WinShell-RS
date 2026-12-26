@@ -41,11 +41,12 @@ use win_fs::{
     create_text_document, create_zip_folder, cursor_position, default_folder,
     delete_path_permanently, delete_recycle_entries_permanently, delete_to_recycle_bin,
     describe_error, empty_recycle_bin_with_progress, existing_conflicts, format_size,
-    format_timestamp, gallery_entries, left_button_down, libraries, list_directory,
-    list_recycle_bin, list_recycle_bin_with_progress, load_quick_pins, load_view_prefs,
+    format_timestamp, gallery_entries, is_recycle_payload, left_button_down, libraries, list_directory,
+    list_recycle_bin, list_recycle_bin_with_progress, load_quick_pins, load_view_prefs_ext,
     logical_drives, measure_paths, move_entry, move_entry_with_progress, network_locations,
     onedrive_folder, quick_access, read_file_clipboard, recent_files, rename_entry,
-    restore_recycle_entries_with_progress, restore_recycle_entry, save_quick_pins, save_view_prefs,
+    restore_recycle_entries_with_progress, restore_recycle_entry, save_quick_pins,
+    save_view_prefs_ext,
     search_recursive_parallel, sort_entries, start_file_drag_ole, write_file_clipboard,
 };
 use winui_core::{
@@ -290,6 +291,39 @@ fn native_context_menu_request_for(
             ))
         }
     }
+}
+
+/// After a native Shell item menu closes, find selected paths that were moved
+/// to the Recycle Bin so the host can push them onto its undo stack. Native
+/// `IContextMenu` deletes are handled inside the temporary Shell menu host and
+/// never reach `delete_paths_to_recycle`, so without this the background
+/// "撤消 删除" / Ctrl+Z action would have nothing to undo.
+fn detect_native_deleted_paths(paths: &[PathBuf]) -> Vec<PathBuf> {
+    let missing: Vec<PathBuf> = paths
+        .iter()
+        .filter(|path| !path.exists())
+        .cloned()
+        .collect();
+    if missing.is_empty() {
+        return Vec::new();
+    }
+    for attempt in 0..15 {
+        let entries = list_recycle_bin();
+        let deleted: Vec<PathBuf> = missing
+            .iter()
+            .filter(|path| {
+                entries
+                    .iter()
+                    .any(|entry| entry.origin.as_ref() == Some(*path))
+            })
+            .cloned()
+            .collect();
+        if !deleted.is_empty() || attempt == 14 {
+            return deleted;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(60));
+    }
+    Vec::new()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -702,6 +736,10 @@ struct FileExplorerApp {
     next_tab_id: u64,
     sort_key: SortKey,
     sort_ascending: bool,
+    /// Background View submenu toggles ("自动排列图标" / "将图标与网格对齐"),
+    /// persisted with the view/zoom preferences.
+    auto_arrange: bool,
+    align_to_grid: bool,
     show_hidden: bool,
     show_extensions: bool,
     details_open: bool,
@@ -950,7 +988,8 @@ impl FileExplorerApp {
         );
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
-        let (saved_view_mode, saved_zoom) = load_view_prefs();
+        let (saved_view_mode, saved_zoom, saved_auto_arrange, saved_align_to_grid) =
+            load_view_prefs_ext();
         let mut app = Self {
             palette,
             tabs,
@@ -958,6 +997,8 @@ impl FileExplorerApp {
             next_tab_id,
             sort_key: SortKey::Name,
             sort_ascending: true,
+            auto_arrange: saved_auto_arrange,
+            align_to_grid: saved_align_to_grid,
             show_hidden: false,
             show_extensions: true,
             details_open: false,
@@ -2695,7 +2736,30 @@ impl FileExplorerApp {
         let result = start_file_drag_ole(&drag.paths, !drag.copy);
         match result {
             Ok(DragOutcome::Copy) => {
-                self.action_message = Some((format!("已复制 {} 个项目", count), true));
+                // GPUI's Windows drop target currently reports COPY even when
+                // the destination consumed the items (the WinShell desktop
+                // Recycle Bin deletes dropped paths synchronously). Observe
+                // the filesystem the same way we do for DROPEFFECT_NONE so a
+                // dropped item disappears from the list immediately.
+                let remaining = drag.paths.iter().filter(|path| path.exists()).count();
+                if remaining == 0 {
+                    self.clipboard = None;
+                    self.reload(cx);
+                    self.refresh_inactive_tabs(cx);
+                    self.action_message = Some((format!("已移动 {} 个项目", count), true));
+                } else if remaining < count {
+                    self.reload(cx);
+                    self.refresh_inactive_tabs(cx);
+                    self.action_message = Some((
+                        format!(
+                            "部分项目已移出原位置（{} 项保留），请检查",
+                            remaining
+                        ),
+                        false,
+                    ));
+                } else {
+                    self.action_message = Some((format!("已复制 {} 个项目", count), true));
+                }
             }
             Ok(DragOutcome::Move) => {
                 let mut failed = 0usize;
@@ -3262,11 +3326,37 @@ impl FileExplorerApp {
         (((available + GRID_GAP) / (cell_w + GRID_GAP)).floor() as usize).max(1)
     }
 
+    fn save_layout_prefs(&self) {
+        let _ = save_view_prefs_ext(
+            self.view_mode.key(),
+            self.zoom_index,
+            self.auto_arrange,
+            self.align_to_grid,
+        );
+    }
+
     fn change_view_mode(&mut self, mode: ViewMode, cx: &mut Context<Self>) {
-        if self.view_mode == mode {
+        self.change_view_mode_with_zoom(mode, None, cx);
+    }
+
+    /// Applies a view mode and optional explicit zoom index in one operation.
+    /// Used by the native View submenu so 超大/大/中/小图标 select distinct icon
+    /// sizes instead of collapsing into the same Icons mode (the old code
+    /// returned early when already in Icons, making size changes a no-op).
+    fn change_view_mode_with_zoom(
+        &mut self,
+        mode: ViewMode,
+        zoom: Option<i32>,
+        cx: &mut Context<Self>,
+    ) {
+        let next_zoom = zoom.map(|index| index.clamp(0, (ZOOM_FACTORS.len() - 1) as i32));
+        if self.view_mode == mode && next_zoom.is_none_or(|index| index == self.zoom_index) {
             return;
         }
         self.view_mode = mode;
+        if let Some(index) = next_zoom {
+            self.zoom_index = index;
+        }
         self.context_menu = None;
         self.toolbar_menu = None;
         self.marquee = None;
@@ -3276,7 +3366,7 @@ impl FileExplorerApp {
         self.list_scroll = UniformListScrollHandle::new();
         self.grid_scroll = ScrollHandle::new();
         self.view_gen = self.view_gen.wrapping_add(1);
-        let _ = save_view_prefs(self.view_mode.key(), self.zoom_index);
+        self.save_layout_prefs();
         cx.notify();
     }
 
@@ -3295,7 +3385,7 @@ impl FileExplorerApp {
         self.zoom_index = (self.zoom_index + delta).clamp(0, ZOOM_FACTORS.len() as i32 - 1);
         self.zoom_at = Some(now);
         if self.zoom_index != old {
-            let _ = save_view_prefs(self.view_mode.key(), self.zoom_index);
+            self.save_layout_prefs();
             cx.notify();
         }
     }
@@ -3727,7 +3817,12 @@ impl FileExplorerApp {
             None
         } else {
             match self.effective_view_mode() {
-                ViewMode::Icons => Some(win_fs::ShellViewStyle::Large),
+                ViewMode::Icons => Some(match self.zoom_index {
+                    5 => win_fs::ShellViewStyle::ExtraLarge,
+                    4 => win_fs::ShellViewStyle::Large,
+                    0 | 1 => win_fs::ShellViewStyle::Small,
+                    _ => win_fs::ShellViewStyle::Medium,
+                }),
                 ViewMode::List => Some(win_fs::ShellViewStyle::List),
                 ViewMode::Details => Some(win_fs::ShellViewStyle::Details),
                 ViewMode::Tiles => Some(win_fs::ShellViewStyle::Tiles),
@@ -3744,6 +3839,10 @@ impl FileExplorerApp {
             view,
             sort_key,
             sort_ascending: self.sort_ascending,
+            auto_arrange: self.auto_arrange,
+            align_to_grid: self.align_to_grid,
+            can_undo_delete: self.can_undo(),
+            undo_label: self.undo_stack.last().map(|op| op.label()),
         }
     }
 
@@ -3758,23 +3857,80 @@ impl FileExplorerApp {
         match action {
             Action::Refresh => self.reload(cx),
             Action::Paste => self.paste_clipboard(window, cx),
+            Action::UndoDelete => self.undo_last(window, cx),
+            Action::DisplaySettings | Action::Personalize => {
+                let (uri, label) = if matches!(action, Action::DisplaySettings) {
+                    ("ms-settings:display", "显示设置")
+                } else {
+                    ("ms-settings:personalization", "个性化")
+                };
+                let result = win_sysinfo::settings_launcher::open_settings_uri(uri);
+                self.action_message = Some((
+                    match result {
+                        Ok(()) => format!("已打开：{label}"),
+                        Err(code) => format!("打开失败（错误 {code}）：{label}"),
+                    },
+                    result.is_ok(),
+                ));
+                cx.notify();
+            }
+            Action::Properties | Action::CustomizeFolder | Action::ShareWith => {
+                let folder = self.tabs[self.active].path.clone();
+                let result = match action {
+                    Action::Properties => win_fs::open_folder_properties(&folder),
+                    Action::CustomizeFolder => win_fs::open_folder_customize(&folder),
+                    _ => win_fs::open_folder_sharing(&folder),
+                };
+                if let Err(code) = result {
+                    self.action_message = Some((
+                        format!("无法打开文件夹属性：{}", describe_error(code)),
+                        false,
+                    ));
+                }
+                cx.notify();
+            }
             Action::View(style) => {
+                let zoom = match style {
+                    win_fs::ShellViewStyle::ExtraLarge => Some(5),
+                    win_fs::ShellViewStyle::Large => Some(4),
+                    win_fs::ShellViewStyle::Medium => Some(2),
+                    win_fs::ShellViewStyle::Small => Some(0),
+                    win_fs::ShellViewStyle::List
+                    | win_fs::ShellViewStyle::Details
+                    | win_fs::ShellViewStyle::Tiles => None,
+                };
                 let mode = match style {
                     win_fs::ShellViewStyle::ExtraLarge
                     | win_fs::ShellViewStyle::Large
-                    | win_fs::ShellViewStyle::Medium => ViewMode::Icons,
-                    win_fs::ShellViewStyle::Small | win_fs::ShellViewStyle::List => ViewMode::List,
+                    | win_fs::ShellViewStyle::Medium
+                    | win_fs::ShellViewStyle::Small => ViewMode::Icons,
+                    win_fs::ShellViewStyle::List => ViewMode::List,
                     win_fs::ShellViewStyle::Details => ViewMode::Details,
                     win_fs::ShellViewStyle::Tiles => ViewMode::Tiles,
                 };
-                self.change_view_mode(mode, cx);
+                self.change_view_mode_with_zoom(mode, zoom, cx);
             }
-            Action::AutoArrange | Action::AlignToGrid => {
+            Action::AutoArrange => {
+                self.auto_arrange = !self.auto_arrange;
+                self.save_layout_prefs();
                 self.action_message = Some((
-                    if matches!(action, Action::AlignToGrid) {
-                        "当前视图已对齐到网格".to_string()
+                    if self.auto_arrange {
+                        "已开启自动排列图标".to_string()
                     } else {
-                        "当前视图已自动排列".to_string()
+                        "已关闭自动排列图标".to_string()
+                    },
+                    true,
+                ));
+                cx.notify();
+            }
+            Action::AlignToGrid => {
+                self.align_to_grid = !self.align_to_grid;
+                self.save_layout_prefs();
+                self.action_message = Some((
+                    if self.align_to_grid {
+                        "已将图标与网格对齐".to_string()
+                    } else {
+                        "已取消将图标与网格对齐".to_string()
                     },
                     true,
                 ));
@@ -3813,26 +3969,121 @@ impl FileExplorerApp {
         // on high-DPI or multi-monitor setups.
         let (screen_x, screen_y) = cursor_position().unwrap_or((0, 0));
         let menu_state = self.shell_background_menu_state();
+        let background_before: Option<(PathBuf, HashSet<PathBuf>)> = match &request {
+            NativeContextMenuRequest::FolderBackground(folder) => std::fs::read_dir(folder)
+                .ok()
+                .map(|iter| {
+                    let set: HashSet<PathBuf> = iter
+                        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                        .collect();
+                    (folder.clone(), set)
+                }),
+            NativeContextMenuRequest::Items(_) => None,
+        };
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
                     match request {
                         NativeContextMenuRequest::Items(paths) => {
-                            win_fs::show_shell_context_menu(&paths, screen_x, screen_y)
-                                .map(|_| None)
+                            match win_fs::run_shell_items_context_menu(
+                                &paths,
+                                screen_x,
+                                screen_y,
+                                true,
+                            ) {
+                                Ok(item_action) => {
+                                    let deleted = detect_native_deleted_paths(&paths);
+                                    Ok((None, item_action, deleted, paths, Vec::new()))
+                                }
+                                Err(code) => Err(code),
+                            }
                         }
                         NativeContextMenuRequest::FolderBackground(folder) => {
                             win_fs::run_folder_background_context_menu_with_state(
                                 &folder, screen_x, screen_y, menu_state,
                             )
+                            .map(|action| {
+                                let created = if let Some((dir, before)) = background_before {
+                                    let mut created: Vec<PathBuf> = std::fs::read_dir(&dir)
+                                        .ok()
+                                        .into_iter()
+                                        .flatten()
+                                        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                                        .filter(|path| !before.contains(path))
+                                        .collect();
+                                    created.sort();
+                                    created
+                                } else {
+                                    Vec::new()
+                                };
+                                (action, None, Vec::new(), Vec::new(), created)
+                            })
                         }
                     }
                 })
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
-                    Ok(action) => {
+                    Ok((action, item_action, deleted, menu_paths, created)) => {
+                        if let Some(win_fs::ShellItemAction::Delete) = item_action {
+                            this.begin_delete_paths(menu_paths, false, cx);
+                            cx.notify();
+                            return;
+                        }
+                        if let Some(win_fs::ShellItemAction::Properties) = item_action {
+                            let paths = menu_paths;
+                            cx.spawn(async move |this, cx| {
+                                let result = cx
+                                    .background_spawn(async move {
+                                        if paths.len() == 1 {
+                                            win_sysinfo::show_properties(&paths[0])
+                                        } else {
+                                            win_fs::show_multi_properties(&paths)
+                                        }
+                                    })
+                                    .await;
+                                if let Err(code) = result {
+                                    let _ = this.update(cx, |app, cx| {
+                                        if let Some(tab) = app.tabs.get_mut(app.active) {
+                                            tab.error = Some(code);
+                                        }
+                                        cx.notify();
+                                    });
+                                }
+                            })
+                            .detach();
+                            return;
+                        }
+                        if !deleted.is_empty() {
+                            let message = if deleted.len() == 1 {
+                                let name = deleted[0]
+                                    .file_name()
+                                    .map(|name| name.to_string_lossy().to_string())
+                                    .unwrap_or_else(|| deleted[0].display().to_string());
+                                format!("已移到回收站：{name}")
+                            } else {
+                                format!("已移动 {} 个项目到回收站", deleted.len())
+                            };
+                            this.push_undo(UndoOp::Deleted { paths: deleted });
+                            this.action_message = Some((message, true));
+                        }
+                        if !created.is_empty() {
+                            let message = if created.len() == 1 {
+                                let name = created[0]
+                                    .file_name()
+                                    .map(|name| name.to_string_lossy().to_string())
+                                    .unwrap_or_else(|| created[0].display().to_string());
+                                format!("已新建：{name}")
+                            } else {
+                                format!("已新建 {} 个项目", created.len())
+                            };
+                            for path in created {
+                                let is_dir = path.is_dir();
+                                this.push_undo(UndoOp::Created { path, is_dir });
+                            }
+                            this.action_message = Some((message, true));
+                        }
                         if let Some(action) = action {
                             this.apply_shell_background_action(action, window, cx);
                         } else {
@@ -3976,28 +4227,81 @@ impl FileExplorerApp {
                 let paths = self.selected_paths();
                 let folder = self.tabs[self.active].path.clone();
                 let special = self.tabs[self.active].special;
+                let menu_state = self.shell_background_menu_state();
                 // The native Shell context menu runs a modal message loop;
                 // show it on a worker thread so it never re-enters the GPUI
                 // window procedure while the app state is borrowed. An empty
                 // selection opens the real current-folder background menu
                 // (desktop root only for special shell pages such as This PC).
-                cx.spawn(async move |this, cx| {
+                cx.spawn_in(window, async move |this, cx| {
                     let result = cx
                         .background_spawn(async move {
                             if paths.is_empty() {
                                 if special.is_some() {
-                                    win_fs::show_shell_background_context_menu(0, 0)
+                                    win_fs::run_shell_background_context_menu_with_state(
+                                        0,
+                                        0,
+                                        win_fs::ShellBackgroundMenuState::default(),
+                                    )
+                                    .map(|action| (action, None, Vec::new(), Vec::new()))
                                 } else {
-                                    win_fs::show_folder_background_context_menu(&folder, 0, 0)
+                                    win_fs::run_folder_background_context_menu_with_state(
+                                        &folder, 0, 0, menu_state,
+                                    )
+                                    .map(|action| (action, None, Vec::new(), Vec::new()))
                                 }
                             } else {
-                                win_fs::show_shell_context_menu(&paths, 0, 0)
+                                match win_fs::run_shell_items_context_menu(&paths, 0, 0, true) {
+                                    Ok(item_action) => {
+                                        let deleted = detect_native_deleted_paths(&paths);
+                                        Ok((None, item_action, deleted, paths))
+                                    }
+                                    Err(code) => Err(code),
+                                }
                             }
                         })
                         .await;
-                    let _ = this.update(cx, |this, cx| {
+                    let _ = this.update_in(cx, |this, window, cx| {
                         match result {
-                            Ok(()) => this.reload(cx),
+                            Ok((action, item_action, deleted, menu_paths)) => {
+                                if let Some(win_fs::ShellItemAction::Delete) = item_action {
+                                    this.begin_delete_paths(menu_paths, false, cx);
+                                    cx.notify();
+                                    return;
+                                }
+                                if let Some(win_fs::ShellItemAction::Properties) = item_action {
+                                    let paths = menu_paths;
+                                    cx.spawn(async move |this, cx| {
+                                        let result = cx
+                                            .background_spawn(async move {
+                                                if paths.len() == 1 {
+                                                    win_sysinfo::show_properties(&paths[0])
+                                                } else {
+                                                    win_fs::show_multi_properties(&paths)
+                                                }
+                                            })
+                                            .await;
+                                        if let Err(code) = result {
+                                            let _ = this.update(cx, |app, cx| {
+                                                if let Some(tab) = app.tabs.get_mut(app.active) {
+                                                    tab.error = Some(code);
+                                                }
+                                                cx.notify();
+                                            });
+                                        }
+                                    })
+                                    .detach();
+                                    return;
+                                }
+                                if !deleted.is_empty() {
+                                    this.push_undo(UndoOp::Deleted { paths: deleted });
+                                }
+                                if let Some(action) = action {
+                                    this.apply_shell_background_action(action, window, cx);
+                                } else {
+                                    this.reload(cx);
+                                }
+                            }
                             Err(code) => {
                                 this.action_message = Some((
                                     format!("无法打开系统菜单：{}", describe_error(code)),
@@ -4160,6 +4464,12 @@ impl FileExplorerApp {
                 cx.notify();
             }
         }
+    }
+
+    fn can_undo(&self) -> bool {
+        self.recycle_op.is_none()
+            && self.operation.is_none()
+            && self.undo_stack.last().is_some()
     }
 
     fn push_undo(&mut self, op: UndoOp) {
@@ -5059,7 +5369,53 @@ impl FileExplorerApp {
     }
 
     fn handle_external_drop(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
-        if self.tabs[self.active].special.is_some() {
+        if let Some(special) = self.tabs[self.active].special {
+            if special == SpecialView::RecycleBin {
+                let sources: Vec<PathBuf> = paths
+                    .paths()
+                    .iter()
+                    .filter(|path| path.exists() && !is_recycle_payload(path))
+                    .cloned()
+                    .collect();
+                if sources.is_empty() {
+                    self.action_message = Some(("没有可移到回收站的项目".to_string(), false));
+                    cx.notify();
+                    return;
+                }
+                let mut deleted = 0usize;
+                let mut failed = 0usize;
+                let mut last_error = 0u32;
+                for source in &sources {
+                    match delete_to_recycle_bin(source) {
+                        Ok(()) => deleted += 1,
+                        Err(code) => {
+                            failed += 1;
+                            last_error = code;
+                        }
+                    }
+                }
+                self.clipboard = None;
+                self.reload(cx);
+                self.refresh_inactive_tabs(cx);
+                self.action_message = Some(if deleted > 0 && failed == 0 {
+                    (format!("已移到回收站 {deleted} 个项目"), true)
+                } else if deleted > 0 {
+                    (
+                        format!(
+                            "已移到回收站 {deleted} 个项目，{failed} 个失败：{}",
+                            describe_error(last_error)
+                        ),
+                        false,
+                    )
+                } else {
+                    (
+                        format!("移到回收站失败：{}", describe_error(last_error)),
+                        false,
+                    )
+                });
+                cx.notify();
+                return;
+            }
             self.action_message = Some(("无法将项目放入此位置".to_string(), false));
             cx.notify();
             return;
@@ -5262,12 +5618,19 @@ impl FileExplorerApp {
     }
 
     fn begin_delete_mode(&mut self, permanent: bool, cx: &mut Context<Self>) {
+        let paths = self.selected_paths();
+        self.begin_delete_paths(paths, permanent, cx);
+    }
+
+    /// Starts the deletion confirmation for an explicit path list. Used by the
+    /// native item context menu's rerouted Delete command so it shares the
+    /// in-app recycle-bin path and undo history with the Delete key.
+    fn begin_delete_paths(&mut self, paths: Vec<PathBuf>, permanent: bool, cx: &mut Context<Self>) {
         if self.recycle_op.is_some() {
             self.action_message = Some(("回收站操作正在进行，请等待完成".to_string(), false));
             cx.notify();
             return;
         }
-        let paths = self.selected_paths();
         if paths.is_empty() {
             return;
         }

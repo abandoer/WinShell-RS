@@ -564,18 +564,36 @@ pub fn is_direct_child(dir: &Path, path: &Path) -> bool {
 }
 
 /// Logical geometry of the tray overflow flyout (icons hidden by default).
-/// Matches the native Windows 11 26300 flyout measured on a reference machine at 100%:
-/// 208 px wide, 5 columns, 32 px icon cells, 8 px gaps/padding, 88 px high
-/// for two rows.
-pub const TRAY_OVERFLOW_W: f32 = 208.0;
+/// Measured on native Windows 11 26H2 (build 26300) at 100% DPI:
+/// - 40x40 icon cells packed with zero gap (16x16 icons centred inside);
+/// - 16 px inner padding plus a 1 px border on each side (17 px visual inset);
+/// - 1 icon -> 74x74 px, 5 icons (one row of 5) -> 234x74 px,
+///   9 icons (5+4 on two rows) -> 234x114 px;
+/// - flyout client edge sits flush against the taskbar edge (0 px gap).
 pub const TRAY_OVERFLOW_COLS: usize = 5;
-pub const TRAY_OVERFLOW_CELL: f32 = 32.0;
-pub const TRAY_OVERFLOW_GAP: f32 = 8.0;
-pub const TRAY_OVERFLOW_PAD: f32 = 8.0;
+pub const TRAY_OVERFLOW_CELL: f32 = 40.0;
+pub const TRAY_OVERFLOW_GAP: f32 = 0.0;
+pub const TRAY_OVERFLOW_PAD: f32 = 16.0;
+const TRAY_OVERFLOW_BORDER: f32 = 1.0;
+
+pub fn tray_overflow_columns(count: usize) -> usize {
+    count.clamp(1, TRAY_OVERFLOW_COLS)
+}
+
+pub fn tray_overflow_rows(count: usize) -> usize {
+    count.div_ceil(tray_overflow_columns(count)).max(1)
+}
+
+pub fn tray_overflow_width(count: usize) -> f32 {
+    let cols = tray_overflow_columns(count) as f32;
+    (TRAY_OVERFLOW_PAD + TRAY_OVERFLOW_BORDER) * 2.0 + cols * TRAY_OVERFLOW_CELL
+}
 
 pub fn tray_overflow_height(rows: usize) -> f32 {
     let rows = rows.max(1) as f32;
-    TRAY_OVERFLOW_PAD * 2.0 + rows * TRAY_OVERFLOW_CELL + (rows - 1.0) * TRAY_OVERFLOW_GAP
+    (TRAY_OVERFLOW_PAD + TRAY_OVERFLOW_BORDER) * 2.0
+        + rows * TRAY_OVERFLOW_CELL
+        + (rows - 1.0) * TRAY_OVERFLOW_GAP
 }
 
 /// Physical-pixel client area of the taskbar that owns the overflow flyout.
@@ -609,14 +627,13 @@ pub struct TrayOverflowPlacement {
     pub outer_h: i32,
 }
 
-/// Computes the overflow flyout geometry from the taskbar's **client** rect.
-/// Using the taskbar's outer HWND height (client + invisible frame) here would
-/// inflate the DPI scale (51/48 = 1.0625) and make the flyout 221 px wide
-/// instead of the native 208 px. DPI scale must come from the client thickness
-/// along the dock axis.
+/// Computes the overflow flyout geometry from the taskbar's **client** rect
+/// and the hidden-icon count (`count` determines both column count and width).
+/// The flyout hugs the taskbar edge with a 0 px gap like native Explorer and is
+/// horizontally centred on the chevron (`anchor_x`).
 pub fn place_tray_overflow(
     taskbar: TaskbarClientGeometry,
-    rows: usize,
+    count: usize,
     anchor_x: i32,
     anchor_y: i32,
     dock: DockEdge,
@@ -629,12 +646,13 @@ pub fn place_tray_overflow(
         taskbar.width
     };
     let scale = (thickness as f32 / bar_logical.max(1.0)).clamp(0.5, 4.0);
-    let client_w = (TRAY_OVERFLOW_W * scale).round() as i32;
+    let rows = tray_overflow_rows(count);
+    let client_w = (tray_overflow_width(count) * scale).round() as i32;
     let client_h = (tray_overflow_height(rows) * scale).round() as i32;
     let outer_w = client_w + frame.frame_w;
     let outer_h = client_h + frame.frame_h;
     let margin = (12.0 * scale).round() as i32;
-    let gap = (12.0 * scale).round() as i32;
+    let gap = 0;
     let right = taskbar.left + taskbar.width;
     let bottom = taskbar.top + taskbar.height;
     let min_x = taskbar.left + margin - frame.left_offset;
@@ -1013,6 +1031,7 @@ mod tests {
             callback_message: 0,
             tip: String::new(),
             png: None,
+            icon_blank: false,
             hidden: false,
             state: 0,
             version: 0,
@@ -1211,9 +1230,13 @@ mod tests {
     #[test]
     fn overflow_height_grows_with_rows() {
         assert_eq!(tray_overflow_height(0), tray_overflow_height(1));
-        assert!(tray_overflow_height(2) > tray_overflow_height(1));
-        assert_eq!(tray_overflow_height(2), 88.0);
-        assert_eq!(tray_overflow_height(3), 128.0);
+        assert_eq!(tray_overflow_height(1), 74.0);
+        assert_eq!(tray_overflow_height(2), 114.0);
+        assert_eq!(tray_overflow_height(3), 154.0);
+        assert_eq!(tray_overflow_width(1), 74.0);
+        assert_eq!(tray_overflow_width(3), 154.0);
+        assert_eq!(tray_overflow_width(5), 234.0);
+        assert_eq!(tray_overflow_width(9), 234.0);
     }
 
     #[test]
@@ -1231,23 +1254,25 @@ mod tests {
             top_offset: 1,
         };
         let one_row = place_tray_overflow(taskbar, 1, 1712, 0, DockEdge::Bottom, 48.0, frame);
-        assert_eq!(one_row.client_w, 208);
-        assert_eq!(one_row.client_h, 48);
-        assert_eq!(one_row.outer_w, 214);
-        assert_eq!(one_row.outer_h, 51);
-        assert_eq!(one_row.x, 1605);
-        assert_eq!(one_row.y, 971);
-        // Client area is 1608..1816 (centre 1712) and 972..1020 (12 px above bar).
+        assert_eq!(one_row.client_w, 74);
+        assert_eq!(one_row.client_h, 74);
+        assert_eq!(one_row.outer_w, 80);
+        assert_eq!(one_row.outer_h, 77);
+        assert_eq!(one_row.x, 1672);
+        assert_eq!(one_row.y, 957);
+        // Client area is centred on 1712 and sits flush against taskbar top 1032.
         assert_eq!(one_row.x + frame.left_offset + one_row.client_w / 2, 1712);
-        assert_eq!(one_row.y + frame.top_offset + one_row.client_h, 1020);
+        assert_eq!(one_row.y + frame.top_offset + one_row.client_h, 1032);
 
-        let two_rows = place_tray_overflow(taskbar, 2, 1712, 0, DockEdge::Bottom, 48.0, frame);
-        assert_eq!(two_rows.client_h, 88);
-        assert_eq!(two_rows.y, 931);
+        let two_rows = place_tray_overflow(taskbar, 9, 1712, 0, DockEdge::Bottom, 48.0, frame);
+        assert_eq!(two_rows.client_w, 234);
+        assert_eq!(two_rows.client_h, 114);
+        assert_eq!(two_rows.y, 917);
+        assert_eq!(two_rows.y + frame.top_offset + two_rows.client_h, 1032);
 
         let fallback = place_tray_overflow(taskbar, 1, 0, 0, DockEdge::Bottom, 48.0, frame);
         assert_eq!(fallback.x + frame.left_offset + fallback.client_w, 1908);
-        assert_eq!(fallback.x + frame.left_offset, 1700);
+        assert_eq!(fallback.x + frame.left_offset, 1834);
     }
 
     #[test]
@@ -1265,8 +1290,8 @@ mod tests {
             top_offset: 1,
         };
         let top = place_tray_overflow(top_bar, 1, 960, 0, DockEdge::Top, 48.0, frame);
-        assert_eq!(top.y, 59);
-        assert_eq!(top.y + frame.top_offset, 60);
+        assert_eq!(top.y, 47);
+        assert_eq!(top.y + frame.top_offset, 48);
 
         let hidpi_bar = TaskbarClientGeometry {
             left: 0,
@@ -1280,11 +1305,11 @@ mod tests {
             left_offset: 4,
             top_offset: 3,
         };
-        let hidpi = place_tray_overflow(hidpi_bar, 1, 1200, 0, DockEdge::Bottom, 48.0, hidpi_frame);
-        assert_eq!(hidpi.client_w, 312);
-        assert_eq!(hidpi.client_h, 72);
+        let hidpi = place_tray_overflow(hidpi_bar, 5, 1200, 0, DockEdge::Bottom, 48.0, hidpi_frame);
+        assert_eq!(hidpi.client_w, 351);
+        assert_eq!(hidpi.client_h, 111);
         assert_eq!(hidpi.x + hidpi_frame.left_offset + hidpi.client_w / 2, 1200);
-        assert_eq!(hidpi.y + hidpi_frame.top_offset + hidpi.client_h, 1548 - 18);
+        assert_eq!(hidpi.y + hidpi_frame.top_offset + hidpi.client_h, 1548);
     }
 
     #[test]
@@ -1301,10 +1326,10 @@ mod tests {
             width: 48,
             height: 1080,
         };
-        let left = place_tray_overflow(left_bar, 2, 0, 900, DockEdge::Left, 48.0, frame);
-        assert_eq!(left.client_w, 208);
-        assert_eq!(left.client_h, 88);
-        assert_eq!(left.x + frame.left_offset, 60);
+        let left = place_tray_overflow(left_bar, 6, 0, 900, DockEdge::Left, 48.0, frame);
+        assert_eq!(left.client_w, 234);
+        assert_eq!(left.client_h, 114);
+        assert_eq!(left.x + frame.left_offset, 48);
         assert_eq!(left.y + frame.top_offset + left.client_h / 2, 900);
         let left_fallback = place_tray_overflow(left_bar, 1, 0, 0, DockEdge::Left, 48.0, frame);
         assert_eq!(
@@ -1318,7 +1343,7 @@ mod tests {
             height: 1080,
         };
         let right = place_tray_overflow(right_bar, 1, 0, 1100, DockEdge::Right, 48.0, frame);
-        assert_eq!(right.x + frame.left_offset + right.client_w, 1860);
+        assert_eq!(right.x + frame.left_offset + right.client_w, 1872);
         assert_eq!(right.y + frame.top_offset + right.client_h, 1068);
     }
 

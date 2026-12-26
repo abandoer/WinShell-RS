@@ -4200,14 +4200,14 @@ fn parse_args() -> Result<StartOptions, String> {
                 options.monitor = Some((left, top, right, bottom, scale));
             }
             "--help" | "-h" => {
-                println!("win-start — Rust 开始菜单（P3 第一步）");
+                println!("win-start — 开始菜单");
                 println!(
                     "用法: win-start [--all-apps] [--view categories|grid|list] [--search] [--query <关键词>] [--stay-open] [--tray] [--hidden] [--monitor left,top,right,bottom,scale]"
                 );
                 println!("  --all-apps   以列表视图打开内联“全部”区（历史参数兼容）");
                 println!("  --view       指定“全部”区初始视图：categories / grid / list");
                 println!("  --search     直接打开搜索页（任务栏搜索按钮形态）");
-                println!("  --stay-open  禁用失焦关闭与 Esc 关闭（自动化测试用）");
+                println!("  --stay-open  保持窗口打开（不因失焦或 Esc 关闭）");
                 println!(
                     "  --tray       托盘常驻模式：Win 键切换显示/隐藏，失焦或 Esc 隐藏窗口，托盘菜单可退出"
                 );
@@ -4217,11 +4217,11 @@ fn parse_args() -> Result<StartOptions, String> {
                 println!("  --hidden     等同 --tray 且启动后立即隐藏窗口（登录自启形态）");
                 println!("  --monitor    按指定任务栏显示器定位：底部居中、紧贴任务栏");
                 println!("环境变量:");
-                println!("  WIN_SHELL_SURFACE=solid|translucent  覆盖材质策略（调试用）");
+                println!("  WIN_SHELL_SURFACE=solid|translucent  覆盖材质策略");
                 println!("  WIN_SHELL_START_MENU_DIRS=<dir1;dir2> 覆盖开始菜单快捷方式目录");
                 println!("  WIN_SHELL_START_PINS=<file>          覆盖已固定布局文件路径");
                 println!("  WIN_SHELL_START_FOLDERS=<file>       覆盖开始菜单应用文件夹存储路径");
-                println!("  WIN_SHELL_START_VIEW=grid|list|categories 覆盖全部区视图（调试用）");
+                println!("  WIN_SHELL_START_VIEW=grid|list|categories 覆盖全部区视图");
                 println!("  WIN_SHELL_START_VIEW_FILE=<file>     覆盖视图持久化文件路径");
                 return Ok(StartOptions::default());
             }

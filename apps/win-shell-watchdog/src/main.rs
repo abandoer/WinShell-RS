@@ -60,7 +60,7 @@ const USAGE: &str = "\
   --confirm-production-restore
                          显式允许生产模式真实恢复：崩溃预算耗尽后调用
                          installer uninstall --confirm-production（仅非演练模式）
-  --no-launch-explorer   生产恢复成功后不启动 explorer.exe（自动化测试用）
+  --no-launch-explorer   恢复成功后不启动资源管理器
   --max-restarts <n>     30 秒窗口内最多重启次数（默认 3；0 表示首次退出即恢复）
   --window-sec <sec>     崩溃统计窗口秒数（默认 30）
   --host-exe <path>      预算内重启时再次启动的 win-shell-host.exe

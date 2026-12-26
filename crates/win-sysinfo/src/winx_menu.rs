@@ -6,8 +6,7 @@
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, MF_POPUP, MF_SEPARATOR, MF_STRING, PostMessageW,
-    SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_NULL,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WM_NULL,
 };
 use windows::core::PCWSTR;
 
@@ -232,8 +231,7 @@ pub fn show_win_x_menu(screen_x: i32, screen_y: i32) -> Option<WinXAction> {
                 }
             }
         }
-        let _ = SetForegroundWindow(owner);
-        let command = TrackPopupMenuEx(
+        let command = super::popup_owner::track_popup_menu_following_right_click(
             menu,
             TPM_RIGHTBUTTON.0
                 | TPM_RETURNCMD.0
@@ -243,11 +241,10 @@ pub fn show_win_x_menu(screen_x: i32, screen_y: i32) -> Option<WinXAction> {
             screen_x,
             screen_y,
             owner,
-            None,
         );
         let _ = DestroyMenu(menu);
         let _ = PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0));
-        winx_action_for_command(command.0 as u32)
+        winx_action_for_command(command as u32)
     }
 }
 

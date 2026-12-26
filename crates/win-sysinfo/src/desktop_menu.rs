@@ -12,8 +12,8 @@ use std::path::PathBuf;
 use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, DestroyMenu, HMENU, MENU_ITEM_FLAGS, MF_CHECKED, MF_DISABLED,
-    MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, PostMessageW, SetForegroundWindow, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_NULL,
+    MF_GRAYED, MF_POPUP, MF_SEPARATOR, MF_STRING, PostMessageW, TPM_NONOTIFY, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, WM_NULL,
 };
 use windows::core::PCWSTR;
 
@@ -420,19 +420,15 @@ pub fn show_desktop_menu(
         let Some(menu) = build_menu(target, classic, sort_choice) else {
             break None;
         };
-        let command = unsafe {
-            let _ = SetForegroundWindow(owner);
-            TrackPopupMenuEx(
-                menu,
-                TPM_RIGHTBUTTON.0 | TPM_RETURNCMD.0 | TPM_NONOTIFY.0,
-                screen_x,
-                screen_y,
-                owner,
-                None,
-            )
-        };
+        let command = super::popup_owner::track_popup_menu_following_right_click(
+            menu,
+            TPM_RIGHTBUTTON.0 | TPM_RETURNCMD.0 | TPM_NONOTIFY.0,
+            screen_x,
+            screen_y,
+            owner,
+        );
         let _ = unsafe { DestroyMenu(menu) };
-        let id = command.0 as u32;
+        let id = command as u32;
         if id == 0 {
             let _ = unsafe { PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0)) };
             break None;

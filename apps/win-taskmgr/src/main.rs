@@ -817,35 +817,31 @@ impl TaskManagerApp {
                     self.process_count, self.thread_count
                 )
             }
-            Page::Performance => format!(
-                "每 {} 毫秒实时采样 · {} 个逻辑处理器",
-                SAMPLE_INTERVAL_MS, self.logical_processors
-            ),
+            Page::Performance => {
+                format!("{} 个逻辑处理器 · 实时更新", self.logical_processors)
+            }
             Page::Startup => {
                 if !self.startup_loaded {
                     "正在读取启动项…".to_string()
                 } else {
-                    format!(
-                        "{} 个启动项 · 注册表 Run、启动文件夹与应用商店启动任务",
-                        self.startup_apps.len()
-                    )
+                    format!("{} 个启动项", self.startup_apps.len())
                 }
             }
             Page::Users => match self.sessions_error {
-                Some(code) => format!("WTS 会话枚举失败：错误 {}", code),
-                None => format!("{} 个会话 · WTS 会话枚举", self.user_sessions.len()),
+                Some(code) => format!("无法读取用户会话（错误 {}）", code),
+                None => format!("{} 个会话", self.user_sessions.len()),
             },
             Page::Services => match self.services_error {
-                Some(code) => format!("服务枚举失败：错误 {}", code),
+                Some(code) => format!("无法读取系统服务（错误 {}）", code),
                 None => format!(
-                    "{} 个 Win32 服务 · SCM 枚举 · {} 个正在运行",
+                    "{} 个服务 · {} 个正在运行",
                     self.services.len(),
                     self.services.iter().filter(|s| s.running).count()
                 ),
             },
-            Page::Settings => "材质、主题与版本信息".to_string(),
+            Page::Settings => "外观、行为与版本信息".to_string(),
             Page::AppHistory => format!(
-                "资源使用率历史自 {} 起累计 · {} 个应用 · 本地持久化采样（网络列需管理员权限）",
+                "资源使用率历史自 {} 起累计 · {} 个应用（网络使用率需管理员权限）",
                 self.app_history.since_date(),
                 self.app_history.entry_count()
             ),
@@ -916,15 +912,9 @@ impl TaskManagerApp {
                             .child("任"),
                     )
                     .child(
-                        v_flex()
-                            .gap_0()
-                            .child(div().text_base().font_semibold().child("任务管理器"))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(p.text_muted))
-                                    .child("Rust · Win11 26H2 基线"),
-                            ),
+                        h_flex()
+                            .items_center()
+                            .child(div().text_base().font_semibold().child("任务管理器")),
                     ),
             );
 
@@ -1079,7 +1069,7 @@ impl TaskManagerApp {
                             if self.network_available {
                                 ""
                             } else {
-                                " · 网络列需管理员权限"
+                                " · 网络使用率需管理员权限"
                             }
                         ),
                         has_selection,
@@ -2008,7 +1998,7 @@ impl TaskManagerApp {
                                 .text_sm()
                                 .text_color(rgb(p.text_muted))
                                 .child(match self.sessions_error {
-                                    Some(code) => format!("无法枚举用户会话：Win32 错误 {}", code),
+                                    Some(code) => format!("无法读取用户会话（错误 {}）", code),
                                     None => "没有已登录的用户会话。".to_string(),
                                 }),
                         )
@@ -2112,7 +2102,7 @@ impl TaskManagerApp {
                             .text_xs()
                             .text_color(rgb(p.text_muted))
                             .child(format!(
-                                "共 {} 个 Win32 服务 · {} 个正在运行 · 通过 SCM 枚举，点击行后启动/停止/重新启动",
+                                "共 {} 个服务 · {} 个正在运行，点击行可启动、停止或重新启动",
                                 self.services.len(),
                                 running_count
                             )),
@@ -2174,16 +2164,12 @@ impl TaskManagerApp {
                     .min_h_0()
                     .overflow_y_scrollbar()
                     .when(self.services.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .p_6()
-                                .text_sm()
-                                .text_color(rgb(p.text_muted))
-                                .child(match self.services_error {
-                                    Some(code) => format!("无法枚举系统服务：Win32 错误 {}", code),
-                                    None => "没有可显示的服务。".to_string(),
-                                }),
-                        )
+                        d.child(div().p_6().text_sm().text_color(rgb(p.text_muted)).child(
+                            match self.services_error {
+                                Some(code) => format!("无法读取系统服务（错误 {}）", code),
+                                None => "没有可显示的服务。".to_string(),
+                            },
+                        ))
                     })
                     .children(self.services.iter().enumerate().map(|(index, service)| {
                         let is_selected = self.services_selected == Some(index);
@@ -2263,85 +2249,35 @@ impl TaskManagerApp {
     // -----------------------------------------------------------------------
 
     fn render_settings_page(&self) -> AnyElement {
-        let p = self.palette;
         let caps = self.policy.caps;
         let translucency = self.policy.is_translucent();
-        let yes_no = |value: bool| if value { "已启用" } else { "未启用" }.to_string();
-        let mode = if translucency {
-            "Mica 半透明".to_string()
-        } else {
-            "纯色回退（Solid）".to_string()
-        };
-        let judgment = if translucency {
-            "Mica 可用".to_string()
-        } else {
-            caps.fallback_reasons().join("；")
-        };
 
         let appearance_rows = vec![
-            ("当前材质模式", mode),
-            ("材质判定", judgment),
-            ("Windows 内部版本", caps.windows_build.to_string()),
-            ("DWM 桌面合成", yes_no(caps.composition_enabled)),
-            ("系统透明效果", yes_no(caps.transparency_enabled)),
-            ("高对比度模式", yes_no(caps.high_contrast)),
-            ("远程桌面会话", yes_no(caps.remote_session)),
             (
-                "虚拟/镜像显示适配器",
-                if caps.virtual_display {
-                    "已检测到".to_string()
+                "窗口外观",
+                if translucency {
+                    "半透明".to_string()
                 } else {
-                    "未检测到".to_string()
+                    "纯色".to_string()
+                },
+            ),
+            (
+                "高对比度",
+                if caps.high_contrast {
+                    "已开启".to_string()
+                } else {
+                    "已关闭".to_string()
                 },
             ),
         ];
         let behavior_rows = vec![
-            ("结束任务确认", "开启（应用内确认条，支持整组应用进程）".to_string()),
-            ("进程采样间隔", format!("{} 毫秒", SAMPLE_INTERVAL_MS)),
-            ("性能图历史长度", format!("最近 {} 次采样", HISTORY_LEN)),
-            ("默认排序", "内存（工作集）降序；点击列头任意位置切换".to_string()),
-            ("进程分组", "按可见窗口识别应用，同镜像子进程折叠到应用组".to_string()),
-            ("效率模式", "SetProcessInformation(ProcessPowerThrottling / EcoQoS)".to_string()),
-            (
-                "应用历史记录",
-                format!(
-                    "本地持久化采样（%LOCALAPPDATA%\\win-shell-rs\\app-history.tsv，自 {} 起）",
-                    self.app_history.since_date()
-                ),
-            ),
-            (
-                "应用历史网络列",
-                "ETW / SRUM 需要管理员权限；标准权限下显示 —".to_string(),
-            ),
-            (
-                "全局热键",
-                format!(
-                    "Ctrl+Shift+Esc 唤起窗口（{}）· 单实例复用已有窗口",
-                    if win_sysinfo::hotkey::hotkey_installed() {
-                        "键盘钩子已安装"
-                    } else {
-                        "键盘钩子未安装"
-                    }
-                ),
-            ),
-            (
-                "IFEO 接管与一键恢复",
-                "安装：win-taskmgr-install install <win-taskmgr.exe>；恢复：scripts\\restore-taskmgr.cmd".to_string(),
-            ),
+            ("结束任务确认", "开启（支持整组应用）".to_string()),
+            ("默认排序", "内存占用从高到低".to_string()),
+            ("进程分组", "按应用合并进程".to_string()),
+            ("应用历史记录", "保存在本机".to_string()),
+            ("全局热键", "Ctrl+Shift+Esc 打开任务管理器".to_string()),
         ];
-        let about_rows = vec![
-            ("版本", "0.1.0（P1 功能完整）".to_string()),
-            (
-                "布局基线",
-                "Windows 11 26H2（Build 26300.10253）".to_string(),
-            ),
-            ("界面框架", "GPUI Kit 1.0.0 · Rust".to_string()),
-            ("窗口材质", "Mica / Mica Alt，不可用时回退纯色".to_string()),
-            (
-                "实现原则",
-                "仅使用公开 Win32 API，借鉴开源思路但不复制代码与资源".to_string(),
-            ),
-        ];
+        let about_rows = vec![("版本", env!("CARGO_PKG_VERSION").to_string())];
 
         v_flex()
             .id("settings-scroll")
@@ -2350,17 +2286,9 @@ impl TaskManagerApp {
             .overflow_y_scrollbar()
             .gap_3()
             .items_start()
-            .child(self.settings_card("外观与材质", appearance_rows))
+            .child(self.settings_card("外观", appearance_rows))
             .child(self.settings_card("行为", behavior_rows))
             .child(self.settings_card("关于", about_rows))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(rgb(p.text_muted))
-                    .child(
-                        "调试提示：设置环境变量 WIN_SHELL_SURFACE=solid 或 translucent 可强制切换材质模式（需重启任务管理器）。",
-                    ),
-            )
             .into_any_element()
     }
 
@@ -2504,7 +2432,7 @@ impl TaskManagerApp {
                             .text_xs()
                             .text_color(rgb(p.text_muted))
                             .child(
-                                "CPU 时间与磁盘读取/写入来自任务管理器运行期间的本地持久化采样；网络列依赖 ETW/SRUM，需要管理员权限，当前显示 —。",
+                                "CPU 时间与磁盘读写统计来自任务管理器的本地记录；网络使用率需要管理员权限，当前显示 —。",
                             ),
                     ),
             )
@@ -2642,8 +2570,7 @@ impl TaskManagerApp {
                                 });
                             this.action_message = Some(match result {
                                 Ok(()) => ActionMessage {
-                                    text: "已请求管理员权限，授权后将打开可采集网络列的任务管理器"
-                                        .into(),
+                                    text: "已请求管理员权限，授权后将重新打开任务管理器".into(),
                                     is_error: false,
                                 },
                                 Err(code) => ActionMessage {

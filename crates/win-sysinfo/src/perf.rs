@@ -507,9 +507,10 @@ impl PerfSampler {
                 None => 0.0,
             };
             next_net.insert(row.InterfaceIndex, (row.InOctets, row.OutOctets, now));
+            let if_luid = unsafe { row.InterfaceLuid.Value };
             let (ipv4, ipv6) = addresses
-                .get(&desc.to_ascii_lowercase())
-                .cloned()
+                .get(&if_luid)
+                .map(|entry| (entry.ipv4.clone(), entry.ipv6.clone()))
                 .unwrap_or_default();
 
             adapters.push(PerfAdapter {
@@ -1603,8 +1604,16 @@ fn read_if_rows() -> Vec<MIB_IF_ROW2> {
     rows
 }
 
-/// (lowercase description -> (ipv4, ipv6))
-fn read_adapter_addresses() -> HashMap<String, (String, String)> {
+struct AdapterAddressEntry {
+    ipv4: String,
+    ipv6: String,
+    friendly: String,
+}
+
+/// (LUID -> addresses + friendly name), limited to adapters that the IP stack
+/// actually knows about (filters stale/ghost NDIS entries that remain in the
+/// TCP/IP registry after a device was removed).
+fn read_adapter_addresses() -> HashMap<u64, AdapterAddressEntry> {
     let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
     let mut size = 16 * 1024u32;
     let mut buf: Vec<u8> = vec![0; size as usize];
@@ -1638,7 +1647,7 @@ fn read_adapter_addresses() -> HashMap<String, (String, String)> {
     let mut guard = 0;
     while !ptr.is_null() && guard < 256 {
         guard += 1;
-        let desc = unsafe { pwstr_to_string((*ptr).Description) };
+        let friendly = unsafe { pwstr_to_string((*ptr).FriendlyName) };
         let mut ipv4 = String::new();
         let mut ipv6 = String::new();
         let mut unicast = unsafe { (*ptr).FirstUnicastAddress };
@@ -1676,7 +1685,14 @@ fn read_adapter_addresses() -> HashMap<String, (String, String)> {
             }
             unicast = unsafe { (*unicast).Next };
         }
-        map.insert(desc.to_ascii_lowercase(), (ipv4, ipv6));
+        map.insert(
+            unsafe { (*ptr).Luid.Value },
+            AdapterAddressEntry {
+                ipv4,
+                ipv6,
+                friendly,
+            },
+        );
         ptr = unsafe { (*ptr).Next };
     }
     map
@@ -1741,6 +1757,123 @@ fn classify_adapter(
         alias.to_string()
     };
     (true, name, "以太网")
+}
+
+/// Every real network adapter (including disconnected and virtual adapters)
+/// for the Settings pages, independently of the filtered Task Manager list.
+#[derive(Clone, Debug)]
+pub struct SettingsAdapter {
+    pub name: String,
+    pub description: String,
+    pub kind: String,
+    pub ipv4: String,
+    pub ipv6: String,
+    pub link_speed_bps: u64,
+    pub up: bool,
+    pub virtual_like: bool,
+}
+
+pub fn network_adapters_for_settings() -> Vec<SettingsAdapter> {
+    let rows = read_if_rows();
+    let addresses = read_adapter_addresses();
+    let mut adapters: Vec<SettingsAdapter> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for row in &rows {
+        let desc = wide_array_to_string(&row.Description);
+        let alias = wide_array_to_string(&row.Alias);
+        let dl = desc.to_ascii_lowercase();
+        let al = alias.to_ascii_lowercase();
+        if desc.is_empty() {
+            continue;
+        }
+        if dl.contains("wfp ")
+            || dl.contains("native wifi filter")
+            || dl.contains("qos packet scheduler")
+            || dl.contains("lightweight filter")
+            || dl.contains("filter driver")
+            || dl.contains("extension filter")
+            || dl.contains("switch extension")
+            || dl.contains("kernel debug")
+            || dl.contains("loopback")
+            || dl.contains("wan miniport")
+            || dl.contains("teredo")
+            || dl.contains("isatap")
+            || dl.contains("6to4")
+            || dl.contains("ip-https")
+            || dl.contains("tunnel adapter")
+            || dl.contains("local area connection* ")
+            || al.starts_with("local area connection* ")
+            || dl.contains("wi-fi direct")
+            || al.starts_with("本地连接* ")
+        {
+            continue;
+        }
+        // GetIfTable2 can keep stale/ghost NDIS rows after a NIC driver is
+        // removed or replaced. The IP stack's adapter list is authoritative;
+        // only expose adapters that appear there.
+        let Some(entry) = addresses.get(&unsafe { row.InterfaceLuid.Value }) else {
+            continue;
+        };
+        let is_wifi_direct = dl.contains("wi-fi direct");
+        let is_wifi = !is_wifi_direct
+            && (row.Type == 71
+                || dl.contains("wi-fi")
+                || dl.contains("wlan")
+                || dl.contains("wireless"));
+        let virtual_like = dl.contains("virtual")
+            || dl.contains("hyper-v")
+            || dl.contains("vethernet")
+            || dl.contains("virtio")
+            || al.contains("vethernet");
+        let kind = if is_wifi {
+            "Wi-Fi"
+        } else if dl.contains("bluetooth") {
+            "蓝牙"
+        } else if virtual_like {
+            "虚拟以太网"
+        } else {
+            "以太网"
+        };
+        let name = if alias.is_empty() {
+            if !entry.friendly.is_empty() {
+                entry.friendly.clone()
+            } else if is_wifi {
+                "Wi-Fi".to_string()
+            } else {
+                "以太网".to_string()
+            }
+        } else {
+            alias
+        };
+        if !seen.insert((name.to_ascii_lowercase(), desc.to_ascii_lowercase())) {
+            continue;
+        }
+        let (ipv4, ipv6) = (entry.ipv4.clone(), entry.ipv6.clone());
+        adapters.push(SettingsAdapter {
+            name,
+            description: desc,
+            kind: kind.to_string(),
+            ipv4,
+            ipv6,
+            link_speed_bps: row.TransmitLinkSpeed.max(row.ReceiveLinkSpeed),
+            up: row.OperStatus == IfOperStatusUp,
+            virtual_like,
+        });
+    }
+    adapters.sort_by_key(|a| {
+        (
+            !a.up,
+            a.virtual_like,
+            match a.kind.as_str() {
+                "Wi-Fi" => 0,
+                "以太网" => 1,
+                "蓝牙" => 2,
+                _ => 3,
+            },
+            a.name.clone(),
+        )
+    });
+    adapters
 }
 
 // ---------------------------------------------------------------------------

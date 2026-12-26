@@ -11,3 +11,6 @@ gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-pre"
 win-sysinfo = { path = "../../crates/win-sysinfo" }
 win-fs = { path = "../../crates/win-fs" }
 winui-core = { path = "../../crates/winui-core" }
+
+[build-dependencies]
+embed-resource = "3.0.12"

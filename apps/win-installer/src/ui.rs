@@ -104,7 +104,7 @@ const BST_CHECKED: isize = 1;
 pub const INITIAL_STATUS: &str =
     "勾选组件后点击“开始安装”；下方系统接管项默认全选，可逐项调整，卸载时自动恢复。";
 
-pub const APP_TITLE_DISPLAY: &str = "WinShell-RS 安装器";
+pub const APP_TITLE_DISPLAY: &str = concat!("WinShell-RS 安装器 v", env!("CARGO_PKG_VERSION"));
 pub const APP_SUBTITLE_DISPLAY: &str = "选择组件 · 安装后立即接管系统 · 安装前自动创建还原点";
 
 pub struct ComponentCopy {

@@ -11,7 +11,8 @@ use windows::Win32::Graphics::Gdi::{
     SRCCOPY, SelectObject,
 };
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, GetClipboardData, OpenClipboard, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
+    IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
 use windows::Win32::System::Threading::GetCurrentThreadId;
@@ -75,7 +76,27 @@ pub fn spawn_hotkey_thread() {
     });
 }
 
+/// Current system clipboard sequence number. Changes only when clipboard
+/// contents change; checking this does not open or lock the clipboard.
+pub fn clipboard_sequence_number() -> u32 {
+    unsafe { GetClipboardSequenceNumber() }
+}
+
+/// Whether the clipboard currently advertises plain text. This performs a
+/// single non-blocking probe (it does not return text or keep the clipboard
+/// open) so image/file clipboards can be skipped without repeated contention.
+pub fn clipboard_has_text() -> bool {
+    unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) }.is_ok()
+}
+
 pub fn read_clipboard_text() -> Option<String> {
+    // Avoid opening the clipboard for screenshots/images/file copies: those do
+    // not contain CF_UNICODETEXT. This also keeps WinShell out of the way when
+    // other apps (remote-control clipboard sync, screenshot tools) are reading
+    // image data.
+    if !clipboard_has_text() {
+        return None;
+    }
     unsafe {
         OpenClipboard(None).ok()?;
         let result = (|| {

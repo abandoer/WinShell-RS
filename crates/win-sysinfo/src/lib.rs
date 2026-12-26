@@ -27,11 +27,13 @@ pub mod quick_settings;
 pub mod radio;
 pub mod settings_launcher;
 pub mod shell_host;
+pub mod dwm_thumb;
 pub mod shell_windows;
 mod startup;
 pub mod tray_icons;
 pub mod window_anim;
 pub mod window_thumb;
+pub mod windows_notifications;
 pub mod winx_menu;
 pub mod wsl;
 
@@ -839,6 +841,12 @@ fn version_string(path: &str, field: &str) -> Option<String> {
 /// the image name when the resource is missing).
 pub fn file_description(path: &str) -> Option<String> {
     version_string(path, "FileDescription")
+}
+
+/// Reads the `ProductName` version resource (e.g. `Tailscale`, `火绒安全软件`),
+/// used as a friendly tray title when an application registers an empty tip.
+pub fn file_product_name(path: &str) -> Option<String> {
+    version_string(path, "ProductName")
 }
 
 /// Reads the localized `CompanyName` version resource of an executable, used as

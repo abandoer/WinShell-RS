@@ -32,38 +32,60 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::io::Write;
 use std::mem::size_of;
+use std::process::Child;
 use std::slice;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::{
-    CloseHandle, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
+    CloseHandle, ERROR_SUCCESS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
-    GetObjectW, HBITMAP, HDC, HGDIOBJ, ReleaseDC,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
+    DeleteDC, DeleteObject, HBITMAP, HGDIOBJ, SelectObject,
 };
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_READ, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW,
+    REG_DWORD, REG_SZ, REG_VALUE_TYPE,
+};
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
+use windows::Win32::UI::Shell::{ExtractIconExW, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CreateWindowExW, DefWindowProcW, DeregisterShellHookWindow,
-    DestroyWindow, DispatchMessageW, FindWindowW, GetCursorPos, GetIconInfo, GetMessageW,
-    GetWindowTextW, GetWindowThreadProcessId, HICON, HWND_BROADCAST, ICONINFO, IsWindow, MSG,
-    PostMessageW, PostQuitMessage, RegisterClassExW, RegisterShellHookWindow,
-    RegisterWindowMessageW, TranslateMessage, UnregisterClassW, WINDOW_EX_STYLE, WM_CLOSE,
-    WM_COPYDATA, WM_DESTROY, WNDCLASSEXW, WS_OVERLAPPED, WS_POPUP,
+    AllowSetForegroundWindow, CreateWindowExW, DI_NORMAL, DefWindowProcW, DeregisterShellHookWindow,
+    DestroyIcon, DestroyWindow, DispatchMessageW, DrawIconEx, FindWindowW,
+    GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowTextW,
+    GetWindowThreadProcessId, HICON, HWND_BROADCAST, IsWindow, MSG, PostMessageW,
+    PostQuitMessage, RegisterClassExW, RegisterShellHookWindow, RegisterWindowMessageW, SM_CXSMICON,
+    TranslateMessage, UnregisterClassW, WINDOW_EX_STYLE, WM_CLOSE, WM_COPYDATA, WM_DESTROY,
+    WNDCLASSEXW, WS_OVERLAPPED, WS_POPUP,
 };
 
 #[link(name = "user32")]
 unsafe extern "system" {
     fn SetShellWindow(hwnd: HWND) -> i32;
     fn GetShellWindow() -> HWND;
+    fn SetWindowsHookExW(
+        idhook: i32,
+        lpfn: *const c_void,
+        hmod: *mut c_void,
+        dwthreadid: u32,
+    ) -> *mut c_void;
+    fn UnhookWindowsHookEx(hhk: *mut c_void) -> i32;
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn LoadLibraryW(name: *const u16) -> *mut c_void;
+    fn GetProcAddress(hmod: *mut c_void, name: *const u8) -> *mut c_void;
+    fn FreeLibrary(hmod: *mut c_void) -> i32;
 }
 use windows::core::{PCWSTR, w};
 
@@ -86,6 +108,7 @@ pub const NIF_GUID: u32 = 0x0000_0020;
 pub const NIS_HIDDEN: u32 = 0x0000_0001;
 
 /// Tray mouse/keyboard events sent to the owner window's callback message.
+pub const WM_MOUSEMOVE: u32 = 0x0200;
 pub const WM_LBUTTONDOWN: u32 = 0x0201;
 pub const WM_LBUTTONUP: u32 = 0x0202;
 pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
@@ -318,6 +341,10 @@ pub struct TrayIconEntry {
     pub callback_message: u32,
     pub tip: String,
     pub png: Option<Vec<u8>>,
+    /// True while the owner app sends a `NIF_ICON` frame with `hIcon = 0` (WeChat
+    /// flashes its tray icon by alternating `hIcon` between 0 and a real handle).
+    /// Explorer renders nothing for that frame instead of falling back to text.
+    pub icon_blank: bool,
     pub hidden: bool,
     pub state: u32,
     pub version: u32,
@@ -358,17 +385,54 @@ impl TrayIconEntry {
     }
 }
 
-/// A balloon/toast notification captured from `NIM_MODIFY` + `NIF_INFO`.
+/// An inline action button parsed from a Windows toast XML payload.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotificationAction {
+    pub label: String,
+    pub arguments: String,
+    pub activation_type: String,
+}
+
+/// One notification shown in the WinShell notification center and taskbar
+/// bell.  Produced from two sources:
+/// * `Shell_NotifyIcon` `NIM_MODIFY` + `NIF_INFO` tray balloons (legacy), and
+/// * the Windows Push Notification Platform database, which receives every
+///   third-party WinRT / Windows App SDK / classic `ToastNotificationManager`
+///   toast even when WinShell replaced `explorer.exe`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TrayNotification {
+    /// Stable per-notification key (`tray:<seq>` or `win:<WPN id>`).
+    pub id: String,
     pub title: String,
     pub body: String,
     pub source: String,
     pub time_label: String,
     /// Full image path of the tray icon owner, used by taskbar badges and
     /// per-app notification clearing. Empty when the owner could not be
-    /// resolved (or in parser tests).
+    /// resolved (or for WPN toasts / parser tests).
     pub owner_exe: String,
+    /// AppUserModelId for WPN toasts; empty for tray balloons.
+    pub app_id: String,
+    /// Protocol URI / arguments declared by the toast's click activation.
+    pub launch: String,
+    pub activation_type: String,
+    pub actions: Vec<NotificationAction>,
+    /// Arrival time in Unix milliseconds (used to merge both sources).
+    pub arrival_ms: i64,
+    /// Whether this notification may show a transient banner popup.
+    pub allow_banner: bool,
+    /// Auto-dismiss delay for the banner (0 = sticky until clicked/closed).
+    pub banner_timeout_ms: i64,
+    pub is_windows_toast: bool,
+}
+
+static TRAY_NOTIFICATION_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn now_unix_ms_i64() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis().min(i64::MAX as u128) as i64)
+        .unwrap_or(0)
 }
 
 /// Formats the notification timestamp for display in the notification center.
@@ -399,6 +463,10 @@ pub fn notification_from_event(
         source_tip.trim()
     };
     Some(TrayNotification {
+        id: format!(
+            "tray:{}",
+            TRAY_NOTIFICATION_SEQ.fetch_add(1, Ordering::Relaxed)
+        ),
         title: if title.is_empty() {
             "通知".to_string()
         } else {
@@ -412,6 +480,14 @@ pub fn notification_from_event(
         },
         time_label,
         owner_exe: String::new(),
+        app_id: String::new(),
+        launch: String::new(),
+        activation_type: String::new(),
+        actions: Vec::new(),
+        arrival_ms: now_unix_ms_i64(),
+        allow_banner: false,
+        banner_timeout_ms: 6000,
+        is_windows_toast: false,
     })
 }
 
@@ -514,6 +590,7 @@ pub fn apply_tray_event(
                 callback_message: event.callback_message,
                 tip: event.tip.clone(),
                 png,
+                icon_blank: event.flags & NIF_ICON != 0 && event.icon == 0,
                 hidden: event.flags & NIF_STATE != 0
                     && event.state_mask & NIS_HIDDEN != 0
                     && event.state & NIS_HIDDEN != 0,
@@ -528,13 +605,17 @@ pub fn apply_tray_event(
             };
             if let Some(existing) = icons.iter_mut().find(|entry| entry.same_icon(event)) {
                 let keep_png = existing.png.clone();
-                let previous_png = existing.png.clone();
+                let keep_tip = existing.tip.clone();
+                let keep_exe = existing.owner_exe.clone();
                 *existing = entry;
                 if existing.png.is_none() {
                     existing.png = keep_png;
                 }
-                if existing.png != previous_png {
-                    existing.attention_at_ms = unix_ms_now();
+                if existing.tip.trim().is_empty() {
+                    existing.tip = keep_tip;
+                }
+                if existing.owner_exe.is_empty() {
+                    existing.owner_exe = keep_exe;
                 }
             } else {
                 icons.push(entry);
@@ -545,18 +626,30 @@ pub fn apply_tray_event(
             let Some(entry) = icons.iter_mut().find(|entry| entry.same_icon(event)) else {
                 return false;
             };
+            // Some GUID-based icons recreate their message window; keep the
+            // callback handle fresh so clicks/right-clicks never target a dead HWND.
+            if event.owner_hwnd != 0 && entry.owner_hwnd != event.owner_hwnd {
+                entry.owner_hwnd = event.owner_hwnd;
+            }
             if event.flags & NIF_MESSAGE != 0 {
                 entry.callback_message = event.callback_message;
             }
-            if event.flags & NIF_ICON != 0
-                && let Some(png) = png
-            {
-                if entry.png.as_deref() != Some(png.as_slice()) {
-                    entry.attention_at_ms = unix_ms_now();
+            // App-driven icon swaps (WeChat alternates hIcon 0 <-> real handle
+            // on its own timer) are rendered verbatim, without local orange
+            // attention overlays. `NIF_INFO` balloons still use attention.
+            if event.flags & NIF_ICON != 0 {
+                if event.icon == 0 {
+                    entry.icon_blank = true;
+                } else if let Some(png) = png {
+                    entry.icon_blank = false;
+                    entry.png = Some(png);
+                } else {
+                    entry.icon_blank = false;
                 }
-                entry.png = Some(png);
             }
-            if event.flags & NIF_TIP != 0 {
+            // Empty `szTip` updates (or app restarts sending bare NIM_MODIFY) must
+            // not wipe a previously valid tooltip/friendly name.
+            if event.flags & NIF_TIP != 0 && !event.tip.trim().is_empty() {
                 entry.tip = event.tip.clone();
             }
             if event.flags & NIF_STATE != 0 {
@@ -608,6 +701,30 @@ pub fn apply_tray_event(
         NIM_SETFOCUS => true,
         _ => false,
     }
+}
+
+fn prune_stale_icons_with(
+    icons: &mut Vec<TrayIconEntry>,
+    is_alive: impl Fn(usize) -> bool,
+) -> usize {
+    let before = icons.len();
+    // Entries with a zero owner handle cannot be validated (some GUID-only
+    // registrations omit hWnd); keep them. A non-zero owner whose window no
+    // longer exists belongs to a crashed or force-terminated process and would
+    // otherwise remain a permanently unclickable ghost icon.
+    icons.retain(|entry| entry.owner_hwnd == 0 || is_alive(entry.owner_hwnd));
+    before - icons.len()
+}
+
+/// Drops notification icons whose owner window has been destroyed. Windows
+/// destroys the HWND of a process when it exits, even after `TerminateProcess`
+/// without `WM_DESTROY` / `NIM_DELETE`; pruning here keeps the taskbar tray
+/// from showing a dead icon and from showing two icons after the app restarts
+/// with a fresh HWND.
+pub fn prune_stale_icons(icons: &mut Vec<TrayIconEntry>) -> usize {
+    prune_stale_icons_with(icons, |hwnd| unsafe {
+        IsWindow(Some(HWND(hwnd as *mut c_void))).as_bool()
+    })
 }
 
 /// Returns the user-configured double-click interval in milliseconds.
@@ -752,6 +869,33 @@ pub fn post_tray_click(entry: &TrayIconEntry, kind: TrayClickKind) -> bool {
     any
 }
 
+/// Sends the standard Explorer hover callback (`WM_MOUSEMOVE`) to a tray icon
+/// owner so apps that draw their own hover preview window (such as WeChat's
+/// unread-message popup) can open it, just as they do under native Explorer.
+/// Mouse-leave intentionally sends nothing (Explorer never sends
+/// `WM_MOUSELEAVE` over tray callbacks; owners poll `GetCursorPos` themselves).
+pub fn post_tray_mouse_move(entry: &TrayIconEntry, x: i32, y: i32) -> bool {
+    if entry.callback_message == 0 || entry.owner_hwnd == 0 {
+        return false;
+    }
+    let hwnd = HWND(entry.owner_hwnd as *mut c_void);
+    if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+        return false;
+    }
+    remember_tray_click_anchor(entry.owner_hwnd, entry.id, x, y);
+    let (wparam, lparam) =
+        tray_callback_params(entry.version, entry.id, WM_MOUSEMOVE, x, y);
+    unsafe {
+        PostMessageW(
+            Some(hwnd),
+            entry.callback_message,
+            WPARAM(wparam),
+            LPARAM(lparam as isize),
+        )
+    }
+    .is_ok()
+}
+
 fn dib_bmi(width: u32, height: u32) -> BITMAPINFO {
     let mut bmi = BITMAPINFO::default();
     bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
@@ -763,84 +907,105 @@ fn dib_bmi(width: u32, height: u32) -> BITMAPINFO {
     bmi
 }
 
-unsafe fn bitmap_to_rgba(
-    hbm_color: HBITMAP,
-    hbm_mask: Option<HBITMAP>,
-) -> Result<(u32, u32, Vec<u8>), u32> {
-    let mut bmp = BITMAP::default();
-    let got = unsafe {
-        GetObjectW(
-            HGDIOBJ(hbm_color.0),
-            size_of::<BITMAP>() as i32,
-            Some(&mut bmp as *mut _ as *mut _),
-        )
-    };
-    if got == 0 || bmp.bmWidth <= 0 || bmp.bmHeight <= 0 {
-        return Err(2);
-    }
-    let width = bmp.bmWidth as u32;
-    let height = bmp.bmHeight as u32;
-    let pixels = (width as usize).saturating_mul(height as usize);
-    let hdc: HDC = unsafe { GetDC(None) };
-    if hdc.is_invalid() {
-        return Err(2);
-    }
-    let mut color_bmi = dib_bmi(width, height);
-    let mut color = vec![0u8; pixels * 4];
-    let rows = unsafe {
-        GetDIBits(
-            hdc,
-            hbm_color,
-            0,
-            height,
-            Some(color.as_mut_ptr() as *mut _),
-            &mut color_bmi,
+/// Draws `hicon` into a local 32bpp top-down DIBSection (owned by *this*
+/// process) instead of calling `GetDIBits` on `GetIconInfo().hbmColor`.
+///
+/// `HICON` handles are globally shared, but `HBITMAP` handles returned by
+/// `GetIconInfo` belong to the *registering* process's GDI handle table:
+/// calling `GetDIBits` on them from the shell host can fail outright or read a
+/// completely unrelated local bitmap (which produced solid-white squares and
+/// corrupted tray icons for Tailscale, Huawei MBAMessageCenter, etc.).
+/// `DrawIconEx` renders across process boundaries into our own surface safely.
+fn render_icon_bgra_pixels(hicon: HICON, size: u32, fill_bgra: [u8; 4]) -> Option<Vec<u8>> {
+    unsafe {
+        let hdc = CreateCompatibleDC(None);
+        if hdc.is_invalid() {
+            return None;
+        }
+        let bmi = dib_bmi(size, size);
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        let bmp: HBITMAP = match CreateDIBSection(
+            Some(hdc),
+            &bmi,
             DIB_RGB_COLORS,
-        )
-    };
-    if rows == 0 {
-        unsafe { ReleaseDC(None, hdc) };
-        return Err(2);
-    }
-    let has_alpha = color.as_chunks::<4>().0.iter().any(|px| px[3] != 0);
-    if !has_alpha {
-        let alpha_set = match hbm_mask.filter(|mask| !mask.is_invalid()) {
-            Some(mask_bitmap) => {
-                let mut mask_bmi = dib_bmi(width, height);
-                let mut mask = vec![0u8; pixels * 4];
-                let mask_rows = unsafe {
-                    GetDIBits(
-                        hdc,
-                        mask_bitmap,
-                        0,
-                        height,
-                        Some(mask.as_mut_ptr() as *mut _),
-                        &mut mask_bmi,
-                        DIB_RGB_COLORS,
-                    )
-                };
-                if mask_rows > 0 {
-                    for index in 0..pixels {
-                        color[index * 4 + 3] = if mask[index * 4] == 0 { 255 } else { 0 };
-                    }
-                    true
-                } else {
-                    false
-                }
+            &mut bits,
+            None,
+            0,
+        ) {
+            Ok(b) if !b.is_invalid() && !bits.is_null() => b,
+            _ => {
+                let _ = DeleteDC(hdc);
+                return None;
             }
-            None => false,
         };
-        if !alpha_set {
-            for px in color.as_chunks_mut::<4>().0 {
-                px[3] = 255;
-            }
+        let old = SelectObject(hdc, HGDIOBJ(bmp.0));
+        let pixel_count = (size as usize).saturating_mul(size as usize);
+        let bytes = slice::from_raw_parts_mut(bits as *mut u8, pixel_count * 4);
+        for px in bytes.as_chunks_mut::<4>().0.iter_mut() {
+            px.copy_from_slice(&fill_bgra);
+        }
+        let drawn = DrawIconEx(
+            hdc,
+            0,
+            0,
+            hicon,
+            size as i32,
+            size as i32,
+            0,
+            None,
+            DI_NORMAL,
+        )
+        .is_ok();
+        let out = bytes.to_vec();
+        let _ = SelectObject(hdc, old);
+        let _ = DeleteObject(HGDIOBJ(bmp.0));
+        let _ = DeleteDC(hdc);
+        if drawn { Some(out) } else { None }
+    }
+}
+
+/// Converts premultiplied BGRA pixels (as written by `DrawIconEx` on a 32bpp
+/// DIBSection) into straight-alpha RGBA bytes for PNG encoding.
+fn premul_bgra_to_rgba(bgra: &[u8]) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity(bgra.len());
+    for px in bgra.as_chunks::<4>().0.iter() {
+        let (b, g, r, a) = (px[0] as u32, px[1] as u32, px[2] as u32, px[3] as u32);
+        if a == 0 {
+            rgba.extend_from_slice(&[0, 0, 0, 0]);
+        } else if a == 255 {
+            rgba.extend_from_slice(&[px[2], px[1], px[0], 255]);
+        } else {
+            let conv = |v: u32| ((v * 255 + a / 2) / a).min(255) as u8;
+            rgba.extend_from_slice(&[conv(r), conv(g), conv(b), a as u8]);
         }
     }
-    unsafe { ReleaseDC(None, hdc) };
-    for px in color.as_chunks_mut::<4>().0 {
-        px.swap(0, 2);
+    rgba
+}
+
+/// Recovers straight RGBA from legacy icons that do not write alpha by drawing
+/// them once over black and once over white (`C_w - C_b = (1 - alpha) * 255`).
+fn black_white_composite_to_rgba(black_bgra: &[u8], white_bgra: &[u8]) -> Vec<u8> {
+    let mut rgba = Vec::with_capacity(black_bgra.len());
+    for (b_px, w_px) in black_bgra
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(white_bgra.as_chunks::<4>().0.iter())
+    {
+        let mut alpha_sum = 0u32;
+        for c in 0..3 {
+            let diff = (w_px[c] as i32 - b_px[c] as i32).clamp(0, 255) as u32;
+            alpha_sum += 255 - diff;
+        }
+        let a = ((alpha_sum + 1) / 3).min(255);
+        if a == 0 {
+            rgba.extend_from_slice(&[0, 0, 0, 0]);
+        } else {
+            let fg = |v: u8| ((v as u32 * 255 + a / 2) / a).min(255) as u8;
+            rgba.extend_from_slice(&[fg(b_px[2]), fg(b_px[1]), fg(b_px[0]), a as u8]);
+        }
     }
-    Ok((width, height, color))
+    rgba
 }
 
 fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, u32> {
@@ -856,33 +1021,531 @@ fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, u32> {
 }
 
 /// Converts a cross-process `HICON` handle carried in `NOTIFYICONDATAW` into
-/// PNG bytes. Returns `None` if the handle is not usable (caller falls back to
-/// a generic icon while still showing the tooltip).
+/// PNG bytes by drawing it with `DrawIconEx` into a local DIBSection. Returns
+/// `None` if the handle is unusable or renders completely transparent so the
+/// caller can fall back to the owning executable's icon.
 pub fn icon_handle_to_png(icon: usize) -> Option<Vec<u8>> {
     if icon == 0 {
         return None;
     }
     let hicon = HICON(icon as *mut c_void);
-    let mut info = ICONINFO::default();
-    unsafe { GetIconInfo(hicon, &mut info) }.ok()?;
-    let result = if info.hbmColor.is_invalid() {
-        None
-    } else {
-        unsafe { bitmap_to_rgba(info.hbmColor, Some(info.hbmMask)) }
-            .ok()
-            .and_then(|(width, height, rgba)| encode_png(width, height, &rgba).ok())
+    let size = (unsafe { GetSystemMetrics(SM_CXSMICON) }).max(32) as u32;
+    if let Some(bgra) = render_icon_bgra_pixels(hicon, size, [0, 0, 0, 0])
+        && bgra.as_chunks::<4>().0.iter().any(|px| px[3] != 0)
+    {
+        let rgba = premul_bgra_to_rgba(&bgra);
+        return encode_png(size, size, &rgba).ok();
+    }
+    // Legacy icons without an alpha channel: recover alpha from black/white backgrounds.
+    let black = render_icon_bgra_pixels(hicon, size, [0, 0, 0, 255])?;
+    let white = render_icon_bgra_pixels(hicon, size, [255, 255, 255, 255])?;
+    let rgba = black_white_composite_to_rgba(&black, &white);
+    if !rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 0) {
+        return None;
+    }
+    encode_png(size, size, &rgba).ok()
+}
+
+/// Extracts the associated icon from an executable as a last-resort tray image.
+pub fn icon_from_exe_to_png(exe_path: &str) -> Option<Vec<u8>> {
+    if exe_path.trim().is_empty() {
+        return None;
+    }
+    let mut wide: Vec<u16> = exe_path.encode_utf16().collect();
+    wide.push(0);
+    unsafe {
+        let mut large = HICON::default();
+        let mut small = HICON::default();
+        let got = ExtractIconExW(
+            PCWSTR(wide.as_ptr()),
+            0,
+            Some(&mut large),
+            Some(&mut small),
+            1,
+        );
+        if got == 0 || (large.0.is_null() && small.0.is_null()) {
+            return None;
+        }
+        let chosen = if !large.0.is_null() { large } else { small };
+        let other = if !large.0.is_null() { small } else { large };
+        let png = icon_handle_to_png(chosen.0 as usize);
+        if !other.0.is_null() && other.0 != chosen.0 {
+            let _ = DestroyIcon(other);
+        }
+        if !chosen.0.is_null() {
+            let _ = DestroyIcon(chosen);
+        }
+        png
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct TrayRegistryRecord {
+    guid: Option<[u8; 16]>,
+    uid: Option<u32>,
+    exe_path: String,
+    initial_tip: String,
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn hex_pair(bytes: &[u8]) -> Option<u8> {
+    Some((hex_nibble(*bytes.first()?)? << 4) | hex_nibble(*bytes.get(1)?)?)
+}
+
+/// Converts a standard `{XXXXXXXX-XXXX-...}` GUID string into its 16 in-memory
+/// `GUID` bytes (Data1/2/3 little-endian), matching `guidItem` from the tray wire
+/// payload and `tray_icon_key`'s `guid:` hex representation.
+fn guid_string_to_memory_bytes(text: &str) -> Option<[u8; 16]> {
+    let trimmed = text.trim().trim_start_matches('{').trim_end_matches('}');
+    let compact: Vec<u8> = trimmed.bytes().filter(|b| *b != b'-').collect();
+    if compact.len() != 32 {
+        return None;
+    }
+    let hex_u32 = |s: &[u8]| -> Option<u32> {
+        Some(((hex_pair(s)? as u32) << 24) | ((hex_pair(&s[2..])? as u32) << 16) | ((hex_pair(&s[4..])? as u32) << 8) | (hex_pair(&s[6..])? as u32))
     };
-    if !info.hbmColor.is_invalid() {
-        unsafe {
-            let _ = DeleteObject(HGDIOBJ(info.hbmColor.0));
+    let hex_u16 = |s: &[u8]| -> Option<u16> {
+        Some(((hex_pair(s)? as u16) << 8) | (hex_pair(&s[2..])? as u16))
+    };
+    let d1 = hex_u32(&compact[0..8])?.to_le_bytes();
+    let d2 = hex_u16(&compact[8..12])?.to_le_bytes();
+    let d3 = hex_u16(&compact[12..16])?.to_le_bytes();
+    let mut out = [0u8; 16];
+    out[0..4].copy_from_slice(&d1);
+    out[4..6].copy_from_slice(&d2);
+    out[6..8].copy_from_slice(&d3);
+    for i in 0..8 {
+        out[8 + i] = hex_pair(&compact[16 + i * 2..18 + i * 2])?;
+    }
+    Some(out)
+}
+
+fn first_nonempty_line(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn expand_known_folder_path(raw: &str) -> String {
+    let raw = raw.trim();
+    if raw.starts_with('{') && raw.len() > 39 && raw.as_bytes().get(38) == Some(&b'\\') {
+        let guid_text = &raw[..38];
+        let rest = &raw[39..];
+        if let Some(b) = guid_string_to_memory_bytes(guid_text) {
+            let guid = windows::core::GUID {
+                data1: u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+                data2: u16::from_le_bytes([b[4], b[5]]),
+                data3: u16::from_le_bytes([b[6], b[7]]),
+                data4: [
+                    b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15],
+                ],
+            };
+            if let Ok(pwstr) = unsafe { SHGetKnownFolderPath(&guid, KF_FLAG_DEFAULT, None) }
+            {
+                let base = unsafe { pwstr.to_string() }.unwrap_or_default();
+                unsafe { CoTaskMemFree(Some(pwstr.0 as *const c_void)) };
+                if !base.trim().is_empty() {
+                    return format!("{base}\\{rest}");
+                }
+            }
+        }
+        // Environment fallback for common shell known folders if COM lookup fails.
+        let lower = guid_text.to_ascii_lowercase();
+        let base = if lower.contains("6d809377-6af0-444b-8957-a3773f02200e") {
+            std::env::var("ProgramFiles").ok()
+        } else if lower.contains("1ac14e77-02e7-4e5d-b744-2eb1ae5198b7") {
+            std::env::var("windir").ok().map(|w| format!("{w}\\System32"))
+        } else if lower.contains("f38bf404-1d43-42f2-9305-67de0b28fc23") {
+            std::env::var("windir").ok()
+        } else {
+            None
+        };
+        if let Some(base) = base.filter(|b| !b.trim().is_empty()) {
+            return format!("{base}\\{rest}");
+        }
+        String::new()
+    } else {
+        raw.to_string()
+    }
+}
+
+struct RegistryKeyGuard(HKEY);
+
+impl Drop for RegistryKeyGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            unsafe { let _ = RegCloseKey(self.0); };
         }
     }
-    if !info.hbmMask.is_invalid() {
-        unsafe {
-            let _ = DeleteObject(HGDIOBJ(info.hbmMask.0));
+}
+
+fn reg_value_string(key: HKEY, name: &str) -> Option<String> {
+    let name_w: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut kind = REG_VALUE_TYPE(0);
+    let mut size = 0u32;
+    let rc = unsafe {
+        RegQueryValueExW(
+            key,
+            PCWSTR(name_w.as_ptr()),
+            None,
+            Some(&mut kind),
+            None,
+            Some(&mut size),
+        )
+    };
+    if rc != ERROR_SUCCESS || size == 0 || (kind != REG_SZ && kind.0 != 2) {
+        return None;
+    }
+    let mut buf = vec![0u16; (size as usize / 2) + 1];
+    let mut written = size;
+    let rc = unsafe {
+        RegQueryValueExW(
+            key,
+            PCWSTR(name_w.as_ptr()),
+            None,
+            Some(&mut kind),
+            Some(buf.as_mut_ptr() as *mut u8),
+            Some(&mut written),
+        )
+    };
+    if rc != ERROR_SUCCESS {
+        return None;
+    }
+    let count = (written as usize / 2).min(buf.len());
+    let slice = &buf[..count];
+    let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
+    let text = String::from_utf16_lossy(&slice[..end]);
+    if text.trim().is_empty() { None } else { Some(text.trim().to_string()) }
+}
+
+fn reg_value_dword(key: HKEY, name: &str) -> Option<u32> {
+    let name_w: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut kind = REG_VALUE_TYPE(0);
+    let mut value = 0u32;
+    let mut size = size_of::<u32>() as u32;
+    let rc = unsafe {
+        RegQueryValueExW(
+            key,
+            PCWSTR(name_w.as_ptr()),
+            None,
+            Some(&mut kind),
+            Some(&mut value as *mut u32 as *mut u8),
+            Some(&mut size),
+        )
+    };
+    if rc == ERROR_SUCCESS && kind == REG_DWORD {
+        Some(value)
+    } else {
+        None
+    }
+}
+
+fn notify_icon_settings_subkey() -> String {
+    std::env::var("WIN_SHELL_TRAY_NOTIFY_REG_KEY")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| r"Control Panel\NotifyIconSettings".to_string())
+}
+
+fn load_notify_icon_records_from_key(subkey: &str) -> Vec<TrayRegistryRecord> {
+    let mut raw = HKEY::default();
+    let sub_w: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let rc = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sub_w.as_ptr()),
+            None,
+            KEY_READ,
+            &mut raw,
+        )
+    };
+    if rc != ERROR_SUCCESS || raw.is_invalid() {
+        return Vec::new();
+    }
+    let _root_guard = RegistryKeyGuard(raw);
+    let mut out = Vec::new();
+    for index in 0u32..512 {
+        let mut name_buf = vec![0u16; 256];
+        let mut name_len = name_buf.len() as u32;
+        let rc = unsafe {
+            RegEnumKeyExW(
+                raw,
+                index,
+                Some(windows::core::PWSTR(name_buf.as_mut_ptr())),
+                &mut name_len,
+                None,
+                None,
+                None,
+                None,
+            )
+        };
+        if rc != ERROR_SUCCESS {
+            break;
+        }
+        name_buf.truncate((name_len as usize).min(name_buf.len()));
+        let child_name = String::from_utf16_lossy(&name_buf);
+        if child_name.trim().is_empty() {
+            continue;
+        }
+        let child_sub = format!("{subkey}\\{child_name}");
+        let child_w: Vec<u16> = child_sub.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut child_raw = HKEY::default();
+        let rc = unsafe {
+            RegOpenKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(child_w.as_ptr()),
+                None,
+                KEY_READ,
+                &mut child_raw,
+            )
+        };
+        if rc != ERROR_SUCCESS || child_raw.is_invalid() {
+            continue;
+        }
+        let child_guard = RegistryKeyGuard(child_raw);
+        let Some(exe_raw) = reg_value_string(child_guard.0, "ExecutablePath") else {
+            continue;
+        };
+        let exe_path = expand_known_folder_path(&exe_raw);
+        if exe_path.trim().is_empty() {
+            continue;
+        }
+        let guid = reg_value_string(child_guard.0, "IconGuid")
+            .as_deref()
+            .and_then(guid_string_to_memory_bytes);
+        let uid = reg_value_dword(child_guard.0, "UID");
+        let initial_tip = reg_value_string(child_guard.0, "InitialTooltip")
+            .as_deref()
+            .map(first_nonempty_line)
+            .unwrap_or_default();
+        out.push(TrayRegistryRecord {
+            guid,
+            uid,
+            exe_path,
+            initial_tip,
+        });
+    }
+    out
+}
+
+type NotifyRecordsCache = Mutex<Option<(Instant, String, Arc<Vec<TrayRegistryRecord>>)>>;
+
+fn notify_records_cache() -> &'static NotifyRecordsCache {
+    static CACHE: OnceLock<NotifyRecordsCache> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
+fn cached_notify_records() -> Arc<Vec<TrayRegistryRecord>> {
+    let subkey = notify_icon_settings_subkey();
+    let mut cache = notify_records_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some((at, cached_key, records)) = cache.as_ref()
+        && cached_key == &subkey
+        && at.elapsed() < Duration::from_secs(30)
+    {
+        return records.clone();
+    }
+    let records = Arc::new(load_notify_icon_records_from_key(&subkey));
+    *cache = Some((Instant::now(), subkey, records.clone()));
+    records
+}
+
+/// Matches a tray icon to its `NotifyIconSettings` record without mixing up
+/// sibling icons of the same process (e.g. Huorong U-disk protection `UID=420`
+/// vs main shield `UID=421`).
+fn match_tray_registry_record<'a>(
+    records: &'a [TrayRegistryRecord],
+    guid: Option<[u8; 16]>,
+    owner_exe: &str,
+    id: u32,
+) -> Option<&'a TrayRegistryRecord> {
+    if let Some(g) = guid.filter(|g| *g != [0u8; 16])
+        && let Some(found) = records.iter().find(|r| r.guid.as_ref() == Some(&g))
+    {
+        return Some(found);
+    }
+    // GUID missing from registry (or synthetic shell GUID): fall back to path+UID.
+    if owner_exe.trim().is_empty() {
+        return None;
+    }
+    if let Some(exact) = records
+        .iter()
+        .find(|r| r.uid == Some(id) && r.exe_path.eq_ignore_ascii_case(owner_exe))
+    {
+        return Some(exact);
+    }
+    // Only fall back to path-only match when the process has a single distinct
+    // non-empty InitialTooltip so multi-icon apps never get mislabelled.
+    let mut tips = records
+        .iter()
+        .filter(|r| r.exe_path.eq_ignore_ascii_case(owner_exe))
+        .filter(|r| !r.initial_tip.trim().is_empty())
+        .map(|r| r.initial_tip.trim().to_string());
+    let first = tips.next()?;
+    if tips.all(|t| t == first) {
+        records
+            .iter()
+            .find(|r| r.exe_path.eq_ignore_ascii_case(owner_exe) && r.initial_tip.trim() == first)
+    } else {
+        None
+    }
+}
+
+fn lookup_registry_record(
+    guid: Option<[u8; 16]>,
+    owner_exe: &str,
+    id: u32,
+) -> Option<TrayRegistryRecord> {
+    let records = cached_notify_records();
+    match_tray_registry_record(&records, guid, owner_exe, id).cloned()
+}
+
+fn friendly_title_from_parts(owner_exe: &str, initial_tip: &str) -> String {
+    if !initial_tip.trim().is_empty() {
+        return initial_tip.trim().to_string();
+    }
+    if owner_exe.trim().is_empty() {
+        return String::new();
+    }
+    if let Some(name) = crate::file_product_name(owner_exe).filter(|n| !n.trim().is_empty()) {
+        return name.trim().to_string();
+    }
+    if let Some(name) = crate::file_description(owner_exe).filter(|n| !n.trim().is_empty()) {
+        return name.trim().to_string();
+    }
+    if !std::path::Path::new(owner_exe).is_file() {
+        return String::new();
+    }
+    std::path::Path::new(owner_exe)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Unified display title for a tray icon (taskbar tooltip, TSV snapshot and
+/// Settings "Other system tray icons" list).
+pub fn tray_display_title(entry: &TrayIconEntry) -> String {
+    if !entry.tip.trim().is_empty() {
+        return entry.tip.trim().to_string();
+    }
+    let record = lookup_registry_record(entry.guid, &entry.owner_exe, entry.id);
+    let initial = record
+        .as_ref()
+        .map(|r| r.initial_tip.as_str())
+        .unwrap_or("");
+    let mut exe = entry.owner_exe.clone();
+    if exe.trim().is_empty()
+        && let Some(r) = &record
+    {
+        exe = r.exe_path.clone();
+    }
+    let resolved = friendly_title_from_parts(&exe, initial);
+    if !resolved.is_empty() {
+        resolved
+    } else {
+        "托盘图标".to_string()
+    }
+}
+
+fn exe_fallback_png(exe_path: &str) -> Option<Vec<u8>> {
+    type CacheMap = HashMap<String, (Instant, Option<Vec<u8>>)>;
+    static CACHE: OnceLock<Mutex<CacheMap>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    {
+        let guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, png)) = guard.get(exe_path)
+            && at.elapsed() < Duration::from_secs(60)
+        {
+            return png.clone();
         }
     }
-    result
+    let png = icon_from_exe_to_png(exe_path);
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.len() >= 64 {
+        guard.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(60));
+    }
+    guard.insert(exe_path.to_string(), (Instant::now(), png.clone()));
+    png
+}
+
+/// Fills missing `owner_exe`, `tip` (empty tooltip from apps such as Tailscale /
+/// Huorong) and `png` outside the store lock so IO/GDI never blocks writers.
+fn enrich_tray_entry_for_event(event: &TrayNotifyEvent) {
+    if !matches!(event.message, NIM_ADD | NIM_MODIFY) {
+        return;
+    }
+    let (need_exe, need_tip, need_png, guid, owner_exe, owner_hwnd, id) = {
+        let icons = shared_icons().lock().unwrap_or_else(|e| e.into_inner());
+        let Some(entry) = icons.iter().find(|e| e.same_icon(event)) else {
+            return;
+        };
+        (
+            entry.owner_exe.trim().is_empty(),
+            entry.tip.trim().is_empty(),
+            entry.png.is_none(),
+            entry.guid,
+            entry.owner_exe.clone(),
+            entry.owner_hwnd,
+            entry.id,
+        )
+    };
+    if !(need_exe || need_tip || need_png) {
+        return;
+    }
+    // Resolve `owner_exe` FIRST: NotifyIconSettings path/UID matching requires the
+    // executable path, which is still empty on the freshly inserted NIM_ADD entry.
+    let mut resolved_exe = if need_exe {
+        process_image_for_window(owner_hwnd)
+    } else {
+        owner_exe
+    };
+    let mut record = lookup_registry_record(guid, &resolved_exe, id);
+    if resolved_exe.trim().is_empty()
+        && let Some(r) = &record
+    {
+        resolved_exe = r.exe_path.clone();
+        record = lookup_registry_record(guid, &resolved_exe, id);
+    }
+    let resolved_tip = if need_tip {
+        let initial = record.as_ref().map(|r| r.initial_tip.as_str()).unwrap_or("");
+        friendly_title_from_parts(&resolved_exe, initial)
+    } else {
+        String::new()
+    };
+    let resolved_png = if need_png && !resolved_exe.trim().is_empty() {
+        exe_fallback_png(&resolved_exe)
+    } else {
+        None
+    };
+    let mut icons = shared_icons().lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(entry) = icons.iter_mut().find(|e| e.same_icon(event)) {
+        if entry.owner_exe.trim().is_empty() && !resolved_exe.trim().is_empty() {
+            entry.owner_exe = resolved_exe;
+        }
+        if entry.tip.trim().is_empty() && !resolved_tip.trim().is_empty() {
+            entry.tip = resolved_tip;
+        }
+        if entry.png.is_none()
+            && let Some(png) = resolved_png
+        {
+            entry.png = Some(png);
+        }
+    }
 }
 
 fn shared_icons() -> &'static Arc<Mutex<Vec<TrayIconEntry>>> {
@@ -899,6 +1562,14 @@ fn shared_notifications() -> &'static Arc<Mutex<Vec<TrayNotification>>> {
 pub fn clear_notifications() {
     if let Ok(mut list) = shared_notifications().lock() {
         list.clear();
+    }
+}
+
+/// Drops one captured tray notification by its stable id (per-notification
+/// close button in the notification center).
+pub fn remove_notification(id: &str) {
+    if let Ok(mut list) = shared_notifications().lock() {
+        list.retain(|item| item.id != id);
     }
 }
 
@@ -979,25 +1650,13 @@ fn handle_payload(data: &[u8]) -> bool {
     };
     let (applied, source_tip, owner_exe) = {
         let mut icons = shared_icons().lock().unwrap_or_else(|e| e.into_inner());
-        let applied = apply_tray_event(&mut icons, &event, png.clone());
-        let needs_exe = applied
-            && matches!(event.message, NIM_ADD | NIM_MODIFY)
-            && icons
-                .iter()
-                .any(|entry| entry.same_icon(&event) && entry.owner_exe.is_empty());
-        drop(icons);
-        if needs_exe {
-            // Resolve the owning executable outside the store lock.
-            let exe = process_image_for_window(event.owner_hwnd);
-            if !exe.is_empty() {
-                let mut icons = shared_icons().lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(entry) = icons.iter_mut().find(|entry| entry.same_icon(&event))
-                    && entry.owner_exe.is_empty()
-                {
-                    entry.owner_exe = exe;
-                }
-            }
+        let pruned = prune_stale_icons(&mut icons);
+        if pruned > 0 {
+            tray_log(&format!("pruned={pruned} stale tray icons before event={}", event.message));
         }
+        let applied = apply_tray_event(&mut icons, &event, png.clone());
+        drop(icons);
+        enrich_tray_entry_for_event(&event);
         let icons = shared_icons().lock().unwrap_or_else(|e| e.into_inner());
         let (source_tip, owner_exe) = if applied {
             icons
@@ -1163,6 +1822,145 @@ pub struct TrayIconServer {
     thread: Option<JoinHandle<()>>,
 }
 
+const WH_SHELL_HOOK_ID: i32 = 10;
+
+/// Keeps the native `WH_SHELL` hook module loaded for the lifetime of the
+/// tray protocol thread, together with the 32-bit helper that covers x86
+/// applications.
+struct WhShellHookGuard {
+    module: *mut c_void,
+    hook: *mut c_void,
+    helper32: Option<Child>,
+}
+
+impl Drop for WhShellHookGuard {
+    fn drop(&mut self) {
+        // The 32-bit helper exits by itself when the host process dies; during
+        // a graceful tray-thread shutdown terminate and reap it explicitly so
+        // it cannot outlive the host or keep hooking a desktop we left.
+        if let Some(mut child) = self.helper32.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        unsafe {
+            if !self.hook.is_null() {
+                let _ = UnhookWindowsHookEx(self.hook);
+            }
+            if !self.module.is_null() {
+                let _ = FreeLibrary(self.module);
+            }
+        }
+    }
+}
+
+/// Starts `win-shellhook32.exe` next to the host. That 32-bit process loads
+/// `win_shellhook32.dll` and installs a separate `WH_SHELL` hook, because a
+/// single hook module can only cover processes of its own bitness.
+fn spawn_wh_shell32_helper(dir: &std::path::Path) -> Result<Child, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let helper = dir.join("win-shellhook32.exe");
+    if !helper.is_file() {
+        return Err(format!("missing {}", helper.display()));
+    }
+    let mut command = std::process::Command::new(&helper);
+    command
+        .current_dir(dir)
+        .arg("--parent")
+        .arg(std::process::id().to_string())
+        .creation_flags(CREATE_NO_WINDOW);
+    let child = command
+        .spawn()
+        .map_err(|err| format!("spawn {} failed: {err}", helper.display()))?;
+    tray_log(&format!(
+        "wh_shell_hook32 spawned pid={} exe={}",
+        child.id(),
+        helper.display()
+    ));
+    Ok(child)
+}
+
+/// Installs `win_shellhook.dll`'s `WH_SHELL` procedure system-wide.
+///
+/// Explorer normally relays `FlashWindowEx` attention requests to windows
+/// registered with `RegisterShellHookWindow`. When WinShell replaces Explorer
+/// there is no relay, so the native hook catches `HSHELL_REDRAW` callbacks
+/// with `fNewFlash` set and posts the equivalent `SHELLHOOK` flash message to
+/// our hidden `Shell_TrayWnd` protocol window. Missing/broken helper DLLs are
+/// non-fatal: the host keeps running and logs the reason.
+fn install_wh_shell_hook() -> Result<WhShellHookGuard, String> {
+    use std::os::windows::ffi::OsStrExt;
+
+    let exe = std::env::current_exe().map_err(|err| format!("current_exe failed: {err}"))?;
+    let dir = exe
+        .parent()
+        .ok_or_else(|| "current_exe has no parent directory".to_string())?;
+    let dll_path = dir.join("win_shellhook.dll");
+    let x64_result: Result<(*mut c_void, *mut c_void), String> = (|| {
+        if !dll_path.is_file() {
+            return Err(format!("missing {}", dll_path.display()));
+        }
+        let wide: Vec<u16> = dll_path
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        let module = unsafe { LoadLibraryW(wide.as_ptr()) };
+        if module.is_null() {
+            return Err(format!(
+                "LoadLibraryW failed error={}",
+                unsafe { GetLastError() }.0
+            ));
+        }
+        let proc = unsafe { GetProcAddress(module, c"wh_shell_proc".as_ptr().cast()) };
+        if proc.is_null() {
+            let err = unsafe { GetLastError() }.0;
+            unsafe { FreeLibrary(module) };
+            return Err(format!("GetProcAddress(wh_shell_proc) failed error={err}"));
+        }
+        let hook = unsafe { SetWindowsHookExW(WH_SHELL_HOOK_ID, proc, module, 0) };
+        if hook.is_null() {
+            let err = unsafe { GetLastError() }.0;
+            unsafe { FreeLibrary(module) };
+            return Err(format!("SetWindowsHookExW(WH_SHELL) failed error={err}"));
+        }
+        Ok((module, hook))
+    })();
+
+    let helper32 = match spawn_wh_shell32_helper(dir) {
+        Ok(child) => Some(child),
+        Err(err) => {
+            tray_log(&format!("wh_shell_hook32 unavailable error={err}"));
+            None
+        }
+    };
+
+    match x64_result {
+        Ok((module, hook)) => Ok(WhShellHookGuard {
+            module,
+            hook,
+            helper32,
+        }),
+        Err(err) => {
+            // Keep the x86 half alive when only the 64-bit DLL is missing:
+            // it still gives x86 applications their flash support. If neither
+            // hook exists, clean up and surface the diagnostic.
+            if helper32.is_some() {
+                tray_log(&format!(
+                    "wh_shell_hook x64 unavailable error={err}; continuing with x86 helper only"
+                ));
+                Ok(WhShellHookGuard {
+                    module: std::ptr::null_mut(),
+                    hook: std::ptr::null_mut(),
+                    helper32,
+                })
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
 impl TrayIconServer {
     /// Creates the hidden `Shell_TrayWnd` window unless one already exists on
     /// this desktop (Explorer's). Never replaces or subclasses Explorer.
@@ -1232,6 +2030,20 @@ impl TrayIconServer {
                 } else {
                     tray_log("shellhook register hwnd unavailable");
                 }
+                let _wh_shell_guard = match install_wh_shell_hook() {
+                    Ok(guard) => {
+                        tray_log(&format!(
+                            "wh_shell_hook installed hhook={:#x} helper32_pid={:?}",
+                            guard.hook as usize,
+                            guard.helper32.as_ref().map(|child| child.id())
+                        ));
+                        Some(guard)
+                    }
+                    Err(err) => {
+                        tray_log(&format!("wh_shell_hook unavailable error={err}"));
+                        None
+                    }
+                };
                 // Ask already-running apps to re-register notification icons.
                 let taskbar_created = unsafe { RegisterWindowMessageW(w!("TaskbarCreated")) };
                 if taskbar_created != 0 {
@@ -1342,7 +2154,9 @@ impl TrayIconServer {
 
     /// Snapshot of the currently registered notification icons.
     pub fn snapshot(&self) -> Vec<TrayIconEntry> {
-        self.icons.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        let mut icons = self.icons.lock().unwrap_or_else(|e| e.into_inner());
+        prune_stale_icons(&mut icons);
+        icons.clone()
     }
 }
 
@@ -1402,6 +2216,174 @@ mod tests {
         out.extend_from_slice(&message.to_le_bytes());
         out.extend_from_slice(&nid);
         out
+    }
+
+    #[test]
+    fn icon_handle_to_png_renders_real_pixels_without_white_square() {
+        use windows::Win32::Graphics::Gdi::CreateBitmap;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateIconIndirect, DestroyIcon as UiDestroyIcon, LoadIconW, ICONINFO, IDI_APPLICATION,
+        };
+
+        // Load standard system icon (works for mask/color icons).
+        let app_icon = unsafe { LoadIconW(None, IDI_APPLICATION) }.expect("load IDI_APPLICATION");
+        let app_png = icon_handle_to_png(app_icon.0 as usize).expect("system icon converts");
+        assert!(app_png.starts_with(&[0x89, b'P', b'N', b'G']));
+
+        // Build a 32x32 opaque red icon with alpha and verify pixels stay red (not white).
+        let size = 32u32;
+        let bmi = dib_bmi(size, size);
+        let mut bits: *mut c_void = std::ptr::null_mut();
+        let bmp = unsafe { CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) }
+            .expect("create color dib");
+        let pixel_bytes = (size * size * 4) as usize;
+        unsafe {
+            let raw = slice::from_raw_parts_mut(bits as *mut u8, pixel_bytes);
+            for px in raw.as_chunks_mut::<4>().0.iter_mut() {
+                px.copy_from_slice(&[0, 0, 255, 255]); // BGRA pure red
+            }
+        }
+        let mask_bits = vec![0u8; (size * size / 8) as usize];
+        let mask_bmp = unsafe { CreateBitmap(size as i32, size as i32, 1, 1, Some(mask_bits.as_ptr() as *const c_void)) };
+        let info = ICONINFO {
+            fIcon: true.into(),
+            xHotspot: 0,
+            yHotspot: 0,
+            hbmMask: mask_bmp,
+            hbmColor: bmp,
+        };
+        let hicon = unsafe { CreateIconIndirect(&info) }.expect("create red icon");
+        let png_bytes = icon_handle_to_png(hicon.0 as usize).expect("red icon converts");
+        let decoder = png::Decoder::new(std::io::Cursor::new(&png_bytes[..]));
+        let mut reader = decoder.read_info().expect("png info");
+        let mut buf = vec![0u8; reader.output_buffer_size().expect("png buffer size")];
+        let out = reader.next_frame(&mut buf).expect("png frame");
+        let frame = &buf[..out.buffer_size()];
+        assert_eq!(out.width, size);
+        assert_eq!(out.height, size);
+        let center = ((size / 2 * size + size / 2) * 4) as usize;
+        let px = &frame[center..center + 4];
+        assert!(px[0] > 240 && px[1] < 15 && px[2] < 15 && px[3] == 255, "expected red pixel, got {px:?}");
+
+        unsafe {
+            let _ = UiDestroyIcon(hicon);
+            let _ = DeleteObject(HGDIOBJ(bmp.0));
+            if !mask_bmp.is_invalid() {
+                let _ = DeleteObject(HGDIOBJ(mask_bmp.0));
+            }
+        }
+
+        // exe fallback extracts a real icon too.
+        let notepad_png = icon_from_exe_to_png(r"C:\Windows\System32\notepad.exe");
+        assert!(notepad_png.is_some(), "notepad.exe fallback icon must exist");
+    }
+
+    #[test]
+    fn guid_bytes_match_windows_guid_memory_layout() {
+        let cases = [
+            ("{FBED1924-0F0E-4AE6-87D3-246DCD41EEE1}", "2419edfb0e0fe64a87d3246dcd41eee1"),
+            ("{3DE0B4EB-0B4E-4B01-830B-B505100E9F82}", "ebb4e03d4e0b014b830bb505100e9f82"),
+            ("{B4DC4F1F-85C1-4F15-8B1A-60CF5F1C4B3F}", "1f4fdcb4c185154f8b1a60cf5f1c4b3f"),
+        ];
+        for (guid_str, expected_hex) in cases {
+            let b = guid_string_to_memory_bytes(guid_str).expect("valid guid");
+            let hex: String = b.iter().map(|byte| format!("{byte:02x}")).collect();
+            assert_eq!(hex, expected_hex);
+        }
+        assert!(guid_string_to_memory_bytes("not-a-guid").is_none());
+    }
+
+    #[test]
+    fn registry_match_distinguishes_huorong_uids_and_guid_records() {
+        let huorong_exe = r"C:\Program Files\Huorong\Sysdiag\bin\HipsTray.exe";
+        let records = vec![
+            TrayRegistryRecord {
+                guid: None,
+                uid: Some(420),
+                exe_path: huorong_exe.to_string(),
+                initial_tip: "火绒U盘防护".to_string(),
+            },
+            TrayRegistryRecord {
+                guid: None,
+                uid: Some(421),
+                exe_path: huorong_exe.to_string(),
+                initial_tip: "火绒安全软件".to_string(),
+            },
+            TrayRegistryRecord {
+                guid: guid_string_to_memory_bytes("{FBED1924-0F0E-4AE6-87D3-246DCD41EEE1}"),
+                uid: None,
+                exe_path: r"C:\Program Files\Tailscale\tailscale-ipn.exe".to_string(),
+                initial_tip: String::new(),
+            },
+        ];
+        let main_hr = match_tray_registry_record(&records, None, huorong_exe, 421).unwrap();
+        assert_eq!(main_hr.initial_tip, "火绒安全软件");
+        let usb_hr = match_tray_registry_record(&records, None, huorong_exe, 420).unwrap();
+        assert_eq!(usb_hr.initial_tip, "火绒U盘防护");
+        // Wrong UID on a multi-icon app must not silently take another icon's name.
+        let unknown_id = match_tray_registry_record(&records, None, huorong_exe, 999);
+        assert!(unknown_id.is_none());
+        // Synthetic / unrecorded non-zero GUID must still fall back to path+UID.
+        let unrecorded_guid = Some([0xAB; 16]);
+        let fallback_uid = match_tray_registry_record(&records, unrecorded_guid, huorong_exe, 420).unwrap();
+        assert_eq!(fallback_uid.initial_tip, "火绒U盘防护");
+
+        let tailscale_guid = guid_string_to_memory_bytes("{FBED1924-0F0E-4AE6-87D3-246DCD41EEE1}");
+        let ts = match_tray_registry_record(&records, tailscale_guid, "", 0).unwrap();
+        assert!(ts.exe_path.ends_with("tailscale-ipn.exe"));
+        if std::path::Path::new(&ts.exe_path).exists() {
+            let title = friendly_title_from_parts(&ts.exe_path, "");
+            assert!(!title.is_empty() && !title.to_ascii_lowercase().ends_with(".exe"), "got {title}");
+        }
+        assert_eq!(
+            first_nonempty_line("火绒安全软件\n版本号：6.0.9.5\n病毒库：2026-05-02"),
+            "火绒安全软件"
+        );
+    }
+
+    #[test]
+    fn empty_tip_and_owner_does_not_wipe_known_fields() {
+        let mut icons = Vec::new();
+        let add = parse_tray_notify(&build_payload(NIM_ADD, 0x77, 5, NIF_TIP, 0x99, "Tailscale", 0)).unwrap();
+        assert!(apply_tray_event(&mut icons, &add, Some(vec![1, 2])));
+        icons[0].owner_exe = r"C:\Program Files\Tailscale\tailscale-ipn.exe".to_string();
+
+        // Re-ADD with empty szTip (app restart / re-register without tip).
+        let readd = parse_tray_notify(&build_payload(NIM_ADD, 0x77, 5, NIF_ICON, 0x99, "", 0)).unwrap();
+        assert!(apply_tray_event(&mut icons, &readd, None));
+        assert_eq!(icons[0].tip, "Tailscale");
+        assert_eq!(icons[0].owner_exe, r"C:\Program Files\Tailscale\tailscale-ipn.exe");
+        assert!(icons[0].png.is_some(), "png preserved when NIM_ADD has no converted png");
+
+        // MODIFY NIF_TIP with empty string must not clear the friendly title either.
+        let mod_empty = parse_tray_notify(&build_payload(NIM_MODIFY, 0x77, 5, NIF_TIP, 0, "", 0)).unwrap();
+        assert!(apply_tray_event(&mut icons, &mod_empty, None));
+        assert_eq!(icons[0].tip, "Tailscale");
+
+        // Non-empty real tip still updates normally.
+        let mod_real = parse_tray_notify(&build_payload(NIM_MODIFY, 0x77, 5, NIF_TIP, 0, "Tailscale 已连接", 0)).unwrap();
+        assert!(apply_tray_event(&mut icons, &mod_real, None));
+        assert_eq!(icons[0].tip, "Tailscale 已连接");
+    }
+
+    #[test]
+    fn real_notify_icon_settings_readonly_matches_huorong_and_tailscale() {
+        let records = load_notify_icon_records_from_key(r"Control Panel\NotifyIconSettings");
+        if records.is_empty() {
+            return; // Non-standard machine without Explorer tray settings.
+        }
+        let huorong_exe = r"C:\Program Files\Huorong\Sysdiag\bin\HipsTray.exe";
+        if records.iter().any(|r| r.exe_path.eq_ignore_ascii_case(huorong_exe)) {
+            let rec = match_tray_registry_record(&records, None, huorong_exe, 421)
+                .expect("huorong UID=421 record");
+            assert!(rec.initial_tip.contains("火绒"), "unexpected tip {}", rec.initial_tip);
+            assert!(!expand_known_folder_path(r"{6D809377-6AF0-444B-8957-A3773F02200E}\Tailscale\tailscale-ipn.exe").contains('{'));
+        }
+        let ts_guid = guid_string_to_memory_bytes("{FBED1924-0F0E-4AE6-87D3-246DCD41EEE1}");
+        if records.iter().any(|r| r.guid == ts_guid) {
+            let rec = match_tray_registry_record(&records, ts_guid, "", 0).expect("tailscale record");
+            assert!(rec.exe_path.eq_ignore_ascii_case(r"C:\Program Files\Tailscale\tailscale-ipn.exe"), "expanded exe={}", rec.exe_path);
+        }
     }
 
     #[test]
@@ -1481,6 +2463,24 @@ mod tests {
     }
 
     #[test]
+    fn prune_stale_icons_drops_dead_owner_windows() {
+        let mut icons = vec![
+            click_test_entry(0x1111, 0),
+            click_test_entry(0x2222, 4),
+            click_test_entry(0, 0),
+        ];
+        icons[1].id = 0x88;
+        let pruned = prune_stale_icons_with(&mut icons, |hwnd| hwnd != 0x2222);
+        assert_eq!(pruned, 1);
+        assert_eq!(icons.len(), 2);
+        assert_eq!(icons[0].owner_hwnd, 0x1111);
+        // Zero-handle entries stay because their owner cannot be validated.
+        assert_eq!(icons[1].owner_hwnd, 0);
+        // Pruning is idempotent.
+        assert_eq!(prune_stale_icons_with(&mut icons, |hwnd| hwnd != 0x2222), 0);
+    }
+
+    #[test]
     fn shell_hook_flash_predicate_matches_only_shellhook_flash() {
         assert!(is_shell_hook_flash(0xC123, 0xC123, HSHELL_FLASH as usize));
         assert!(!is_shell_hook_flash(0, 0xC123, HSHELL_FLASH as usize));
@@ -1513,15 +2513,15 @@ mod tests {
         ));
         assert_eq!(icons[0].attention_at_ms, 0);
 
+        // App-driven icon swaps (e.g. WeChat's hIcon alternation) must NOT raise
+        // local orange-background attention; the icon frames themselves render
+        // the blink natively, exactly like Explorer.
         assert!(apply_tray_event(
             &mut icons,
             &same_icon,
             Some(vec![4, 5, 6])
         ));
-        assert!(
-            icons[0].attention_at_ms > 0,
-            "changed icon frame must request attention"
-        );
+        assert_eq!(icons[0].attention_at_ms, 0);
 
         let mut balloon =
             parse_tray_notify(&build_payload(NIM_MODIFY, 0x40, 3, NIF_INFO, 0, "微信", 0)).unwrap();
@@ -1827,6 +2827,7 @@ mod tests {
             callback_message: 0x8001,
             tip: String::new(),
             png: None,
+            icon_blank: false,
             hidden: false,
             state: 0,
             version,
@@ -1957,5 +2958,152 @@ mod tests {
 
         let _ = unsafe { DestroyWindow(hwnd) };
         let _ = unsafe { UnregisterClassW(class_ptr, Some(HINSTANCE(hinstance.0))) };
+    }
+
+    #[test]
+    fn weixin_hicon_zero_alternation_drives_icon_blank_not_attention() {
+        let mut icons = Vec::new();
+        let add = parse_tray_notify(&build_payload(
+            NIM_ADD, 0x100, 0, NIF_ICON | NIF_TIP, 0x8001, "微信", 0x1234,
+        ))
+        .unwrap();
+        assert!(apply_tray_event(&mut icons, &add, Some(vec![1, 2, 3])));
+        assert!(!icons[0].icon_blank);
+        icons[0].attention_at_ms = 12345;
+
+        let mut cached_png = vec![1, 2, 3];
+        for _ in 0..5 {
+            let hide = parse_tray_notify(&build_payload(
+                NIM_MODIFY, 0x100, 0, NIF_ICON, 0x8001, "微信", 0,
+            ))
+            .unwrap();
+            assert!(apply_tray_event(&mut icons, &hide, None));
+            assert!(icons[0].icon_blank);
+            assert_eq!(icons[0].png.as_deref(), Some(cached_png.as_slice()));
+            assert_eq!(icons[0].attention_at_ms, 12345);
+
+            let next_png = if cached_png == vec![1, 2, 3] { vec![4, 5, 6] } else { vec![1, 2, 3] };
+            let show = parse_tray_notify(&build_payload(
+                NIM_MODIFY, 0x100, 0, NIF_ICON, 0x8001, "微信", 0x5678,
+            ))
+            .unwrap();
+            assert!(apply_tray_event(&mut icons, &show, Some(next_png.clone())));
+            cached_png = next_png;
+            assert!(!icons[0].icon_blank);
+            assert_eq!(icons[0].png.as_deref(), Some(cached_png.as_slice()));
+            assert_eq!(icons[0].attention_at_ms, 12345);
+        }
+
+        // NIF_INFO balloon still raises attention.
+        let mut balloon = parse_tray_notify(&build_payload(
+            NIM_MODIFY, 0x100, 0, NIF_INFO, 0x8001, "微信", 0,
+        ))
+        .unwrap();
+        balloon.info = "新消息".to_string();
+        assert!(apply_tray_event(&mut icons, &balloon, None));
+        assert!(icons[0].attention_at_ms > 12345);
+    }
+
+    static MOVE_TEST_RECEIVED: Mutex<Vec<(u32, usize, isize)>> = Mutex::new(Vec::new());
+
+    unsafe extern "system" fn move_test_wndproc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == 0x8002 {
+            MOVE_TEST_RECEIVED
+                .lock()
+                .unwrap_or_else(|err| err.into_inner())
+                .push((msg, wparam.0, lparam.0));
+            return LRESULT(0);
+        }
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+
+    #[test]
+    fn post_tray_mouse_move_packs_v4_and_legacy_params() {
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, RegisterClassW, CS_HREDRAW, CS_VREDRAW, WINDOW_EX_STYLE,
+        };
+        let hinstance = unsafe { GetModuleHandleW(None) }.unwrap();
+        let class_name: Vec<u16> = "WinShellMoveTestWnd\0".encode_utf16().collect();
+        let wc = windows::Win32::UI::WindowsAndMessaging::WNDCLASSW {
+            lpfnWndProc: Some(move_test_wndproc),
+            hInstance: HINSTANCE(hinstance.0),
+            lpszClassName: windows::core::PCWSTR(class_name.as_ptr()),
+            style: CS_HREDRAW | CS_VREDRAW,
+            ..Default::default()
+        };
+        let _ = unsafe { RegisterClassW(&wc) };
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                windows::core::PCWSTR(class_name.as_ptr()),
+                windows::core::PCWSTR(class_name.as_ptr()),
+                WS_OVERLAPPED,
+                0, 0, 10, 10,
+                None, None,
+                Some(HINSTANCE(hinstance.0)),
+                None,
+            )
+        }
+        .unwrap();
+
+        MOVE_TEST_RECEIVED.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let v4 = TrayIconEntry {
+            version: 4,
+            id: 0x42,
+            ..click_test_entry(hwnd.0 as isize, 4)
+        };
+        let mut v4_entry = v4.clone();
+        v4_entry.callback_message = 0x8002;
+        assert!(post_tray_mouse_move(&v4_entry, 1500, 1040));
+        let legacy = TrayIconEntry {
+            version: 3,
+            callback_message: 0x8002,
+            ..click_test_entry(hwnd.0 as isize, 3)
+        };
+        assert!(post_tray_mouse_move(&legacy, 1500, 1040));
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        let mut received = Vec::new();
+        while std::time::Instant::now() < deadline {
+            unsafe {
+                let mut msg = MSG::default();
+                while windows::Win32::UI::WindowsAndMessaging::PeekMessageW(
+                    &mut msg, None, 0, 0,
+                    windows::Win32::UI::WindowsAndMessaging::PM_REMOVE,
+                ).as_bool() {
+                    let _ = DispatchMessageW(&msg);
+                }
+            }
+            received = MOVE_TEST_RECEIVED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            if received.len() >= 2 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(received.len(), 2, "expected v4 + legacy WM_MOUSEMOVE, got {received:?}");
+        let (w4, l4) = (received[0].1, received[0].2);
+        assert_eq!(w4 & 0xffff, (1500u16 as usize));
+        assert_eq!(w4 >> 16, (1040u16 as usize));
+        assert_eq!(l4 & 0xffff, WM_MOUSEMOVE as isize);
+        assert_eq!((l4 >> 16) & 0xffff, 0x42);
+        assert_eq!((received[1].1, received[1].2), (0x77usize, WM_MOUSEMOVE as isize));
+
+        // Missing callback or null owner must safely return false.
+        let no_cb = TrayIconEntry {
+            callback_message: 0,
+            ..click_test_entry(hwnd.0 as isize, 0)
+        };
+        assert!(!post_tray_mouse_move(&no_cb, 1, 1));
+
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd) };
+        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::UnregisterClassW(
+            windows::core::PCWSTR(class_name.as_ptr()), Some(HINSTANCE(hinstance.0)),
+        ) };
     }
 }

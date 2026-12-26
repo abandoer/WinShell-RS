@@ -20,21 +20,22 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    PROCESS_TERMINATE, QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
+    AttachThreadInput, GetCurrentThreadId, OpenProcess, PROCESS_NAME_FORMAT,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
 use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CallWindowProcW, CreatePopupMenu, DefWindowProcW, DestroyMenu, EnumWindows,
-    FindWindowW, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC, GetClassNameW, GetClientRect,
-    GetForegroundWindow, GetPropW, GetSystemMetrics, GetWindow, GetWindowLongW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HWND_BOTTOM, HWND_NOTOPMOST,
-    HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MF_SEPARATOR, MF_STRING,
-    PostMessageW, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SW_HIDE, SW_MINIMIZE, SW_RESTORE,
-    SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE,
-    SWP_NOZORDER, SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetForegroundWindow,
-    SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, SystemParametersInfoW, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, WINDOWPOS, WM_CLOSE, WM_NCDESTROY, WM_NULL,
+    AppendMenuW, BringWindowToTop, CallWindowProcW, CreatePopupMenu, DefWindowProcW, DestroyMenu,
+    EnumWindows, FindWindowW, GW_OWNER, GWL_EXSTYLE, GWL_STYLE, GWLP_WNDPROC, GetClassNameW,
+    GetClientRect, GetForegroundWindow, GetPropW, GetSystemMetrics, GetWindow, GetWindowLongW,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HWND_BOTTOM,
+    HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MF_SEPARATOR,
+    MF_STRING, PostMessageW, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SW_HIDE, SW_MINIMIZE,
+    SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, SystemParametersInfoW,
+    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOWPOS, WM_CLOSE, WM_NCDESTROY, WM_NULL,
     WM_WINDOWPOSCHANGING, WNDPROC, WS_CAPTION, WS_CHILD, WS_EX_LAYERED, WS_EX_NOACTIVATE,
     WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -360,6 +361,7 @@ const SHELL_CLASSES: &[&str] = &[
     "MultitaskingViewFrame",
     "ForegroundStaging",
     "NotifyIconOverflowWindow",
+    "TopLevelWindowForOverflowXamlIsland",
     "TaskListThumbnailWnd",
     "WinShellRsTrayWindow",
     "WinShellRsTaskmgrHotkey",
@@ -550,6 +552,7 @@ const FULLSCREEN_EXCLUDED_CLASSES: &[&str] = &[
     "MultitaskingViewFrame",
     "ForegroundStaging",
     "NotifyIconOverflowWindow",
+    "TopLevelWindowForOverflowXamlIsland",
     "TaskListThumbnailWnd",
     "WinShellRsTrayWindow",
     "WinShellRsTaskmgrHotkey",
@@ -707,6 +710,62 @@ pub fn fullscreen_window_info(hwnd: isize) -> Option<FullscreenWindowInfo> {
     })
 }
 
+/// Best-effort foreground handoff used after a taskbar click or restore.
+///
+/// `SetForegroundWindow` alone can be refused or lose a race against another
+/// queue's pending activation. Attach the caller's input queue to the current
+/// foreground and target threads for the retry so the window reliably reaches
+/// the top and receives focus; failures (e.g. a non-interactive hidden desktop)
+/// are non-fatal.
+pub(crate) fn force_foreground_hwnd(handle: HWND) {
+    if handle.0.is_null() {
+        return;
+    }
+    unsafe {
+        if GetForegroundWindow() == handle {
+            return;
+        }
+        let _ = SetForegroundWindow(handle);
+        if GetForegroundWindow() == handle {
+            return;
+        }
+        let _ = BringWindowToTop(handle);
+        let _ = SetForegroundWindow(handle);
+        if GetForegroundWindow() == handle {
+            return;
+        }
+        let foreground = GetForegroundWindow();
+        let current_thread = GetCurrentThreadId();
+        let foreground_thread = if foreground.0.is_null() {
+            0
+        } else {
+            GetWindowThreadProcessId(foreground, None)
+        };
+        let target_thread = GetWindowThreadProcessId(handle, None);
+        let attach_foreground = foreground_thread != 0 && foreground_thread != current_thread;
+        let attach_target = target_thread != 0
+            && target_thread != current_thread
+            && target_thread != foreground_thread;
+        let mut attached_foreground = false;
+        let mut attached_target = false;
+        if attach_foreground {
+            attached_foreground =
+                AttachThreadInput(current_thread, foreground_thread, true).as_bool();
+        }
+        if attach_target {
+            attached_target = AttachThreadInput(current_thread, target_thread, true).as_bool();
+        }
+        let _ = BringWindowToTop(handle);
+        let _ = SetForegroundWindow(handle);
+        if attached_target {
+            let _ = AttachThreadInput(current_thread, target_thread, false);
+        }
+        if attached_foreground {
+            let _ = AttachThreadInput(current_thread, foreground_thread, false);
+        }
+    }
+}
+
 /// Restores (if minimized) and activates a window.
 pub fn activate_shell_window(hwnd: isize) -> Result<(), u32> {
     if hwnd == 0 {
@@ -715,26 +774,38 @@ pub fn activate_shell_window(hwnd: isize) -> Result<(), u32> {
     let handle = hwnd_from(hwnd);
     unsafe {
         if IsIconic(handle).as_bool() {
+            let guard = crate::window_anim::hold_transitions_disabled(hwnd);
             let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(handle, SW_RESTORE);
+            crate::window_anim::flush_dwm();
+            drop(guard);
         } else {
             let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(handle, SW_SHOW);
         }
-        // Foreground activation can be denied when the caller is not on the
-        // input desktop (e.g. a hidden test desktop); showing the window is
-        // still the meaningful result, so do not fail the action on that.
-        let _ = windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(handle);
+        force_foreground_hwnd(handle);
         Ok(())
     }
 }
 
-/// Minimizes a window.
+/// Minimizes a window without playing DWM's default bottom-left minimize
+/// transition (WinShell supplies its own taskbar-anchored animation for the
+/// primary click path; all other minimize routes must at least leave no
+/// lingering dark DWM frame at the corner).
 pub fn minimize_shell_window(hwnd: isize) -> Result<(), u32> {
     if hwnd == 0 {
         return Err(87);
     }
+    // Remember a snapshot before minimizing so a later restore from the
+    // taskbar can still expand from the clicked button instead of jumping.
+    crate::window_anim::remember_window_snapshot(hwnd);
+    let guard = crate::window_anim::hold_transitions_disabled(hwnd);
     let ok = unsafe {
         windows::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd_from(hwnd), SW_MINIMIZE).as_bool()
     };
+    if ok {
+        crate::window_anim::release_hidden_region(hwnd);
+    }
+    crate::window_anim::flush_dwm();
+    drop(guard);
     if ok { Ok(()) } else { Err(5) }
 }
 
@@ -779,19 +850,8 @@ pub fn toggle_plan(hwnd: isize) -> WindowToggle {
 /// Performs the native taskbar click action on `hwnd`.
 pub fn toggle_shell_window(hwnd: isize) -> Result<(), u32> {
     match toggle_plan(hwnd) {
-        WindowToggle::Restore => {
-            unsafe {
-                let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(
-                    hwnd_from(hwnd),
-                    SW_RESTORE,
-                );
-                let _ =
-                    windows::Win32::UI::WindowsAndMessaging::SetForegroundWindow(hwnd_from(hwnd));
-            }
-            Ok(())
-        }
+        WindowToggle::Restore | WindowToggle::Activate => activate_shell_window(hwnd),
         WindowToggle::Minimize => minimize_shell_window(hwnd),
-        WindowToggle::Activate => activate_shell_window(hwnd),
     }
 }
 
@@ -1204,14 +1264,85 @@ pub fn own_window_metrics(hwnd: isize) -> Option<OwnWindowMetrics> {
     let client_h = (client.bottom - client.top).max(1);
     let frame_w = (outer.right - outer.left - client_w).max(0);
     let frame_h = (outer.bottom - outer.top - client_h).max(0);
+    // Borderless Win11 popup windows keep the whole invisible resize frame
+    // below the client area (WM_NCCALCSIZE restores the top edge to the
+    // window top), so the client origin is not necessarily centred within
+    // the outer frame. Measure it directly instead of assuming half/half.
+    let mut origin = POINT { x: 0, y: 0 };
+    let measured = unsafe { ClientToScreen(handle, &mut origin).as_bool() };
+    let left_offset = if measured {
+        (origin.x - outer.left).clamp(0, frame_w)
+    } else {
+        frame_w / 2
+    };
+    let top_offset = if measured {
+        (origin.y - outer.top).clamp(0, frame_h)
+    } else {
+        frame_h / 2
+    };
     Some(OwnWindowMetrics {
         client_w,
         client_h,
         frame_w,
         frame_h,
-        left_offset: frame_w / 2,
-        top_offset: frame_h / 2,
+        left_offset,
+        top_offset,
     })
+}
+
+/// Aligns the client area of a window owned by this process to the given
+/// physical-pixel rectangle without activating it or changing its Z-order.
+/// GPUI assumes the native popup frame is split evenly between the two
+/// vertical edges, which leaves borderless windows shifted up by one pixel
+/// and one pixel short along the bottom edge. Callers use this after window
+/// creation so full-edge surfaces cover the pixels they own.
+pub fn align_own_window_client(
+    hwnd: isize,
+    left: i32,
+    top: i32,
+    width: i32,
+    height: i32,
+) -> Result<(), u32> {
+    if hwnd == 0 || width <= 0 || height <= 0 {
+        return Err(87);
+    }
+    let handle = hwnd_from(hwnd);
+    if !unsafe { IsWindow(Some(handle)).as_bool() } {
+        return Err(1400);
+    }
+    let mut outer = RECT::default();
+    let mut client = RECT::default();
+    if unsafe { GetWindowRect(handle, &mut outer) }.is_err()
+        || unsafe { GetClientRect(handle, &mut client) }.is_err()
+    {
+        return Err(1400);
+    }
+    let client_w = (client.right - client.left).max(1);
+    let client_h = (client.bottom - client.top).max(1);
+    let frame_w = (outer.right - outer.left - client_w).max(0);
+    let frame_h = (outer.bottom - outer.top - client_h).max(0);
+    let mut origin = POINT { x: 0, y: 0 };
+    if !unsafe { ClientToScreen(handle, &mut origin).as_bool() } {
+        return Err(1400);
+    }
+    let left_offset = (origin.x - outer.left).clamp(0, frame_w);
+    let top_offset = (origin.y - outer.top).clamp(0, frame_h);
+    let target_x = left - left_offset;
+    let target_y = top - top_offset;
+    let outer_w = width + frame_w;
+    let outer_h = height + frame_h;
+    unsafe {
+        SetWindowPos(
+            handle,
+            None,
+            target_x,
+            target_y,
+            outer_w,
+            outer_h,
+            SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER,
+        )
+    }
+    .map_err(|error| error.code().0 as u32)
 }
 
 /// Moves an auxiliary window owned by this process without resizing,
@@ -1431,18 +1562,16 @@ pub fn show_taskbar_pinned_menu(
             });
             let _ = AppendMenuW(menu, MF_STRING, 2002, PCWSTR(close.as_ptr()));
         }
-        let _ = SetForegroundWindow(owner);
-        let command = TrackPopupMenuEx(
+        let command = super::popup_owner::track_popup_menu_following_right_click(
             menu,
             TPM_RIGHTBUTTON.0 | TPM_RETURNCMD.0 | TPM_NONOTIFY.0,
             screen_x,
             screen_y,
             owner,
-            None,
         );
         let _ = DestroyMenu(menu);
         let _ = PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0));
-        taskbar_menu_action_for_command(command.0)
+        taskbar_menu_action_for_command(command)
     }
 }
 
@@ -1523,18 +1652,16 @@ pub fn show_taskbar_window_menu(
             "关闭窗口"
         });
         let _ = AppendMenuW(menu, MF_STRING, 2003, PCWSTR(close.as_ptr()));
-        let _ = SetForegroundWindow(owner);
-        let command = TrackPopupMenuEx(
+        let command = super::popup_owner::track_popup_menu_following_right_click(
             menu,
             TPM_RIGHTBUTTON.0 | TPM_RETURNCMD.0 | TPM_NONOTIFY.0,
             screen_x,
             screen_y,
             owner,
-            None,
         );
         let _ = DestroyMenu(menu);
         let _ = PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0));
-        taskbar_window_menu_action_for_command(command.0)
+        taskbar_window_menu_action_for_command(command)
     }
 }
 
@@ -1573,18 +1700,16 @@ pub fn show_taskbar_context_menu(screen_x: i32, screen_y: i32) -> Option<Taskbar
         let _ = AppendMenuW(menu, MF_STRING, 3000, PCWSTR(task_manager.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, 3001, PCWSTR(taskbar_settings.as_ptr()));
-        let _ = SetForegroundWindow(owner);
-        let command = TrackPopupMenuEx(
+        let command = super::popup_owner::track_popup_menu_following_right_click(
             menu,
             TPM_RIGHTBUTTON.0 | TPM_RETURNCMD.0 | TPM_NONOTIFY.0,
             screen_x,
             screen_y,
             owner,
-            None,
         );
         let _ = DestroyMenu(menu);
         let _ = PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0));
-        taskbar_context_menu_action_for_command(command.0)
+        taskbar_context_menu_action_for_command(command)
     }
 }
 
@@ -1653,18 +1778,16 @@ pub fn show_tray_icon_menu(
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         let _ = AppendMenuW(menu, MF_STRING, 3101, PCWSTR(taskbar_settings.as_ptr()));
-        let _ = SetForegroundWindow(owner);
-        let command = TrackPopupMenuEx(
+        let command = super::popup_owner::track_popup_menu_following_right_click(
             menu,
             TPM_RIGHTBUTTON.0 | TPM_RETURNCMD.0 | TPM_NONOTIFY.0,
             screen_x,
             screen_y,
             owner,
-            None,
         );
         let _ = DestroyMenu(menu);
         let _ = PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0));
-        tray_icon_menu_action_for_command(command.0)
+        tray_icon_menu_action_for_command(command)
     }
 }
 

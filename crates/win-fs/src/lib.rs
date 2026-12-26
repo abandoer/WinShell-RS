@@ -17,7 +17,7 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::{
     COLORREF, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, FILETIME, GlobalFree, HANDLE, HGLOBAL,
@@ -46,14 +46,15 @@ use windows::Win32::System::Ole::{
 };
 use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::System::Time::FileTimeToSystemTime;
-use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_RBUTTON};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    BHID_DataObject, BHID_SFUIObject, CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX, DROPFILES,
+    BHID_DataObject, BHID_SFUIObject, CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX, DROPFILES, GCS_VERBW,
     DragQueryFileW, FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, HDROP,
     IContextMenu, IContextMenu2, IContextMenu3, IShellFolder, IShellItem, IShellItemArray,
     IShellItemImageFactory, IShellView, SHBindToParent, SHCNE_UPDATEDIR, SHCNF_PATHW,
     SHChangeNotify, SHCreateItemFromParsingName, SHCreateShellItemArrayFromIDLists,
+    SHObjectProperties, SHOP_FILEPATH,
     SHDefExtractIconW, SHFILEINFOW, SHFILEOPSTRUCTW, SHFileOperationW, SHGFI_DISPLAYNAME,
     SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON, SHGFI_USEFILEATTRIBUTES, SHGSI_ICON,
     SHGSI_ICONLOCATION, SHGSI_LARGEICON, SHGetDesktopFolder, SHGetFileInfoW, SHGetStockIconInfo,
@@ -63,13 +64,16 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallWindowProcW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DeleteMenu,
-    DestroyIcon, DestroyMenu, DestroyWindow, GWLP_USERDATA, GWLP_WNDPROC, GetCursorPos,
+    DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, EnumWindows, GWLP_USERDATA,
+    GWLP_WNDPROC, GetClassNameW, GetCursorPos, IsWindow, IsWindowVisible, ModifyMenuW, MF_DISABLED,
     GetIconInfo, GetMenuItemCount, GetMenuStringW, GetSubMenu, GetWindowLongPtrW, HICON, HMENU,
-    ICONINFO, InsertMenuW, LWA_ALPHA, MF_BYPOSITION, MF_CHECKED, MF_GRAYED, MF_POPUP, MF_SEPARATOR,
-    MF_STRING, PostMessageW, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SetForegroundWindow,
-    SetLayeredWindowAttributes, SetWindowLongPtrW, ShowWindow, TrackPopupMenuEx, WM_DRAWITEM,
-    WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR, WM_MENUSELECT, WM_NULL, WNDPROC, WS_EX_LAYERED,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    ICONINFO, InsertMenuW, LWA_ALPHA, MENUITEMINFOW, MF_BYPOSITION, MF_CHECKED, MF_GRAYED,
+    MF_POPUP, MF_SEPARATOR, MF_STRING, MIIM_ID, MIIM_STATE, MFS_ENABLED, MSG, PM_REMOVE,
+    PeekMessageW, PostMessageW, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetMenuItemInfoW, SetWindowLongPtrW,
+    ShowWindow, TrackPopupMenuEx, TranslateMessage, WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM,
+    WM_MENUCHAR, WM_MENUSELECT, WM_NULL, WNDPROC, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
+    WS_POPUP,
 };
 use windows::core::{BOOL, HRESULT, Interface, PCSTR, PCWSTR};
 
@@ -653,8 +657,18 @@ fn view_prefs_store_path() -> PathBuf {
 
 /// Loads persisted `(view mode key, zoom index)`; falls back to details/100%.
 pub fn load_view_prefs_from(path: &Path) -> (String, i32) {
+    let (mode, zoom, _, _) = load_view_prefs_ext_from(path);
+    (mode, zoom)
+}
+
+/// Loads persisted view preferences including the two background View-menu
+/// toggles (`自动排列图标` / `将图标与网格对齐`). Old preference files without
+/// those keys default to enabled like Explorer.
+pub fn load_view_prefs_ext_from(path: &Path) -> (String, i32, bool, bool) {
     let mut mode = "details".to_string();
     let mut zoom = 2i32;
+    let mut auto_arrange = true;
+    let mut align_to_grid = true;
     if let Ok(text) = std::fs::read_to_string(path) {
         for line in text.lines() {
             if let Some(value) = line.strip_prefix("mode=") {
@@ -666,17 +680,36 @@ pub fn load_view_prefs_from(path: &Path) -> (String, i32) {
                 && let Ok(index) = value.trim().parse::<i32>()
             {
                 zoom = index.clamp(0, 5);
+            } else if let Some(value) = line.strip_prefix("auto_arrange=") {
+                auto_arrange = value.trim() != "0";
+            } else if let Some(value) = line.strip_prefix("align_to_grid=") {
+                align_to_grid = value.trim() != "0";
             }
         }
     }
-    (mode, zoom)
+    (mode, zoom, auto_arrange, align_to_grid)
 }
 
 pub fn save_view_prefs_to(path: &Path, mode: &str, zoom: i32) -> Result<(), u32> {
+    save_view_prefs_ext_to(path, mode, zoom, true, true)
+}
+
+pub fn save_view_prefs_ext_to(
+    path: &Path,
+    mode: &str,
+    zoom: i32,
+    auto_arrange: bool,
+    align_to_grid: bool,
+) -> Result<(), u32> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|err| err.raw_os_error().unwrap_or(1) as u32)?;
     }
-    let text = format!("mode={mode}\r\nzoom={}\r\n", zoom.clamp(0, 5));
+    let text = format!(
+        "mode={mode}\r\nzoom={}\r\nauto_arrange={}\r\nalign_to_grid={}\r\n",
+        zoom.clamp(0, 5),
+        if auto_arrange { 1 } else { 0 },
+        if align_to_grid { 1 } else { 0 },
+    );
     std::fs::write(path, text).map_err(|err| err.raw_os_error().unwrap_or(1) as u32)
 }
 
@@ -686,6 +719,25 @@ pub fn load_view_prefs() -> (String, i32) {
 
 pub fn save_view_prefs(mode: &str, zoom: i32) -> Result<(), u32> {
     save_view_prefs_to(&view_prefs_store_path(), mode, zoom)
+}
+
+pub fn load_view_prefs_ext() -> (String, i32, bool, bool) {
+    load_view_prefs_ext_from(&view_prefs_store_path())
+}
+
+pub fn save_view_prefs_ext(
+    mode: &str,
+    zoom: i32,
+    auto_arrange: bool,
+    align_to_grid: bool,
+) -> Result<(), u32> {
+    save_view_prefs_ext_to(
+        &view_prefs_store_path(),
+        mode,
+        zoom,
+        auto_arrange,
+        align_to_grid,
+    )
 }
 
 /// Breadth-first background search of `root` and its subdirectories, matching
@@ -1074,8 +1126,16 @@ fn system_time_to_filetime_ticks(time: Option<SystemTime>) -> u64 {
 }
 
 fn strip_recycle_prefix<'a>(name: &'a str, prefix: &str) -> Option<&'a str> {
-    if name.len() >= prefix.len() && name[..prefix.len()].eq_ignore_ascii_case(prefix) {
-        Some(&name[prefix.len()..])
+    // Compare raw ASCII bytes first: slicing a UTF-8 string by `prefix.len()`
+    // panics when the file name starts with a non-ASCII character (for example
+    // the Chinese desktop folder `新建文件夹`). A byte-wise ASCII compare is
+    // always safe and a successful match guarantees a UTF-8 boundary after it.
+    let bytes = name.as_bytes();
+    let prefix_bytes = prefix.as_bytes();
+    if bytes.len() >= prefix_bytes.len()
+        && bytes[..prefix_bytes.len()].eq_ignore_ascii_case(prefix_bytes)
+    {
+        name.get(prefix_bytes.len()..)
     } else {
         None
     }
@@ -1214,6 +1274,18 @@ fn dir_has_recycle_files(dir: &Path) -> bool {
         }
     }
     false
+}
+
+/// True when `dir` contains at least one Shell-visible Recycle Bin item
+/// record (`$I*` metadata file). Orphan `$R*` payloads or empty directories
+/// left behind by locked/failed deletes are not Shell items and must not keep
+/// the Recycle Bin shown as non-empty forever.
+fn dir_has_recycle_items(dir: &Path) -> bool {
+    scan_dir_entries(dir, "$I*")
+        .into_iter()
+        .any(|(name, attrs, _, _)| {
+            attrs & FILE_ATTRIBUTE_DIRECTORY.0 == 0 && strip_recycle_prefix(&name, "$I").is_some()
+        })
 }
 
 /// Resolves the SID-level directories that actually contain `$I*`/`$R*`
@@ -1906,6 +1978,13 @@ fn recycle_info_path_for(payload: &Path) -> Option<PathBuf> {
     let name = payload.file_name()?.to_string_lossy();
     let rest = strip_recycle_prefix(&name, "$R")?;
     Some(payload.with_file_name(format!("$I{rest}")))
+}
+
+/// True for a Recycle Bin payload (`$R…`) that still has its paired `$I…`
+/// metadata record. Drag/drop handlers use this to avoid moving an already
+/// recycled entry into the Recycle Bin a second time.
+pub fn is_recycle_payload(path: &Path) -> bool {
+    recycle_info_path_for(path).is_some_and(|info| info.exists())
 }
 
 fn io_code(err: std::io::Error) -> u32 {
@@ -3349,6 +3428,28 @@ const CMIC_MASK_UNICODE: u32 = 0x0000_4000;
 /// Invokes one command ID returned by `QueryContextMenu` on a Shell
 /// `IContextMenu`, passing the invoking folder through the Unicode directory
 /// field so "新建"/terminal/third-party verbs target the browsed folder.
+unsafe fn shell_command_canonical_verb(ctx: &IContextMenu, offset: u32) -> Option<Vec<u16>> {
+    let mut buffer = [0u16; 256];
+    unsafe {
+        let result = ctx.GetCommandString(
+            offset as usize,
+            GCS_VERBW,
+            None,
+            windows::core::PSTR(buffer.as_mut_ptr() as *mut u8),
+            buffer.len() as u32,
+        );
+        if result.is_ok() {
+            let len = buffer.iter().position(|&unit| unit == 0).unwrap_or(buffer.len());
+            if len > 0 {
+                let mut verb: Vec<u16> = buffer[..len].to_vec();
+                verb.push(0);
+                return Some(verb);
+            }
+        }
+    }
+    None
+}
+
 fn invoke_shell_context_command(
     ctx: &IContextMenu,
     hwnd: HWND,
@@ -3365,12 +3466,21 @@ fn invoke_shell_context_command(
                 .chain(std::iter::once(0))
                 .collect()
         });
+        let offset = cmd.saturating_sub(1);
+        // Prefer the canonical verb string when the handler exposes one. Some
+        // `IContextMenu` implementations (notably the default item-array menu
+        // behind "属性") resolve verbs by name and mis-target the desktop
+        // folder when handed only a numeric offset.
+        let canonical = shell_command_canonical_verb(ctx, offset);
+        let verb_w = canonical
+            .as_ref()
+            .map_or(offset as usize as *const u16, |verb| verb.as_ptr());
         let info = CMINVOKECOMMANDINFOEX {
             cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
             fMask: CMIC_MASK_UNICODE,
             hwnd,
-            lpVerb: PCSTR(cmd.saturating_sub(1) as usize as *const u8),
-            lpVerbW: PCWSTR(cmd.saturating_sub(1) as usize as *const u16),
+            lpVerb: PCSTR(offset as usize as *const u8),
+            lpVerbW: PCWSTR(verb_w),
             lpDirectoryW: PCWSTR(
                 dir_wide
                     .as_ref()
@@ -3449,21 +3559,39 @@ pub enum ShellSortKey {
 }
 
 /// Host-applicable commands from the Explorer view background menu. Shell
-/// view menus are built for a private `IShellView`, so view/sort/refresh must
-/// be applied by WinShell itself instead of invoking them on that temporary
-/// view. Every other command (New, Paste, terminal, third-party extensions,
-/// display/personalize, properties, ...) is invoked through `IContextMenu`.
+/// view menus are built for a private `IShellView`, so view/sort/refresh and
+/// desktop `ms-settings:` entries (display settings / personalize) must be
+/// applied by WinShell itself instead of invoking them on that temporary view
+/// or through Shell protocol activation. Every other command (New, Paste,
+/// terminal, third-party extensions, properties, ...) is invoked through
+/// `IContextMenu`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellBackgroundAction {
     Refresh,
     Paste,
+    UndoDelete,
     View(ShellViewStyle),
     AutoArrange,
     AlignToGrid,
+    DisplaySettings,
+    Personalize,
+    Properties,
+    CustomizeFolder,
+    ShareWith,
     Sort {
         key: Option<ShellSortKey>,
         ascending: Option<bool>,
     },
+}
+
+/// Host-handled commands from the native item (`IContextMenu`) menu. Item
+/// delete is rerouted to the owning app so it uses the same recycle-bin path
+/// and undo history as the in-app Delete key (the raw Shell verb writes to the
+/// real Recycle Bin behind the host's back and never enters its undo stack).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShellItemAction {
+    Delete,
+    Properties,
 }
 
 /// Current view/sort state used to keep the native Explorer background menu's
@@ -3475,6 +3603,17 @@ pub struct ShellBackgroundMenuState {
     pub view: Option<ShellViewStyle>,
     pub sort_key: ShellSortKey,
     pub sort_ascending: bool,
+    /// Whether the View submenu's "自动排列图标" / "将图标与网格对齐" items are
+    /// currently checked for the owning host.
+    pub auto_arrange: bool,
+    pub align_to_grid: bool,
+    /// True when the owning host has an undoable action on its history stack
+    /// (the private `IShellView` used to build this menu has no access to the
+    /// host's undo stack).
+    pub can_undo_delete: bool,
+    /// Short host-side undo verb label (e.g. "删除" / "新建" / "重命名") used
+    /// for the background "撤消 ..." item so its text follows the host stack.
+    pub undo_label: Option<&'static str>,
 }
 
 /// Keeps the `IShellView` alive while its background `IContextMenu` is
@@ -3482,6 +3621,11 @@ pub struct ShellBackgroundMenuState {
 struct ShellContextMenuBuild {
     ctx: IContextMenu,
     keepalive: Option<IShellView>,
+}
+
+enum ShellMenuOutcome {
+    Background(ShellBackgroundAction),
+    Item(ShellItemAction),
 }
 
 /// Host-handled command IDs injected into the rebuilt background View/Sort
@@ -3505,6 +3649,19 @@ const BG_CMD_SORT_TYPE: u32 = 0x7D23;
 const BG_CMD_SORT_FOURTH: u32 = 0x7D24;
 const BG_CMD_SORT_ASCENDING: u32 = 0x7D31;
 const BG_CMD_SORT_DESCENDING: u32 = 0x7D32;
+const BG_CMD_DISPLAY_SETTINGS: u32 = 0x7D41;
+const BG_CMD_PERSONALIZE: u32 = 0x7D42;
+const BG_CMD_UNDO_DELETE: u32 = 0x7D43;
+const BG_CMD_PROPERTIES: u32 = 0x7D44;
+const BG_CMD_CUSTOMIZE_FOLDER: u32 = 0x7D45;
+const BG_CMD_SHARE_WITH: u32 = 0x7D46;
+/// Host-handled command ID injected into a native item context menu for
+/// Delete. Kept in the same private range, away from Shell verb IDs.
+const ITEM_CMD_DELETE: u32 = 0x7D51;
+/// Host-handled command ID for the item menu's Properties verb. The default
+/// item-array `IContextMenu` mis-resolves the numeric Properties offset to the
+/// desktop ("此项目的属性未知"), so the host opens the property sheet itself.
+const ITEM_CMD_PROPERTIES: u32 = 0x7D52;
 
 /// Maps the stable host command IDs from the rebuilt view background menu to
 /// a host-side action. `desktop` distinguishes the desktop's sort field order
@@ -3556,6 +3713,30 @@ fn background_menu_action(cmd: u32, desktop: bool) -> Option<ShellBackgroundActi
             key: None,
             ascending: Some(false),
         }),
+        BG_CMD_DISPLAY_SETTINGS => Some(Action::DisplaySettings),
+        BG_CMD_PERSONALIZE => Some(Action::Personalize),
+        BG_CMD_UNDO_DELETE => Some(Action::UndoDelete),
+        BG_CMD_PROPERTIES => Some(Action::Properties),
+        BG_CMD_CUSTOMIZE_FOLDER => Some(Action::CustomizeFolder),
+        BG_CMD_SHARE_WITH => Some(Action::ShareWith),
+        _ => None,
+    }
+}
+
+/// Maps the localized desktop background labels for the two `ms-settings:`
+/// entries to WinShell host command IDs. Their raw Shell verbs call
+/// `ShellExecuteEx("ms-settings:...")`, which blocks for ~45 s and then fails
+/// with "no associated app" while WinShell replaces Explorer.
+fn desktop_background_host_command(label: &str) -> Option<u32> {
+    let normalized = normalized_menu_label(label);
+    let stem = normalized
+        .split(['(', '（'])
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('.');
+    match stem {
+        "显示设置" | "顯示設定" | "displaysettings" => Some(BG_CMD_DISPLAY_SETTINGS),
+        "个性化" | "個人化" | "personalize" | "personalise" => Some(BG_CMD_PERSONALIZE),
         _ => None,
     }
 }
@@ -3589,6 +3770,132 @@ fn normalized_menu_label(label: &str) -> String {
         .filter(|ch| *ch != '&' && !ch.is_whitespace())
         .flat_map(|ch| ch.to_lowercase())
         .collect()
+}
+
+/// Matches Explorer's background undo item, whose verb varies with the last
+/// action ("撤消 删除", "撤消 新建", "撤消 重命名", "撤消 移动", "撤消 复制",
+/// "Undo Move", ...), possibly with mnemonic and a "\tCtrl+Z" suffix.
+fn is_undo_delete_label(label: &str) -> bool {
+    let normalized = normalized_menu_label(label);
+    normalized.starts_with("撤消")
+        || normalized.starts_with("撤销")
+        || normalized.starts_with("撤回")
+        || normalized.starts_with("undo")
+}
+
+/// Rewrites the background menu's undo command into a host command. The raw
+/// item comes from a temporary private `IShellView`; invoking it only touches
+/// that view's own undo manager, so it appeared enabled but did nothing when
+/// clicked. Returns true when an existing item was rewritten.
+unsafe fn rewrite_undo_delete_item(
+    menu: HMENU,
+    index: i32,
+    can_undo_delete: bool,
+    undo_label: Option<&'static str>,
+) -> bool {
+    unsafe {
+        let label = menu_label(menu, index);
+        if !is_undo_delete_label(&label) {
+            return false;
+        }
+        let text = if let Some(verb) = undo_label {
+            format!("撤消 {verb}(&U)\tCtrl+Z")
+        } else if can_undo_delete {
+            "撤消(&U)\tCtrl+Z".to_string()
+        } else {
+            // Keep the raw verb wording when nothing can be undone, just
+            // disable it so it cannot act as a dead clickable entry.
+            label.clone()
+        };
+        let wide = wide_menu_text(&text);
+        let flags = if can_undo_delete {
+            MF_BYPOSITION | MF_STRING
+        } else {
+            MF_BYPOSITION | MF_STRING | MF_GRAYED | MF_DISABLED
+        };
+        let _ = ModifyMenuW(
+            menu,
+            index as u32,
+            flags,
+            BG_CMD_UNDO_DELETE as usize,
+            PCWSTR(wide.as_ptr()),
+        );
+        true
+    }
+}
+
+/// Matches the localized top-level Delete verb in a native item menu while
+/// avoiding unrelated verbs such as "删除并清空回收站" or third-party secure
+/// erase commands ("粉碎文件"). Handles zh-CN "删除(&D)", zh-TW "刪除(&D)" and
+/// English "Delete" plus a multi-selection suffix such as "删除 3 个项目" /
+/// "Delete 3 items".
+fn is_delete_item_label(label: &str) -> bool {
+    let normalized = normalized_menu_label(label);
+    let head = normalized.split(['\t', '…']).next().unwrap_or_default();
+    let stem = head
+        .split(['(', '（'])
+        .next()
+        .unwrap_or(head)
+        .trim_end_matches('.');
+    if matches!(stem, "删除" | "刪除" | "delete" | "deleted") {
+        return true;
+    }
+    let zh_prefix = stem.starts_with("删除") || stem.starts_with("刪除");
+    let zh_multi = zh_prefix
+        && (stem.ends_with("个项目")
+            || stem.ends_with("個項目")
+            || stem.ends_with("项")
+            || stem.ends_with("項"))
+        && stem.chars().any(|ch| ch.is_ascii_digit());
+    let en_multi = stem.starts_with("delete")
+        && (stem.ends_with("items") || stem.ends_with("item"))
+        && stem.chars().any(|ch| ch.is_ascii_digit());
+    zh_multi || en_multi
+}
+
+fn is_properties_item_label(label: &str) -> bool {
+    let normalized = normalized_menu_label(label);
+    let head = normalized.split('\t').next().unwrap_or_default();
+    let stem = head
+        .split(['(', '（'])
+        .next()
+        .unwrap_or(head)
+        .trim_end_matches('.');
+    matches!(stem, "属性" | "屬性" | "properties")
+}
+
+/// Rewrites the native item menu's Delete and Properties verbs into host
+/// commands. Delete must use the owning file manager's recycle-bin pipeline and
+/// undo history; Properties must be opened by the host because the raw
+/// `IContextMenu` numeric verb targets the desktop folder instead of the item.
+/// Returns true when at least one item was rewritten.
+unsafe fn rewrite_item_menu_commands(menu: HMENU) -> bool {
+    let mut rewrote = false;
+    unsafe {
+        let count = GetMenuItemCount(Some(menu));
+        for index in 0..count {
+            if !GetSubMenu(menu, index).0.is_null() {
+                continue;
+            }
+            let label = menu_label(menu, index);
+            let host_id = if is_delete_item_label(&label) {
+                ITEM_CMD_DELETE
+            } else if is_properties_item_label(&label) {
+                ITEM_CMD_PROPERTIES
+            } else {
+                continue;
+            };
+            let info = MENUITEMINFOW {
+                cbSize: size_of::<MENUITEMINFOW>() as u32,
+                fMask: MIIM_ID,
+                wID: host_id,
+                ..Default::default()
+            };
+            let _ = SetMenuItemInfoW(menu, index as u32, true, &info);
+            rewrote = true;
+        }
+    }
+    rewrote
 }
 
 /// Builds our own fully functional View/Sort cascades using stable command
@@ -3630,15 +3937,23 @@ unsafe fn build_view_submenu(
         append_labeled_item(menu, MF_SEPARATOR, 0, "");
         append_labeled_item(
             menu,
-            MF_STRING | MF_CHECKED,
+            if state.auto_arrange {
+                MF_STRING | MF_CHECKED
+            } else {
+                MF_STRING
+            },
             BG_CMD_AUTO_ARRANGE,
-            "自动排列(&A)",
+            "自动排列图标(&A)",
         );
         append_labeled_item(
             menu,
-            MF_STRING | MF_CHECKED,
+            if state.align_to_grid {
+                MF_STRING | MF_CHECKED
+            } else {
+                MF_STRING
+            },
             BG_CMD_ALIGN_TO_GRID,
-            "对齐到网格(&I)",
+            "将图标与网格对齐(&I)",
         );
         Some(menu)
     }
@@ -3710,8 +4025,17 @@ unsafe fn prepare_background_menu(menu: HMENU, desktop: bool, state: ShellBackgr
         // Windows 10 desktop omits it while Win11 26H2/folder views include
         // it. Only present commands that the underlying OS exposes.
         let mut show_extra_large = !desktop;
-        let raw_view = GetSubMenu(menu, 0);
-        if !raw_view.0.is_null() {
+        let mut raw_view: Option<HMENU> = None;
+        for i in 0..GetMenuItemCount(Some(menu)) {
+            let label = normalized_menu_label(&menu_label(menu, i));
+            if label.contains("查看") || label == "view" {
+                let sub = GetSubMenu(menu, i);
+                if !sub.0.is_null() {
+                    raw_view = Some(sub);
+                }
+            }
+        }
+        if let Some(raw_view) = raw_view {
             let mut saw_known_view = false;
             let mut saw_extra_large = false;
             for i in 0..GetMenuItemCount(Some(raw_view)) {
@@ -3731,10 +4055,22 @@ unsafe fn prepare_background_menu(menu: HMENU, desktop: bool, state: ShellBackgr
             }
         }
 
-        // Explorer's background menu always places 查看 and 排序方式 first.
-        if GetMenuItemCount(Some(menu)) >= 2 {
-            let _ = DeleteMenu(menu, 1, MF_BYPOSITION);
-            let _ = DeleteMenu(menu, 0, MF_BYPOSITION);
+        // Remove the provider's own 查看 / 排序方式 / 分组依据 wherever they
+        // appear (the folder background provider may omit them or put them
+        // elsewhere), then insert our stable, fully-enabled versions first.
+        let mut index = 0i32;
+        while index < GetMenuItemCount(Some(menu)) {
+            let label = normalized_menu_label(&menu_label(menu, index));
+            let sub = GetSubMenu(menu, index);
+            let is_view = !sub.0.is_null() && (label.contains("查看") || label == "view");
+            let is_sort = !sub.0.is_null()
+                && (label.contains("排序方式") || label == "sortby" || label == "sort by");
+            let is_group = !sub.0.is_null() && (label.contains("分组") || label.contains("group"));
+            if is_view || is_sort || is_group {
+                let _ = DeleteMenu(menu, index as u32, MF_BYPOSITION);
+                continue;
+            }
+            index += 1;
         }
         if let Some(view) = build_view_submenu(desktop, show_extra_large, state) {
             let _ = InsertMenuW(
@@ -3794,6 +4130,158 @@ unsafe fn prepare_background_menu(menu: HMENU, desktop: bool, state: ShellBackgr
             }
             index += 1;
         }
+
+        // The unhosted private view's Properties / Customize / Share verbs
+        // point at the desktop site (Properties reports "此项目的属性未知"
+        // titled 桌面 and Customize does nothing). Reroute them to host
+        // actions that open the real folder's property sheet / sharing page.
+        if !desktop {
+            let share_sub_label = wide_menu_text("共享给特定用户(&S)...");
+            for index in 0..GetMenuItemCount(Some(menu)) {
+                let label = normalized_menu_label(&menu_label(menu, index));
+                let sub = GetSubMenu(menu, index);
+                if !sub.0.is_null() {
+                    let is_share = label.contains("授予访问权限")
+                        || label.contains("授與存取權")
+                        || label.contains("giveaccess")
+                        || label.contains("grantaccess")
+                        || label.contains("sharewith")
+                        || label.contains("共享给");
+                    if is_share {
+                        for _ in 0..GetMenuItemCount(Some(sub)) {
+                            let _ = DeleteMenu(sub, 0, MF_BYPOSITION);
+                        }
+                        let _ = AppendMenuW(
+                            sub,
+                            MF_STRING | windows::Win32::UI::WindowsAndMessaging::MF_ENABLED,
+                            BG_CMD_SHARE_WITH as usize,
+                            PCWSTR(share_sub_label.as_ptr()),
+                        );
+                    }
+                    continue;
+                }
+                let host_id = if label.starts_with("属性") || label.starts_with("屬性")
+                    || label == "properties"
+                {
+                    Some(BG_CMD_PROPERTIES)
+                } else if label.starts_with("自定义文件夹")
+                    || label.starts_with("自訂資料夾")
+                    || label.starts_with("customizethisfolder")
+                    || label == "customize"
+                {
+                    Some(BG_CMD_CUSTOMIZE_FOLDER)
+                } else {
+                    None
+                };
+                if let Some(host_id) = host_id {
+                    let info = MENUITEMINFOW {
+                        cbSize: size_of::<MENUITEMINFOW>() as u32,
+                        fMask: MIIM_ID | MIIM_STATE,
+                        wID: host_id,
+                        fState: MFS_ENABLED,
+                        ..Default::default()
+                    };
+                    let _ = SetMenuItemInfoW(menu, index as u32, true, &info);
+                }
+            }
+        }
+
+        // Reroute the private IShellView's undo-delete item to the host's own
+        // undo stack. Explorer's raw item is enabled even though that private
+        // view has no history, making it a clickable no-op.
+        let mut saw_undo_delete = false;
+        for index in 0..GetMenuItemCount(Some(menu)) {
+            if !GetSubMenu(menu, index).0.is_null() {
+                continue;
+            }
+            if rewrite_undo_delete_item(menu, index, state.can_undo_delete, state.undo_label) {
+                saw_undo_delete = true;
+            }
+        }
+        if !saw_undo_delete && state.can_undo_delete {
+            let text = match state.undo_label {
+                Some(verb) => format!("撤消 {verb}(&U)\tCtrl+Z"),
+                None => "撤消(&U)\tCtrl+Z".to_string(),
+            };
+            let undo_label = wide_menu_text(&text);
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                BG_CMD_UNDO_DELETE as usize,
+                PCWSTR(undo_label.as_ptr()),
+            );
+        }
+
+        // Desktop background only: reroute the localized Display settings /
+        // Personalize entries to WinShell host commands so they open WinShell
+        // Settings immediately instead of timing out in ShellExecuteEx.
+        if desktop {
+            for index in 0..GetMenuItemCount(Some(menu)) {
+                if !GetSubMenu(menu, index).0.is_null() {
+                    continue;
+                }
+                let Some(host_id) = desktop_background_host_command(&menu_label(menu, index))
+                else {
+                    continue;
+                };
+                let info = MENUITEMINFOW {
+                    cbSize: size_of::<MENUITEMINFOW>() as u32,
+                    fMask: MIIM_ID,
+                    wID: host_id,
+                    ..Default::default()
+                };
+                let _ = SetMenuItemInfoW(menu, index as u32, true, &info);
+            }
+        }
+    }
+}
+
+/// Tracks a native popup menu on `owner`, reopening it at the new cursor
+/// position when `TrackPopupMenuEx` returns 0 because the user right-clicked
+/// outside the open menu. Windows consumes that outside right-click to
+/// dismiss the modal menu, which otherwise feels like every second rapid
+/// right-click is lost. Returns the selected command id, or 0 when dismissed
+/// by any other means (left click, Esc, focus loss).
+pub(crate) fn track_popup_menu_following_right_click(
+    menu: HMENU,
+    flags: u32,
+    screen_x: i32,
+    screen_y: i32,
+    owner: HWND,
+) -> i32 {
+    let mut anchor_x = screen_x;
+    let mut anchor_y = screen_y;
+    let mut reopens = 0u8;
+    loop {
+        let _ = unsafe { SetForegroundWindow(owner) };
+        let command = unsafe { TrackPopupMenuEx(menu, flags, anchor_x, anchor_y, owner, None).0 };
+        if command != 0 || reopens >= 8 {
+            return command;
+        }
+        let right_down = || (unsafe { GetAsyncKeyState(VK_RBUTTON.0 as i32) } as u16 & 0x8000) != 0;
+        // A dismissing right-button press is still held when the modal menu
+        // loop exits. Wait for release so the reopened menu does not get
+        // dismissed by the same press.
+        if !right_down() {
+            return 0;
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1000);
+        while right_down() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        if right_down() {
+            return 0;
+        }
+        let mut point = POINT::default();
+        if unsafe { GetCursorPos(&mut point) }.is_err() {
+            return 0;
+        }
+        if point.x == anchor_x && point.y == anchor_y {
+            return 0;
+        }
+        anchor_x = point.x;
+        anchor_y = point.y;
+        reopens += 1;
     }
 }
 
@@ -3802,6 +4290,7 @@ unsafe fn prepare_background_menu(menu: HMENU, desktop: bool, state: ShellBackgr
 /// commands are returned to the host instead of being invoked on the private
 /// Explorer view. The owner window must already be subclassed with `host` in
 /// `GWLP_USERDATA`.
+#[allow(clippy::too_many_arguments)]
 fn present_shell_context_menu(
     build: ShellContextMenuBuild,
     hwnd: HWND,
@@ -3810,7 +4299,8 @@ fn present_shell_context_menu(
     popup_y: i32,
     working_dir: Option<&Path>,
     background: Option<(bool, ShellBackgroundMenuState)>,
-) -> Result<Option<ShellBackgroundAction>, u32> {
+    intercept_item_delete: bool,
+) -> Result<Option<ShellMenuOutcome>, u32> {
     let ShellContextMenuBuild {
         ctx,
         keepalive: _keepalive,
@@ -3823,7 +4313,7 @@ fn present_shell_context_menu(
             None
         };
         let menu = CreatePopupMenu().map_err(|err| err.code().0 as u32)?;
-        let outcome = (|| -> Result<Option<ShellBackgroundAction>, u32> {
+        let outcome = (|| -> Result<Option<ShellMenuOutcome>, u32> {
             // Explorer's view background menu returns a non-zero HRESULT
             // (E_ABORT/0x8000006C or similar) even though it filled the popup
             // with the complete view command set; only an empty menu means
@@ -3834,14 +4324,22 @@ fn present_shell_context_menu(
             }
             if let Some((desktop, state)) = background {
                 prepare_background_menu(menu, desktop, state);
+            } else if intercept_item_delete {
+                let _ = rewrite_item_menu_commands(menu);
             }
-            let _ = SetForegroundWindow(hwnd);
-            let cmd = TrackPopupMenuEx(menu, 0x0102, popup_x, popup_y, hwnd, None).0 as u32;
+            let cmd =
+                track_popup_menu_following_right_click(menu, 0x0102, popup_x, popup_y, hwnd) as u32;
             if cmd > 0 {
                 if let Some((desktop, _)) = background
                     && let Some(action) = background_menu_action(cmd, desktop)
                 {
-                    return Ok(Some(action));
+                    return Ok(Some(ShellMenuOutcome::Background(action)));
+                }
+                if cmd == ITEM_CMD_DELETE {
+                    return Ok(Some(ShellMenuOutcome::Item(ShellItemAction::Delete)));
+                }
+                if cmd == ITEM_CMD_PROPERTIES {
+                    return Ok(Some(ShellMenuOutcome::Item(ShellItemAction::Properties)));
                 }
                 invoke_shell_context_command(&ctx, hwnd, cmd, working_dir)?;
             }
@@ -3863,14 +4361,15 @@ fn run_shell_context_menu<F>(
     screen_y: i32,
     working_dir: Option<&Path>,
     background: Option<(bool, ShellBackgroundMenuState)>,
+    intercept_item_delete: bool,
     build_ctx: F,
-) -> Result<Option<ShellBackgroundAction>, u32>
+) -> Result<Option<ShellMenuOutcome>, u32>
 where
     F: FnOnce(HWND) -> Result<ShellContextMenuBuild, u32>,
 {
     unsafe {
         let co_init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let result = (|| -> Result<Option<ShellBackgroundAction>, u32> {
+        let result = (|| -> Result<Option<ShellMenuOutcome>, u32> {
             let (popup_x, popup_y) = if screen_x == 0 && screen_y == 0 {
                 let mut pt = POINT::default();
                 let _ = GetCursorPos(&mut pt);
@@ -3887,7 +4386,7 @@ where
                 PopupMenuOwner::create_for_shell(popup_x, popup_y, &mut host as *mut _)
                     .ok_or(1400u32)?;
             let hwnd = owner_window.hwnd();
-            let inner = (|| -> Result<Option<ShellBackgroundAction>, u32> {
+            let inner = (|| -> Result<Option<ShellMenuOutcome>, u32> {
                 let build = build_ctx(hwnd)?;
                 present_shell_context_menu(
                     build,
@@ -3897,6 +4396,7 @@ where
                     popup_y,
                     working_dir,
                     background,
+                    intercept_item_delete,
                 )
             })();
             // `present_shell_context_menu` clears this on its own path; also
@@ -3936,13 +4436,54 @@ pub fn show_shell_context_menu(paths: &[PathBuf], screen_x: i32, screen_y: i32) 
         return Err(87);
     }
     let working_dir = shell_menu_working_dir(paths);
-    run_shell_context_menu(screen_x, screen_y, working_dir.as_deref(), None, |_hwnd| {
-        build_shell_items_context_menu(paths).map(|ctx| ShellContextMenuBuild {
-            ctx,
-            keepalive: None,
-        })
-    })
+    run_shell_context_menu(
+        screen_x,
+        screen_y,
+        working_dir.as_deref(),
+        None,
+        false,
+        |_hwnd| {
+            build_shell_items_context_menu(paths).map(|ctx| ShellContextMenuBuild {
+                ctx,
+                keepalive: None,
+            })
+        },
+    )
     .map(|_| ())
+}
+
+/// Native full item context menu for a file manager that wants Delete to be
+/// rerouted to its own delete/undo pipeline. Every other verb (open, edit,
+/// copy as path, sharing, send-to, compression/extensions, properties, ...)
+/// still invokes the real registered Shell command. Pass `intercept_delete`
+/// false to keep the raw Shell Delete verb.
+pub fn run_shell_items_context_menu(
+    paths: &[PathBuf],
+    screen_x: i32,
+    screen_y: i32,
+    intercept_delete: bool,
+) -> Result<Option<ShellItemAction>, u32> {
+    if paths.is_empty() {
+        return Err(87);
+    }
+    let working_dir = shell_menu_working_dir(paths);
+    let outcome = run_shell_context_menu(
+        screen_x,
+        screen_y,
+        working_dir.as_deref(),
+        None,
+        intercept_delete,
+        |_hwnd| {
+            build_shell_items_context_menu(paths).map(|ctx| ShellContextMenuBuild {
+                ctx,
+                keepalive: None,
+            })
+        },
+    )?;
+    Ok(match outcome {
+        Some(ShellMenuOutcome::Item(action)) => Some(action),
+        _ => None,
+    })
 }
 
 /// Builds Explorer's complete folder view background menu by asking the
@@ -3955,6 +4496,11 @@ unsafe fn build_view_background_context_menu(
     hwnd: HWND,
 ) -> Result<ShellContextMenuBuild, u32> {
     unsafe {
+        // The view background menu supplies the complete Explorer verb set
+        // (Refresh / Customize / third-party background verbs / New / ...).
+        // Its Properties / Customize / Share commands are tied to an unhosted
+        // desktop site, so `prepare_background_menu` reroutes those to host
+        // commands that target the actual browsed folder.
         if let Ok(view) = folder.CreateViewObject::<IShellView>(hwnd)
             && let Ok(ctx) = view.GetItemObject::<IContextMenu>(SVGIO_BACKGROUND)
         {
@@ -3973,6 +4519,62 @@ unsafe fn build_view_background_context_menu(
     }
 }
 
+/// Opens the standard Windows Properties sheet for a folder on a dedicated
+/// STA thread. `page` optionally selects a property sheet page by canonical
+/// name ("Customize", "Sharing"); pass `None` for the default page.
+fn open_folder_property_page(folder: &Path, page: Option<&str>) -> Result<(), u32> {
+    if !folder.exists() {
+        return Err(2);
+    }
+    let path = folder.to_path_buf();
+    let page = page.map(|value| value.to_string());
+    std::thread::Builder::new()
+        .name("winshell-folder-props".to_string())
+        .spawn(move || unsafe {
+            let co_init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let wide: Vec<u16> = path
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
+            let page_wide: Option<Vec<u16>> = page.as_ref().map(|value| {
+                value
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect()
+            });
+            let page_ptr = page_wide
+                .as_ref()
+                .map_or(PCWSTR::null(), |value| PCWSTR(value.as_ptr()));
+            let _ = SHObjectProperties(
+                None,
+                SHOP_FILEPATH,
+                PCWSTR(wide.as_ptr()),
+                page_ptr,
+            );
+            if co_init.is_ok() {
+                CoUninitialize();
+            }
+        })
+        .map(|_| ())
+        .map_err(|_| 8u32)
+}
+
+/// Opens the real folder's Properties dialog (General tab).
+pub fn open_folder_properties(folder: &Path) -> Result<(), u32> {
+    open_folder_property_page(folder, None)
+}
+
+/// Opens the real folder's Properties dialog on the Customize page.
+pub fn open_folder_customize(folder: &Path) -> Result<(), u32> {
+    open_folder_property_page(folder, Some("自定义"))
+}
+
+/// Opens the real folder's Properties dialog on the Sharing page.
+pub fn open_folder_sharing(folder: &Path) -> Result<(), u32> {
+    open_folder_property_page(folder, Some("共享"))
+}
+
 /// Shows the native Explorer folder-background menu for `folder` and returns
 /// view/sort/refresh commands for the caller to apply. Blocks until dismissed.
 pub fn run_folder_background_context_menu_with_state(
@@ -3985,11 +4587,12 @@ pub fn run_folder_background_context_menu_with_state(
         return Err(87);
     }
     let working_dir = folder.is_dir().then(|| folder.to_path_buf());
-    run_shell_context_menu(
+    let outcome = run_shell_context_menu(
         screen_x,
         screen_y,
         working_dir.as_deref(),
         Some((false, state)),
+        false,
         |hwnd| unsafe {
             let wide: Vec<u16> = folder
                 .as_os_str()
@@ -4017,7 +4620,11 @@ pub fn run_folder_background_context_menu_with_state(
             CoTaskMemFree(Some(folder_pidl as *const _));
             built
         },
-    )
+    )?;
+    Ok(match outcome {
+        Some(ShellMenuOutcome::Background(action)) => Some(action),
+        _ => None,
+    })
 }
 
 /// Same as `run_folder_background_context_menu_with_state` with the default
@@ -4056,16 +4663,21 @@ pub fn run_shell_background_context_menu_with_state(
     screen_y: i32,
     state: ShellBackgroundMenuState,
 ) -> Result<Option<ShellBackgroundAction>, u32> {
-    run_shell_context_menu(
+    let outcome = run_shell_context_menu(
         screen_x,
         screen_y,
         None,
         Some((true, state)),
+        false,
         |hwnd| unsafe {
             let desktop: IShellFolder = SHGetDesktopFolder().map_err(|err| err.code().0 as u32)?;
             build_view_background_context_menu(&desktop, hwnd)
         },
-    )
+    )?;
+    Ok(match outcome {
+        Some(ShellMenuOutcome::Background(action)) => Some(action),
+        _ => None,
+    })
 }
 
 /// Same as `run_shell_background_context_menu_with_state` with the default
@@ -4090,53 +4702,122 @@ pub fn show_shell_background_context_menu(screen_x: i32, screen_y: i32) -> Resul
     run_shell_background_context_menu(screen_x, screen_y).map(|_| ())
 }
 
+unsafe extern "system" fn collect_shell_dialog_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
+    if unsafe { IsWindowVisible(hwnd) }.as_bool() {
+        let mut class_name = [0u16; 32];
+        let length = unsafe { GetClassNameW(hwnd, &mut class_name) };
+        if length > 0
+            && String::from_utf16_lossy(&class_name[..length as usize]) == "#32770"
+        {
+            let windows = unsafe { &mut *(lparam.0 as *mut Vec<HWND>) };
+            windows.push(hwnd);
+        }
+    }
+    BOOL(1)
+}
+
+fn visible_shell_dialog_windows() -> Vec<HWND> {
+    let mut windows: Vec<HWND> = Vec::new();
+    unsafe {
+        let _ = EnumWindows(
+            Some(collect_shell_dialog_window),
+            LPARAM(&mut windows as *mut Vec<HWND> as isize),
+        );
+    }
+    windows
+}
+
+fn pump_thread_messages() {
+    unsafe {
+        let mut message = MSG::default();
+        while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+}
+
 /// Opens the native combined Properties sheet for a multi-selection of items
 /// sharing the same parent folder (the standard Windows shell behavior).
+///
+/// `SHMultiFileProperties` hosts the sheet out of process and returns before it
+/// is shown; if the calling STA thread exits immediately the dialog is torn
+/// down again (observed as "nothing happens"). Keep the STA alive, pumping
+/// messages, until the new `#32770` property dialog appears and is closed.
 pub fn show_multi_properties(paths: &[PathBuf]) -> Result<(), u32> {
     if paths.len() < 2 {
         return Err(87);
     }
-    unsafe {
-        let co_init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let mut pidls: Vec<*mut ITEMIDLIST> = Vec::new();
-        let result = (|| {
-            for path in paths {
-                let wide: Vec<u16> = path
-                    .as_os_str()
-                    .encode_wide()
-                    .chain(std::iter::once(0))
-                    .collect();
-                let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
-                SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut pidl, 0, None)
-                    .map_err(|err| err.code().0 as u32)?;
-                pidls.push(pidl);
-            }
-            let parent: IShellFolder =
-                SHBindToParent(pidls[0] as *const _, None).map_err(|err| err.code().0 as u32)?;
-            let parent_raw = parent.as_raw();
-            let mut children: Vec<*const ITEMIDLIST> = Vec::with_capacity(pidls.len());
-            for &pidl in &pidls {
-                let mut child: *mut ITEMIDLIST = std::ptr::null_mut();
-                let owner_folder: IShellFolder = SHBindToParent(pidl as *const _, Some(&mut child))
-                    .map_err(|err| err.code().0 as u32)?;
-                if child.is_null() || owner_folder.as_raw() != parent_raw {
-                    return Err(87);
+    let paths = paths.to_vec();
+    std::thread::Builder::new()
+        .name("winshell-multi-props".to_string())
+        .spawn(move || unsafe {
+            let co_init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let mut pidls: Vec<*mut ITEMIDLIST> = Vec::new();
+            let result = (|| -> Result<(), u32> {
+                for path in &paths {
+                    let wide: Vec<u16> = path
+                        .as_os_str()
+                        .encode_wide()
+                        .chain(std::iter::once(0))
+                        .collect();
+                    let mut pidl: *mut ITEMIDLIST = std::ptr::null_mut();
+                    SHParseDisplayName(PCWSTR(wide.as_ptr()), None, &mut pidl, 0, None)
+                        .map_err(|err| err.code().0 as u32)?;
+                    pidls.push(pidl);
                 }
-                children.push(child as *const ITEMIDLIST);
+                let parent: IShellFolder =
+                    SHBindToParent(pidls[0] as *const _, None).map_err(|err| err.code().0 as u32)?;
+                let mut children: Vec<*const ITEMIDLIST> = Vec::with_capacity(pidls.len());
+                for &pidl in &pidls {
+                    let mut child: *mut ITEMIDLIST = std::ptr::null_mut();
+                    let _owner_folder: IShellFolder =
+                        SHBindToParent(pidl as *const _, Some(&mut child))
+                            .map_err(|err| err.code().0 as u32)?;
+                    if child.is_null() {
+                        return Err(87);
+                    }
+                    children.push(child as *const ITEMIDLIST);
+                }
+                let data_object: IDataObject = parent
+                    .GetUIObjectOf(HWND::default(), &children, None)
+                    .map_err(|err| err.code().0 as u32)?;
+                let before = visible_shell_dialog_windows();
+                let call = SHMultiFileProperties(&data_object, 0).map_err(|err| err.code().0 as u32);
+                if call.is_ok() {
+                    let start = Instant::now();
+                    let mut target: Option<HWND> = None;
+                    while start.elapsed() < Duration::from_secs(5) {
+                        pump_thread_messages();
+                        target = visible_shell_dialog_windows()
+                            .into_iter()
+                            .find(|hwnd| !before.contains(hwnd));
+                        if target.is_some() {
+                            break;
+                        }
+                        std::thread::sleep(Duration::from_millis(30));
+                    }
+                    if let Some(dialog) = target {
+                        let deadline = Instant::now() + Duration::from_secs(600);
+                        while Instant::now() < deadline && IsWindow(Some(dialog)).as_bool() {
+                            pump_thread_messages();
+                            std::thread::sleep(Duration::from_millis(30));
+                        }
+                    }
+                    pump_thread_messages();
+                }
+                call
+            })();
+            for pidl in pidls {
+                CoTaskMemFree(Some(pidl as *const _));
             }
-            let data_object: IDataObject = parent
-                .GetUIObjectOf(HWND::default(), &children, None)
-                .map_err(|err| err.code().0 as u32)?;
-            SHMultiFileProperties(&data_object, 0).map_err(|err| err.code().0 as u32)
-        })();
-        for pidl in pidls {
-            CoTaskMemFree(Some(pidl as *const _));
-        }
-        if co_init.is_ok() {
-            CoUninitialize();
-        }
-        result
-    }
+            if co_init.is_ok() {
+                CoUninitialize();
+            }
+            result
+        })
+        .map(|_| ())
+        .map_err(|_| 8u32)
 }
 
 /// Current cursor position in physical screen pixels.
@@ -4342,10 +5023,32 @@ pub fn recycle_bin_is_empty() -> bool {
     if std::env::var_os("WIN_SHELL_RECYCLE_ROOT").is_some() {
         return list_recycle_bin().is_empty();
     }
-    // Fast path for UI polling: inspect `$I*`/`$R*` records in discovered
+    // Fast path for UI polling: inspect `$I*` item records in discovered
     // Recycle Bin directories. `SHQueryRecycleBinW(NULL)` enumerates every
     // drive and can stall for tens of seconds on disconnected/removable media.
-    recycle_bin_dirs().is_empty()
+    !recycle_bin_has_item_records()
+}
+
+/// True when any discovered Recycle Bin directory has a Shell-visible `$I*`
+/// item record. Orphan `$R*` payloads or leftover `$R*` directories left by
+/// locked/failed deletes are not Shell items and must not keep the bin/icon
+/// "full" after it was emptied.
+fn recycle_bin_has_item_records() -> bool {
+    for root in recycle_bin_roots() {
+        if dir_has_recycle_items(&root) {
+            return true;
+        }
+        let Ok(children) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for child in children.flatten() {
+            let is_dir = child.file_type().map(|kind| kind.is_dir()).unwrap_or(false);
+            if is_dir && dir_has_recycle_items(&child.path()) {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// Extracts the Windows stock empty/full Recycle Bin icon at `size` px.
@@ -4780,6 +5483,37 @@ mod tests {
         assert_eq!(delete_to_recycle_bin(&missing), Err(2));
         assert_eq!(describe_error(183), "同名项目已存在");
         assert!(describe_error(5).contains("拒绝访问"));
+    }
+
+    #[test]
+    fn recycle_payload_detection_requires_paired_info_record() {
+        let dir = temp_dir("recycle-payload");
+        let payload = dir.join("$RABC");
+        std::fs::write(&payload, b"payload").unwrap();
+        assert!(!is_recycle_payload(&payload));
+        let info = dir.join("$IABC");
+        std::fs::write(&info, b"info").unwrap();
+        assert!(is_recycle_payload(&payload));
+        assert!(!is_recycle_payload(&info));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn recycle_prefix_handles_non_ascii_names_without_panicking() {
+        let dir = temp_dir("recycle-non-ascii");
+        let folder = dir.join("新建文件夹");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = dir.join("说明.txt");
+        std::fs::write(&file, b"notes").unwrap();
+        assert!(!is_recycle_payload(&folder));
+        assert!(!is_recycle_payload(&file));
+        assert_eq!(strip_recycle_prefix("$R新建文件夹", "$r"), Some("新建文件夹"));
+        assert_eq!(strip_recycle_prefix("新建文件夹", "$R"), None);
+        assert_eq!(strip_recycle_prefix("新", "$I"), None);
+        let payload = dir.join("$R中文载荷");
+        std::fs::create_dir_all(&payload).unwrap();
+        assert_eq!(recycle_info_path_for(&payload), Some(dir.join("$I中文载荷")));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -5480,6 +6214,15 @@ mod tests {
         assert_eq!(load_view_prefs_from(&path), ("list".to_string(), 5));
         std::fs::write(&path, "mode=bogus\r\nzoom=abc\r\n").unwrap();
         assert_eq!(load_view_prefs_from(&path), ("details".to_string(), 2));
+        assert_eq!(
+            load_view_prefs_ext_from(&path),
+            ("details".to_string(), 2, true, true)
+        );
+        save_view_prefs_ext_to(&path, "icons", 4, false, false).unwrap();
+        assert_eq!(
+            load_view_prefs_ext_from(&path),
+            ("icons".to_string(), 4, false, false)
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -5629,6 +6372,39 @@ mod tests {
         );
         assert!(search_ms < 5000, "recursive search took {search_ms} ms");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recycle_bin_is_empty_ignores_orphan_payload_without_item_record() {
+        let _lock = RECYCLE_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let dir = temp_dir("recycle-orphan-payload");
+        let root = dir.join("bin");
+        let sid = root.join("S-1-5-21-1234-5678-9012-1001");
+        std::fs::create_dir_all(&sid).unwrap();
+        let cache = dir.join("cache.bin");
+        let _env = RecycleEnvGuard::capture_and_set(&root, &cache);
+        let ticks = 116_444_736_010_000_000u64;
+
+        // Leftover payload without its `$I` item record (e.g. a locked `$R`
+        // directory surviving Explorer's empty operation): not a Shell item,
+        // so the bin must already read empty and the desktop icon must switch
+        // to its empty state.
+        std::fs::write(sid.join("$RORPHAN.bin"), b"orphan").unwrap();
+        assert!(dir_has_recycle_files(&sid));
+        assert!(!dir_has_recycle_items(&sid));
+        assert!(!recycle_bin_has_item_records());
+        assert!(recycle_bin_is_empty());
+
+        // A real item record makes the bin non-empty again.
+        write_test_recycle_info(&sid.join("$IREAL.bin"), r"C:\Work\real.bin", 4, ticks);
+        std::fs::write(sid.join("$RREAL.bin"), b"real").unwrap();
+        assert!(dir_has_recycle_items(&sid));
+        assert!(recycle_bin_has_item_records());
+        assert!(!recycle_bin_is_empty());
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -5870,6 +6646,119 @@ mod tests {
                 ascending: Some(false),
             })
         );
+        assert_eq!(
+            background_menu_action(BG_CMD_DISPLAY_SETTINGS, true),
+            Some(Action::DisplaySettings)
+        );
+        assert_eq!(
+            background_menu_action(BG_CMD_PERSONALIZE, true),
+            Some(Action::Personalize)
+        );
+    }
+
+    #[test]
+    fn desktop_background_host_command_matches_localized_settings_entries() {
+        assert_eq!(
+            desktop_background_host_command("显示设置(&D)"),
+            Some(BG_CMD_DISPLAY_SETTINGS)
+        );
+        assert_eq!(
+            desktop_background_host_command("显示设置"),
+            Some(BG_CMD_DISPLAY_SETTINGS)
+        );
+        assert_eq!(
+            desktop_background_host_command("Display settings"),
+            Some(BG_CMD_DISPLAY_SETTINGS)
+        );
+        assert_eq!(
+            desktop_background_host_command("&Display settings"),
+            Some(BG_CMD_DISPLAY_SETTINGS)
+        );
+        assert_eq!(
+            desktop_background_host_command("个性化(&R)"),
+            Some(BG_CMD_PERSONALIZE)
+        );
+        assert_eq!(
+            desktop_background_host_command("&Personalize"),
+            Some(BG_CMD_PERSONALIZE)
+        );
+        assert_eq!(desktop_background_host_command("显示管理"), None);
+        assert_eq!(desktop_background_host_command("显示设置管理"), None);
+        assert_eq!(desktop_background_host_command("个性化设置(&S)"), None);
+        assert_eq!(desktop_background_host_command("自定义文件夹(&F)..."), None);
+    }
+
+    #[test]
+    fn prepare_background_menu_rewrites_desktop_settings_commands() {
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                AppendMenuW, CreatePopupMenu, DestroyMenu, GetMenuItemID,
+            };
+            let add_popup = |menu: HMENU, sub: HMENU, label: &str| {
+                let wide = wide_menu_text(label);
+                let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, PCWSTR(wide.as_ptr()));
+            };
+            let top = CreatePopupMenu().unwrap();
+            let raw_view = CreatePopupMenu().unwrap();
+            append_labeled_item(raw_view, MF_STRING, 32019, "中等图标(&M)");
+            let raw_sort = CreatePopupMenu().unwrap();
+            append_labeled_item(raw_sort, MF_STRING, 32033, "名称(&N)");
+            add_popup(top, raw_view, "查看(&V)");
+            add_popup(top, raw_sort, "排序方式(&O)");
+            append_labeled_item(top, MF_STRING, 32001, "刷新(&E)");
+            append_labeled_item(top, MF_STRING, 104, "显示设置(&D)");
+            append_labeled_item(top, MF_STRING, 33, "NVIDIA App");
+            append_labeled_item(top, MF_STRING, 107, "个性化(&R)");
+
+            prepare_background_menu(
+                top,
+                true,
+                ShellBackgroundMenuState {
+                    view: Some(ShellViewStyle::Medium),
+                    sort_key: ShellSortKey::Name,
+                    sort_ascending: true,
+                    auto_arrange: true,
+                    align_to_grid: true,
+                    can_undo_delete: false,
+                    undo_label: None,
+                },
+            );
+
+            let count = GetMenuItemCount(Some(top));
+            let mut display_id = None;
+            let mut personalize_id = None;
+            let mut nvidia_id = None;
+            for index in 0..count {
+                match menu_label(top, index).as_str() {
+                    "显示设置(&D)" => display_id = Some(GetMenuItemID(top, index)),
+                    "个性化(&R)" => personalize_id = Some(GetMenuItemID(top, index)),
+                    "NVIDIA App" => nvidia_id = Some(GetMenuItemID(top, index)),
+                    _ => {}
+                }
+            }
+            assert_eq!(display_id, Some(BG_CMD_DISPLAY_SETTINGS));
+            assert_eq!(personalize_id, Some(BG_CMD_PERSONALIZE));
+            assert_eq!(nvidia_id, Some(33), "third-party command ID untouched");
+            let _ = DestroyMenu(top);
+
+            // Folder background menus must keep raw IDs untouched even when
+            // an extension happens to use the same localized label.
+            let folder = CreatePopupMenu().unwrap();
+            let folder_view = CreatePopupMenu().unwrap();
+            append_labeled_item(folder_view, MF_STRING, 32019, "中等图标(&M)");
+            let folder_sort = CreatePopupMenu().unwrap();
+            append_labeled_item(folder_sort, MF_STRING, 32033, "名称(&N)");
+            add_popup(folder, folder_view, "查看(&V)");
+            add_popup(folder, folder_sort, "排序方式(&O)");
+            append_labeled_item(folder, MF_STRING, 104, "显示设置(&D)");
+            prepare_background_menu(folder, false, ShellBackgroundMenuState::default());
+            let folder_count = GetMenuItemCount(Some(folder));
+            let raw_display_id = (0..folder_count).find_map(|index| {
+                (menu_label(folder, index) == "显示设置(&D)").then(|| GetMenuItemID(folder, index))
+            });
+            assert_eq!(raw_display_id, Some(104));
+            let _ = DestroyMenu(folder);
+        }
     }
 
     #[test]
@@ -5897,6 +6786,10 @@ mod tests {
             append_labeled_item(top, MF_STRING, 3, "自定义文件夹(&F)...");
             append_labeled_item(top, MF_SEPARATOR, 0, "");
             append_labeled_item(top, MF_STRING | MF_GRAYED, 2, "粘贴(&P)");
+            append_labeled_item(top, MF_STRING, 34, "属性(&R)");
+            let raw_share = CreatePopupMenu().unwrap();
+            append_labeled_item(raw_share, MF_STRING, 35, "");
+            add_popup(top, raw_share, "授予访问权限(&G)");
 
             prepare_background_menu(
                 top,
@@ -5905,12 +6798,16 @@ mod tests {
                     view: Some(ShellViewStyle::Details),
                     sort_key: ShellSortKey::Modified,
                     sort_ascending: false,
+                    auto_arrange: true,
+                    align_to_grid: true,
+                    can_undo_delete: false,
+                    undo_label: None,
                 },
             );
 
             let count = GetMenuItemCount(Some(top));
             assert_eq!(
-                count, 7,
+                count, 9,
                 "group-by should be removed and refresh/paste rebuilt"
             );
             let labels: Vec<String> = (0..count).map(|i| menu_label(top, i)).collect();
@@ -5920,10 +6817,20 @@ mod tests {
             assert_eq!(GetMenuItemID(top, 2), BG_CMD_REFRESH);
             assert_eq!(
                 GetMenuItemID(top, 4),
-                3,
-                "自定义文件夹 keeps its own raw ID"
+                BG_CMD_CUSTOMIZE_FOLDER,
+                "自定义文件夹 reroutes to host folder properties"
             );
             assert_eq!(menu_label(top, 4), "自定义文件夹(&F)...");
+            assert_eq!(menu_label(top, 7), "属性(&R)");
+            assert_eq!(
+                GetMenuItemID(top, 7),
+                BG_CMD_PROPERTIES,
+                "属性 reroutes to host folder properties"
+            );
+            let share = GetSubMenu(top, 8);
+            assert_eq!(GetMenuItemCount(Some(share)), 1);
+            assert_eq!(GetMenuItemID(share, 0), BG_CMD_SHARE_WITH);
+            assert!(menu_label(share, 0).contains("共享给特定用户"));
             assert_eq!(GetMenuItemID(top, 6), BG_CMD_PASTE);
 
             let view = GetSubMenu(top, 0);
@@ -5974,6 +6881,154 @@ mod tests {
                 desc_checked,
                 "递减 should be checked when sort_ascending=false"
             );
+            let _ = DestroyMenu(top);
+        }
+    }
+
+    #[test]
+    fn undo_delete_label_matches_localized_explorer_items() {
+        assert!(is_undo_delete_label("撤消 删除(&U)\tCtrl+Z"));
+        assert!(is_undo_delete_label("撤销删除(&U)"));
+        assert!(is_undo_delete_label("撤回删除"));
+        assert!(is_undo_delete_label("Undo &Delete\tCtrl+Z"));
+        assert!(is_undo_delete_label("Undo deletion"));
+        assert!(!is_undo_delete_label("删除(&D)"));
+        assert!(!is_undo_delete_label("删除并清空"));
+        assert_eq!(
+            background_menu_action(BG_CMD_UNDO_DELETE, false),
+            Some(ShellBackgroundAction::UndoDelete)
+        );
+        assert_eq!(
+            background_menu_action(BG_CMD_UNDO_DELETE, true),
+            Some(ShellBackgroundAction::UndoDelete)
+        );
+    }
+
+    #[test]
+    fn prepare_background_menu_rewrites_and_disables_stale_undo_delete() {
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                AppendMenuW, CreatePopupMenu, DestroyMenu, GetMenuState, GetMenuItemID,
+            };
+            let add_popup = |menu: HMENU, sub: HMENU, label: &str| {
+                let wide = wide_menu_text(label);
+                let _ = AppendMenuW(menu, MF_POPUP, sub.0 as usize, PCWSTR(wide.as_ptr()));
+            };
+            let top = CreatePopupMenu().unwrap();
+            let raw_view = CreatePopupMenu().unwrap();
+            append_labeled_item(raw_view, MF_STRING, 32019, "中等图标(&M)");
+            let raw_sort = CreatePopupMenu().unwrap();
+            append_labeled_item(raw_sort, MF_STRING, 32033, "名称(&N)");
+            add_popup(top, raw_view, "查看(&V)");
+            add_popup(top, raw_sort, "排序方式(&O)");
+            append_labeled_item(top, MF_STRING, 2, "撤消 删除(&U)\tCtrl+Z");
+
+            prepare_background_menu(
+                top,
+                false,
+                ShellBackgroundMenuState {
+                    view: Some(ShellViewStyle::Medium),
+                    sort_key: ShellSortKey::Name,
+                    sort_ascending: true,
+                    auto_arrange: true,
+                    align_to_grid: true,
+                    can_undo_delete: false,
+                    undo_label: None,
+                },
+            );
+            let mut undo = None;
+            for index in 0..GetMenuItemCount(Some(top)) {
+                if is_undo_delete_label(&menu_label(top, index)) {
+                    undo = Some((
+                        GetMenuItemID(top, index),
+                        GetMenuState(top, index as u32, MF_BYPOSITION),
+                    ));
+                }
+            }
+            let (id, state) =
+                undo.expect("raw undo-delete item must be rewritten, not removed");
+            assert_eq!(id, BG_CMD_UNDO_DELETE);
+            assert_ne!(
+                state & MF_GRAYED.0,
+                0,
+                "undo must be disabled when the host stack has no deletion"
+            );
+            let _ = DestroyMenu(top);
+
+            // With an undoable deletion and no raw item from the private view,
+            // append our own enabled command.
+            let top = CreatePopupMenu().unwrap();
+            let raw_view = CreatePopupMenu().unwrap();
+            append_labeled_item(raw_view, MF_STRING, 32019, "中等图标(&M)");
+            let raw_sort = CreatePopupMenu().unwrap();
+            append_labeled_item(raw_sort, MF_STRING, 32033, "名称(&N)");
+            add_popup(top, raw_view, "查看(&V)");
+            add_popup(top, raw_sort, "排序方式(&O)");
+            prepare_background_menu(
+                top,
+                false,
+                ShellBackgroundMenuState {
+                    view: Some(ShellViewStyle::Medium),
+                    sort_key: ShellSortKey::Name,
+                    sort_ascending: true,
+                    auto_arrange: true,
+                    align_to_grid: true,
+                    can_undo_delete: true,
+                    undo_label: Some("删除"),
+                },
+            );
+            let mut undo = None;
+            for index in 0..GetMenuItemCount(Some(top)) {
+                if is_undo_delete_label(&menu_label(top, index)) {
+                    undo = Some((
+                        GetMenuItemID(top, index),
+                        GetMenuState(top, index as u32, MF_BYPOSITION),
+                    ));
+                }
+            }
+            let (id, state) = undo.expect("undoable state should expose undo item");
+            assert_eq!(id, BG_CMD_UNDO_DELETE);
+            assert_eq!(
+                state & 0x3,
+                0,
+                "undo must be enabled when the host has a deletion to restore"
+            );
+            let _ = DestroyMenu(top);
+        }
+    }
+
+    #[test]
+    fn item_menu_delete_label_and_rewrite() {
+        assert!(is_delete_item_label("删除(&D)"));
+        assert!(is_delete_item_label("刪除(&D)"));
+        assert!(is_delete_item_label("De&lete"));
+        assert!(is_delete_item_label("删除 3 个项目"));
+        assert!(is_delete_item_label("Delete 2 items"));
+        assert!(!is_delete_item_label("删除并清空回收站"));
+        assert!(!is_delete_item_label("使用火绒安全粉碎文件"));
+        assert!(!is_delete_item_label("复制(&C)"));
+        assert!(is_properties_item_label("属性(&R)"));
+        assert!(is_properties_item_label("屬性(&R)"));
+        assert!(is_properties_item_label("Properties"));
+        assert!(!is_properties_item_label("还原以前的版本(&V)"));
+        assert!(!is_properties_item_label("自定义文件夹(&F)..."));
+
+        unsafe {
+            use windows::Win32::UI::WindowsAndMessaging::{
+                CreatePopupMenu, DestroyMenu, GetMenuItemID,
+            };
+            let top = CreatePopupMenu().unwrap();
+            append_labeled_item(top, MF_STRING, 109, "打开(&O)");
+            append_labeled_item(top, MF_STRING, 20, "属性(&R)");
+            append_labeled_item(top, MF_STRING, 18, "删除(&D)");
+            append_labeled_item(top, MF_STRING, 101, "使用火绒安全粉碎文件");
+            append_labeled_item(top, MF_STRING, 120, "删除并清空回收站");
+            assert!(rewrite_item_menu_commands(top));
+            assert_eq!(GetMenuItemID(top, 0), 109);
+            assert_eq!(GetMenuItemID(top, 1), ITEM_CMD_PROPERTIES);
+            assert_eq!(GetMenuItemID(top, 2), ITEM_CMD_DELETE);
+            assert_eq!(GetMenuItemID(top, 3), 101);
+            assert_eq!(GetMenuItemID(top, 4), 120);
             let _ = DestroyMenu(top);
         }
     }

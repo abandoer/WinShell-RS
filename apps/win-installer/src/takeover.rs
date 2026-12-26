@@ -1128,6 +1128,13 @@ fn stop_shell_processes(install_dir: &Path) -> Result<Vec<u32>, String> {
         install_dir,
         "win-shell-host.exe",
     )?);
+    // The 32-bit hook helper is a child of the host and normally exits when
+    // the host terminates; stop it explicitly too so its files unlock for an
+    // upgrade even if it was started independently or is still winding down.
+    stopped.extend(stop_install_dir_processes(
+        install_dir,
+        "win-shellhook32.exe",
+    )?);
     Ok(stopped)
 }
 
@@ -1157,6 +1164,7 @@ fn force_stop_shell_processes_inner(
     const STOP_NAMES: &[&str] = &[
         "win-shell-watchdog.exe",
         "win-shell-host.exe",
+        "win-shellhook32.exe",
         "win-shell-launcher.exe",
         "win-taskmgr-install.exe",
         "win-shell-install.exe",
@@ -1177,7 +1185,8 @@ fn force_stop_shell_processes_inner(
         .filter_map(|proc| {
             let rank = priority(&proc.name)?;
             let is_host_shell = proc.name.eq_ignore_ascii_case("win-shell-watchdog.exe")
-                || proc.name.eq_ignore_ascii_case("win-shell-host.exe");
+                || proc.name.eq_ignore_ascii_case("win-shell-host.exe")
+                || proc.name.eq_ignore_ascii_case("win-shellhook32.exe");
             if !include_host_shell && is_host_shell {
                 return None;
             }

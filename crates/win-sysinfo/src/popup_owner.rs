@@ -17,21 +17,44 @@
 
 #![cfg(windows)]
 
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, HWND_TOPMOST, IsWindow, LWA_ALPHA,
-    PostMessageW, RegisterClassW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, WM_CANCELMODE,
-    WM_CLOSE, WNDCLASS_STYLES, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetCursorPos, HMENU, HWND_TOPMOST, IsWindow,
+    LWA_ALPHA, PostMessageW, RegisterClassW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
+    SetForegroundWindow, SetLayeredWindowAttributes, SetWindowPos, ShowWindow, TrackPopupMenuEx,
+    WM_CANCELMODE, WM_CLOSE, WNDCLASS_STYLES, WNDCLASSW, WS_EX_LAYERED, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
 static ACTIVE_OWNER: AtomicIsize = AtomicIsize::new(0);
+/// Owners whose menu loop was deliberately cancelled by a newer menu request.
+/// Their modal loop must not reopen the old menu after the dismissing click.
+fn cancelled_owners() -> &'static Mutex<Vec<isize>> {
+    static CANCELLED: OnceLock<Mutex<Vec<isize>>> = OnceLock::new();
+    CANCELLED.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn mark_cancelled(hwnd: isize) {
+    if let Ok(mut list) = cancelled_owners().lock()
+        && !list.contains(&hwnd)
+    {
+        list.push(hwnd);
+    }
+}
+
+pub(crate) fn was_cancelled(hwnd: HWND) -> bool {
+    cancelled_owners()
+        .lock()
+        .map(|list| list.contains(&(hwnd.0 as isize)))
+        .unwrap_or(false)
+}
 static CLASS_NAME: OnceLock<Vec<u16>> = OnceLock::new();
 static CLASS_REGISTERED: OnceLock<()> = OnceLock::new();
 
@@ -77,6 +100,7 @@ fn cancel_active_owner() {
         return;
     }
     let previous_hwnd = HWND(previous as *mut core::ffi::c_void);
+    mark_cancelled(previous);
     if unsafe { IsWindow(Some(previous_hwnd)).as_bool() } {
         let _ = unsafe { PostMessageW(Some(previous_hwnd), WM_CANCELMODE, WPARAM(0), LPARAM(0)) };
     }
@@ -151,6 +175,9 @@ impl Drop for PopupMenuOwner {
         unsafe {
             let _ = DestroyWindow(self.0);
         }
+        if let Ok(mut list) = cancelled_owners().lock() {
+            list.retain(|hwnd| *hwnd != self.0.0 as isize);
+        }
         let _ = ACTIVE_OWNER.compare_exchange(
             self.0.0 as isize,
             0,
@@ -163,6 +190,61 @@ impl Drop for PopupMenuOwner {
 unsafe extern "system" {
     fn LoadLibraryW(filename: *const u16) -> *mut core::ffi::c_void;
     fn GetProcAddress(module: *mut core::ffi::c_void, name: *const u8) -> *mut core::ffi::c_void;
+}
+
+/// Tracks a native popup menu on `owner`, reopening it at the new cursor
+/// position when `TrackPopupMenuEx` returns 0 because the user right-clicked
+/// outside the open menu. Windows consumes that outside right-click to
+/// dismiss the modal menu, which otherwise makes rapid consecutive
+/// right-clicks feel like every other click is lost. Returns the selected
+/// command id, or 0 when dismissed by any other means.
+pub(crate) fn track_popup_menu_following_right_click(
+    menu: HMENU,
+    flags: u32,
+    screen_x: i32,
+    screen_y: i32,
+    owner: HWND,
+) -> i32 {
+    let mut anchor_x = screen_x;
+    let mut anchor_y = screen_y;
+    let mut reopens = 0u8;
+    loop {
+        let _ = unsafe { SetForegroundWindow(owner) };
+        let command = unsafe { TrackPopupMenuEx(menu, flags, anchor_x, anchor_y, owner, None).0 };
+        if command != 0 || reopens >= 8 {
+            return command;
+        }
+        // A newer menu request explicitly cancelled this owner (for example
+        // two requests arriving before the first modal loop settled). Do not
+        // reopen the stale menu and race the new one.
+        if was_cancelled(owner) {
+            return 0;
+        }
+        let right_down = || (unsafe { GetAsyncKeyState(VK_RBUTTON.0 as i32) } as u16 & 0x8000) != 0;
+        // A dismissing right-button press is still held when the modal menu
+        // loop exits. Wait for release so the reopened menu is not dismissed
+        // by the same press.
+        if !right_down() {
+            return 0;
+        }
+        let deadline = Instant::now() + Duration::from_millis(1000);
+        while right_down() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        if right_down() {
+            return 0;
+        }
+        let mut point = POINT::default();
+        if unsafe { GetCursorPos(&mut point) }.is_err() {
+            return 0;
+        }
+        if point.x == anchor_x && point.y == anchor_y {
+            return 0;
+        }
+        anchor_x = point.x;
+        anchor_y = point.y;
+        reopens += 1;
+    }
 }
 
 /// Switches native Win32 popup menus in this process to the dark Fluent theme

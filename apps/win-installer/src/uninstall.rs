@@ -99,7 +99,7 @@ where
         .iter()
         .map(|file| file.name.as_str())
         .filter(|name| {
-            !(shell_action && matches!(*name, "win-shell-host.exe" | "win-shell-watchdog.exe"))
+            !(shell_action && matches!(*name, "win-shell-host.exe" | "win-shell-watchdog.exe" | "win-shellhook32.exe"))
         })
         .collect();
     // Resolve shortcut folders before deleting anything so a folder lookup

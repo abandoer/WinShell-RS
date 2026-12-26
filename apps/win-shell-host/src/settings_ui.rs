@@ -36,6 +36,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use winui_core::themed_rgba;
 use winui_core::{BackdropMode, ShellPalette, ShellTheme};
 
+mod extra;
+
 const IC_BACK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>"#;
 const IC_HOME: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/></svg>"#;
 const IC_SYSTEM: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>"#;
@@ -109,6 +111,17 @@ enum SettingsPage {
     OtherTrayIcons,
     About,
     Storage,
+    Background,
+    PowerBattery,
+    DisplayAdvanced,
+    NetworkSharing,
+    NetworkAdvanced,
+    Firewall,
+    InternetOptions,
+    InstalledApps,
+    DefaultApps,
+    LanguageRegion,
+    UpdateHistory,
 }
 
 impl SettingsPage {
@@ -117,25 +130,33 @@ impl SettingsPage {
         match raw.as_str() {
             "system" => Self::System,
             "bluetooth" | "devices" | "printers" | "devices-bluetooth" => Self::Bluetooth,
-            "network" | "network-status" | "wifi" | "network-wifi" | "network-ethernet"
-            | "proxy" | "vpn" => Self::Network,
-            "personalization"
-            | "themes"
-            | "colors"
-            | "background"
-            | "lockscreen"
-            | "personalization-colors"
-            | "personalization-background" => Self::Personalization,
-            "apps" | "installedapps" | "appsfeatures" | "defaultapps" | "startupapps"
-            | "optionalfeatures" => Self::Apps,
+            "network" | "network-status" | "wifi" | "network-wifi" | "network-ethernet" | "vpn" => {
+                Self::Network
+            }
+            "personalization" | "themes" | "colors" | "lockscreen" | "personalization-colors" => {
+                Self::Personalization
+            }
+            "background" | "personalization-background" => Self::Background,
+            "apps" | "appsfeatures" | "startupapps" | "optionalfeatures" => Self::Apps,
+            "installedapps" | "appsfeatures-installed" => Self::InstalledApps,
+            "defaultapps" => Self::DefaultApps,
+            "network-sharing" | "networksharing" | "network-sharing-center" => Self::NetworkSharing,
+            "network-advanced" | "advanced-network" => Self::NetworkAdvanced,
+            "firewall" | "windows-firewall" | "network-firewall" => Self::Firewall,
+            "internet-options" | "internetoptions" | "proxy" => Self::InternetOptions,
+            "power" | "power-battery" | "battery" => Self::PowerBattery,
+            "display-advanced" | "advanceddisplay" | "display-advanced-settings" => {
+                Self::DisplayAdvanced
+            }
+            "region" | "language" | "keyboard" | "speech" => Self::LanguageRegion,
+            "update-history" | "windowsupdate-history" => Self::UpdateHistory,
             "account" | "accounts" | "yourinfo" | "signinoptions" => Self::Accounts,
-            "timelanguage" | "time" | "language" | "dateandtime" | "region" | "keyboard"
-            | "speech" | "time-language" => Self::TimeLanguage,
+            "timelanguage" | "time" | "dateandtime" | "time-language" => Self::TimeLanguage,
             "gaming" | "gamebar" => Self::Gaming,
             "accessibility" | "easeofaccess" | "easeofaccess-display" => Self::Accessibility,
             "privacy" | "privacy-general" | "security" => Self::Privacy,
             "update" | "windowsupdate" => Self::Update,
-            "display" | "display-advanced" | "advanceddisplay" => Self::Display,
+            "display" => Self::Display,
             "sound" | "sound-devices" => Self::Sound,
             "taskbar" | "taskbar-other" => Self::Taskbar,
             "othertrayicons" | "trayicons" | "taskbar-other-tray-icons" | "systemtrayicons" => {
@@ -167,6 +188,17 @@ impl SettingsPage {
             Self::OtherTrayIcons => "其他系统托盘图标",
             Self::About => "系统信息",
             Self::Storage => "存储",
+            Self::Background => "背景",
+            Self::PowerBattery => "电源和电池",
+            Self::DisplayAdvanced => "高级显示",
+            Self::NetworkSharing => "网络和共享中心",
+            Self::NetworkAdvanced => "高级网络设置",
+            Self::Firewall => "Windows 防火墙",
+            Self::InternetOptions => "Internet 选项",
+            Self::InstalledApps => "已安装的应用",
+            Self::DefaultApps => "默认应用",
+            Self::LanguageRegion => "语言和区域",
+            Self::UpdateHistory => "更新历史记录",
         }
     }
 
@@ -190,14 +222,37 @@ impl SettingsPage {
             Self::Privacy => IC_PRIVACY,
             Self::Update => IC_UPDATE,
             Self::Storage => IC_STORAGE,
+            Self::Background => IC_PERSONALIZATION,
+            Self::PowerBattery => IC_POWER,
+            Self::DisplayAdvanced => IC_DISPLAY,
+            Self::NetworkSharing => IC_NETWORK,
+            Self::NetworkAdvanced => IC_NETWORK,
+            Self::Firewall => IC_PRIVACY,
+            Self::InternetOptions => IC_GLOBE,
+            Self::InstalledApps => IC_APPS,
+            Self::DefaultApps => IC_CHECK,
+            Self::LanguageRegion => IC_GLOBE,
+            Self::UpdateHistory => IC_UPDATE,
         }
     }
 
     /// Top-level sidebar entry that owns this page (sub-pages highlight their parent).
     fn nav_parent(self) -> Self {
         match self {
-            Self::About | Self::Display | Self::Sound | Self::Storage => Self::System,
-            Self::Taskbar | Self::OtherTrayIcons => Self::Personalization,
+            Self::About
+            | Self::Display
+            | Self::DisplayAdvanced
+            | Self::Sound
+            | Self::Storage
+            | Self::PowerBattery => Self::System,
+            Self::Taskbar | Self::OtherTrayIcons | Self::Background => Self::Personalization,
+            Self::NetworkSharing
+            | Self::NetworkAdvanced
+            | Self::Firewall
+            | Self::InternetOptions => Self::Network,
+            Self::InstalledApps | Self::DefaultApps => Self::Apps,
+            Self::LanguageRegion => Self::TimeLanguage,
+            Self::UpdateHistory => Self::Update,
             other => other,
         }
     }
@@ -210,7 +265,39 @@ impl SettingsPage {
             Self::Display => vec![(Some(Self::System), "系统"), (None, "屏幕")],
             Self::Sound => vec![(Some(Self::System), "系统"), (None, "声音")],
             Self::Storage => vec![(Some(Self::System), "系统"), (None, "存储")],
+            Self::PowerBattery => vec![(Some(Self::System), "系统"), (None, "电源和电池")],
+            Self::DisplayAdvanced => vec![
+                (Some(Self::System), "系统"),
+                (Some(Self::Display), "屏幕"),
+                (None, "高级显示"),
+            ],
             Self::Taskbar => vec![(Some(Self::Personalization), "个性化"), (None, "任务栏")],
+            Self::Background => vec![(Some(Self::Personalization), "个性化"), (None, "背景")],
+            Self::NetworkSharing => vec![
+                (Some(Self::Network), "网络和 Internet"),
+                (None, "网络和共享中心"),
+            ],
+            Self::NetworkAdvanced => vec![
+                (Some(Self::Network), "网络和 Internet"),
+                (None, "高级网络设置"),
+            ],
+            Self::Firewall => vec![
+                (Some(Self::Network), "网络和 Internet"),
+                (None, "Windows 防火墙"),
+            ],
+            Self::InternetOptions => vec![
+                (Some(Self::Network), "网络和 Internet"),
+                (None, "Internet 选项"),
+            ],
+            Self::InstalledApps => vec![(Some(Self::Apps), "应用"), (None, "已安装的应用")],
+            Self::DefaultApps => vec![(Some(Self::Apps), "应用"), (None, "默认应用")],
+            Self::LanguageRegion => vec![
+                (Some(Self::TimeLanguage), "时间和语言"),
+                (None, "语言和区域"),
+            ],
+            Self::UpdateHistory => {
+                vec![(Some(Self::Update), "Windows 更新"), (None, "更新历史记录")]
+            }
             Self::OtherTrayIcons => vec![
                 (Some(Self::Personalization), "个性化"),
                 (Some(Self::Taskbar), "任务栏"),
@@ -305,9 +392,9 @@ const SYSTEM_ROWS: &[RowSpec] = &[
     },
     RowSpec {
         title: "电源和电池",
-        desc: "电源计划、屏幕和睡眠设置",
+        desc: "电池电量、电源计划和供电状态",
         icon: IC_POWER,
-        act: Act::Cmd("control.exe powercfg.cpl"),
+        act: Act::Page(SettingsPage::PowerBattery),
     },
     RowSpec {
         title: "存储",
@@ -325,16 +412,10 @@ const SYSTEM_ROWS: &[RowSpec] = &[
 
 const BLUETOOTH_ROWS: &[RowSpec] = &[
     RowSpec {
-        title: "蓝牙和其他设备",
-        desc: "添加设备、管理配对设备（经典设备管理器）",
+        title: "添加设备",
+        desc: "配对蓝牙、无线显示、键盘和其他外设",
         icon: IC_BLUETOOTH,
-        act: Act::Cmd("rundll32.exe shell32.dll,Control_RunDLL bthprops.cpl"),
-    },
-    RowSpec {
-        title: "打印机和扫描仪",
-        desc: "管理打印机、扫描仪和相关设备",
-        icon: IC_APPS,
-        act: Act::Cmd("rundll32.exe shell32.dll,Control_RunDLL printers"),
+        act: Act::Cmd("DevicePairingWizard.exe"),
     },
     RowSpec {
         title: "设备管理器",
@@ -347,36 +428,36 @@ const BLUETOOTH_ROWS: &[RowSpec] = &[
 const NETWORK_ROWS: &[RowSpec] = &[
     RowSpec {
         title: "网络和共享中心",
-        desc: "查看网络适配器、IP 地址和连接状态",
+        desc: "查看活动网络、共享选项和连接状态",
         icon: IC_NETWORK,
-        act: Act::Cmd("rundll32.exe shell32.dll,Control_RunDLL ncpa.cpl"),
+        act: Act::Page(SettingsPage::NetworkSharing),
+    },
+    RowSpec {
+        title: "高级网络设置",
+        desc: "适配器列表、IP 地址和链接速度",
+        icon: IC_GLOBE,
+        act: Act::Page(SettingsPage::NetworkAdvanced),
     },
     RowSpec {
         title: "Internet 选项",
-        desc: "主页、代理和 Internet 连接设置",
+        desc: "代理服务器、自动配置脚本和 Internet 设置",
         icon: IC_GLOBE,
-        act: Act::Cmd("rundll32.exe shell32.dll,Control_RunDLL inetcpl.cpl"),
+        act: Act::Page(SettingsPage::InternetOptions),
     },
     RowSpec {
         title: "Windows 防火墙",
-        desc: "管理防火墙和网络保护规则",
+        desc: "查看各网络配置文件的防火墙状态并开关保护",
         icon: IC_PRIVACY,
-        act: Act::Cmd("control.exe firewall.cpl"),
+        act: Act::Page(SettingsPage::Firewall),
     },
 ];
 
 const PERSONALIZATION_ROWS: &[RowSpec] = &[
     RowSpec {
         title: "背景",
-        desc: "桌面背景图片、纯色和幻灯片放映",
+        desc: "选择 Windows 内置壁纸作为桌面背景",
         icon: IC_PERSONALIZATION,
-        act: Act::Cmd("rundll32.exe shell32.dll,Control_RunDLL desk.cpl"),
-    },
-    RowSpec {
-        title: "颜色和主题",
-        desc: "主题、强调色和窗口外观（Windows 经典个性化）",
-        icon: IC_EDIT,
-        act: Act::Cmd("rundll32.exe shell32.dll,Control_RunDLL desk.cpl"),
+        act: Act::Page(SettingsPage::Background),
     },
     RowSpec {
         title: "任务栏",
@@ -384,20 +465,14 @@ const PERSONALIZATION_ROWS: &[RowSpec] = &[
         icon: IC_DISPLAY,
         act: Act::Page(SettingsPage::Taskbar),
     },
-    RowSpec {
-        title: "字体",
-        desc: "预览、添加和管理已安装的字体",
-        icon: IC_APPS,
-        act: Act::Cmd("control.exe fonts"),
-    },
 ];
 
 const APPS_ROWS: &[RowSpec] = &[
     RowSpec {
         title: "已安装的应用",
-        desc: "卸载或更改已安装的程序（Windows 程序和功能）",
+        desc: "查看已安装的桌面程序并启动卸载程序",
         icon: IC_APPS,
-        act: Act::Cmd("rundll32.exe shell32.dll,Control_RunDLL appwiz.cpl"),
+        act: Act::Page(SettingsPage::InstalledApps),
     },
     RowSpec {
         title: "可选功能",
@@ -407,9 +482,9 @@ const APPS_ROWS: &[RowSpec] = &[
     },
     RowSpec {
         title: "默认应用",
-        desc: "按文件类型和协议选择默认应用",
+        desc: "查看常见文件类型的当前默认应用",
         icon: IC_CHECK,
-        act: Act::Cmd("control.exe /name Microsoft.DefaultPrograms"),
+        act: Act::Page(SettingsPage::DefaultApps),
     },
     RowSpec {
         title: "启动应用",
@@ -434,9 +509,15 @@ const ACCOUNT_ROWS: &[RowSpec] = &[
     },
     RowSpec {
         title: "系统属性",
-        desc: "计算机名、工作组成员身份和远程设置",
+        desc: "计算机名、域或工作组和远程设置",
         icon: IC_SYSTEM,
-        act: Act::Cmd("rundll32.exe shell32.dll,Control_RunDLL sysdm.cpl"),
+        act: Act::Cmd("SystemPropertiesComputerName.exe"),
+    },
+    RowSpec {
+        title: "高级系统属性",
+        desc: "性能选项、用户配置文件和启动设置",
+        icon: IC_SYSTEM,
+        act: Act::Cmd("SystemPropertiesAdvanced.exe"),
     },
 ];
 
@@ -449,24 +530,13 @@ const TIME_ROWS: &[RowSpec] = &[
     },
     RowSpec {
         title: "语言和区域",
-        desc: "更改日期、时间和数字的显示格式",
+        desc: "查看区域格式、显示语言和键盘布局",
         icon: IC_GLOBE,
-        act: Act::Cmd("rundll32.exe shell32.dll,Control_RunDLL intl.cpl"),
-    },
-    RowSpec {
-        title: "语言和键盘",
-        desc: "管理输入法、键盘布局和显示语言",
-        icon: IC_APPS,
-        act: Act::Cmd("rundll32.exe shell32.dll,Control_RunDLL input.dll"),
+        act: Act::Page(SettingsPage::LanguageRegion),
     },
 ];
 
-const GAMING_ROWS: &[RowSpec] = &[RowSpec {
-    title: "游戏控制器",
-    desc: "查看和校准游戏控制器、手柄设备",
-    icon: IC_GAMING,
-    act: Act::Cmd("rundll32.exe shell32.dll,Control_RunDLL joy.cpl"),
-}];
+const GAMING_ROWS: &[RowSpec] = &[];
 
 const ACCESSIBILITY_ROWS: &[RowSpec] = &[
     RowSpec {
@@ -487,12 +557,6 @@ const ACCESSIBILITY_ROWS: &[RowSpec] = &[
         icon: IC_SOUND,
         act: Act::Cmd("narrator.exe"),
     },
-    RowSpec {
-        title: "辅助功能中心",
-        desc: "显示、鼠标、键盘和高对比度辅助选项",
-        icon: IC_SYSTEM,
-        act: Act::Cmd("control.exe /name Microsoft.EaseOfAccessCenter"),
-    },
 ];
 
 const PRIVACY_ROWS: &[RowSpec] = &[
@@ -512,43 +576,18 @@ const PRIVACY_ROWS: &[RowSpec] = &[
         title: "凭据管理器",
         desc: "查看和管理保存的 Windows 凭据",
         icon: IC_LOCK,
-        act: Act::Cmd("control.exe /name Microsoft.CredentialManager"),
+        act: Act::Cmd("rundll32.exe keymgr.dll,KRShowKeyMgr"),
     },
 ];
 
-const UPDATE_ROWS: &[RowSpec] = &[
-    RowSpec {
-        title: "更新历史记录",
-        desc: "查看已安装的 Windows 更新（经典程序和功能视图）",
-        icon: IC_UPDATE,
-        act: Act::Cmd("rundll32.exe shell32.dll,Control_RunDLL appwiz.cpl,,3"),
-    },
-    RowSpec {
-        title: "Windows 更新服务",
-        desc: "查看 Windows Update 服务状态和管理服务",
-        icon: IC_SYSTEM,
-        act: Act::Cmd("services.msc"),
-    },
-    RowSpec {
-        title: "系统信息",
-        desc: "查看 Windows 版本、版本号和安装日期",
-        icon: IC_INFO,
-        act: Act::Page(SettingsPage::About),
-    },
-];
+const UPDATE_ROWS: &[RowSpec] = &[];
 
 const DISPLAY_ROWS: &[RowSpec] = &[
     RowSpec {
-        title: "显示属性",
-        desc: "分辨率、方向和多显示器排列（Windows 经典显示属性）",
-        icon: IC_DISPLAY,
-        act: Act::Cmd("rundll32.exe shell32.dll,Control_RunDLL desk.cpl"),
-    },
-    RowSpec {
-        title: "高级显示设置",
-        desc: "刷新率、颜色深度和显示适配器属性",
+        title: "高级显示",
+        desc: "查看每台显示器的分辨率、缩放与主显示器标记",
         icon: IC_EDIT,
-        act: Act::Cmd("rundll32.exe shell32.dll,Control_RunDLL desk.cpl,,3"),
+        act: Act::Page(SettingsPage::DisplayAdvanced),
     },
     RowSpec {
         title: "颜色管理",
@@ -558,20 +597,12 @@ const DISPLAY_ROWS: &[RowSpec] = &[
     },
 ];
 
-const SOUND_ROWS: &[RowSpec] = &[
-    RowSpec {
-        title: "声音控制面板",
-        desc: "播放和录制设备、音量、声音方案",
-        icon: IC_SOUND,
-        act: Act::Cmd("rundll32.exe shell32.dll,Control_RunDLL mmsys.cpl"),
-    },
-    RowSpec {
-        title: "音量合成器",
-        desc: "按应用调整系统音量",
-        icon: IC_SOUND,
-        act: Act::Cmd("sndvol.exe"),
-    },
-];
+const SOUND_ROWS: &[RowSpec] = &[RowSpec {
+    title: "音量合成器",
+    desc: "按应用调整系统音量",
+    icon: IC_SOUND,
+    act: Act::Cmd("sndvol.exe"),
+}];
 
 const TASKBAR_ROWS: &[RowSpec] = &[
     RowSpec {
@@ -630,9 +661,9 @@ const ABOUT_ROWS: &[RowSpec] = &[
     },
     RowSpec {
         title: "系统属性",
-        desc: "计算机名、性能选项和远程设置",
+        desc: "计算机名、域或工作组和远程设置",
         icon: IC_EDIT,
-        act: Act::Cmd("rundll32.exe shell32.dll,Control_RunDLL sysdm.cpl"),
+        act: Act::Cmd("SystemPropertiesComputerName.exe"),
     },
     RowSpec {
         title: "系统保护",
@@ -675,35 +706,36 @@ fn rows_for(page: SettingsPage) -> &'static [RowSpec] {
         SettingsPage::OtherTrayIcons => &[],
         SettingsPage::About => ABOUT_ROWS,
         SettingsPage::Storage => STORAGE_ROWS,
-        SettingsPage::Home => &[],
+        SettingsPage::Home
+        | SettingsPage::Background
+        | SettingsPage::PowerBattery
+        | SettingsPage::DisplayAdvanced
+        | SettingsPage::NetworkSharing
+        | SettingsPage::NetworkAdvanced
+        | SettingsPage::Firewall
+        | SettingsPage::InternetOptions
+        | SettingsPage::InstalledApps
+        | SettingsPage::DefaultApps
+        | SettingsPage::LanguageRegion
+        | SettingsPage::UpdateHistory => &[],
     }
 }
 
 fn settings_log(message: &str) {
-    let line = format!("{message}\n");
-    if let Some(path) = std::env::var_os("WIN_SHELL_SETTINGS_LOG") {
-        if let Some(parent) = std::path::Path::new(&path).parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-        {
-            let _ = file.write_all(line.as_bytes());
-        }
+    // Diagnostics only: enabled explicitly through WIN_SHELL_SETTINGS_LOG so a
+    // production install never grows a log file in the user profile.
+    let Some(path) = std::env::var_os("WIN_SHELL_SETTINGS_LOG") else {
         return;
+    };
+    if let Some(parent) = std::path::Path::new(&path).parent() {
+        let _ = std::fs::create_dir_all(parent);
     }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        let dir = std::path::PathBuf::from(local).join("win-shell-rs");
-        let _ = std::fs::create_dir_all(&dir);
-        if let Ok(mut file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(dir.join("settings.log"))
-        {
-            let _ = file.write_all(line.as_bytes());
-        }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = file.write_all(format!("{message}\n").as_bytes());
     }
 }
 
@@ -967,10 +999,12 @@ struct DriveSummary {
 #[derive(Clone, Default)]
 struct AdapterSummary {
     name: String,
+    description: String,
     kind: String,
     ipv4: String,
     ipv6: String,
     link_speed_bps: u64,
+    up: bool,
 }
 
 #[derive(Clone, Default)]
@@ -1069,9 +1103,13 @@ fn read_drives() -> Vec<DriveSummary> {
 }
 
 fn collect_hardware_snapshot() -> HardwareSnapshot {
+    settings_log("hw quick start");
     let mut snapshot = HardwareSnapshot::quick();
+    settings_log("hw quick done");
     let mut sampler = win_sysinfo::perf::PerfSampler::new();
+    settings_log("hw sampler new");
     let perf = sampler.sample();
+    settings_log("hw sample done");
     snapshot.cpu_name = perf.cpu.name.clone();
     snapshot.cpu_base_mhz = perf.cpu.base_mhz;
     snapshot.cpu_cores = perf.cpu.cores;
@@ -1096,16 +1134,18 @@ fn collect_hardware_snapshot() -> HardwareSnapshot {
         .max()
         .unwrap_or(0);
     snapshot.drives = read_drives();
-    snapshot.adapters = perf
-        .adapters
-        .iter()
+    settings_log("hw drives done");
+    snapshot.adapters = win_sysinfo::perf::network_adapters_for_settings()
+        .into_iter()
         .filter(|adapter| !adapter.name.trim().is_empty())
         .map(|adapter| AdapterSummary {
-            name: adapter.name.clone(),
-            kind: adapter.kind.clone(),
-            ipv4: adapter.ipv4.clone(),
-            ipv6: adapter.ipv6.clone(),
+            name: adapter.name,
+            description: adapter.description,
+            kind: adapter.kind,
+            ipv4: adapter.ipv4,
+            ipv6: adapter.ipv6,
             link_speed_bps: adapter.link_speed_bps,
+            up: adapter.up,
         })
         .collect();
     snapshot
@@ -1454,6 +1494,9 @@ struct SettingsApp {
     palette: ShellPalette,
     page: SettingsPage,
     history: Vec<SettingsPage>,
+    forward: Vec<SettingsPage>,
+    focus_handle: FocusHandle,
+    extra: extra::ExtraState,
     search: Entity<InputState>,
     query: String,
     _search_sub: Subscription,
@@ -1641,6 +1684,8 @@ impl SettingsApp {
         let clock_text = Self::format_local_now();
         let tray_snapshot = crate::library::load_tray_snapshot();
         let tray_visible_keys = crate::library::load_tray_visible();
+        let extra = extra::ExtraState::quick();
+        let focus_handle = cx.focus_handle();
         let _clock_task = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -1672,9 +1717,34 @@ impl SettingsApp {
             }
         });
         let _refresh_task = cx.spawn(async move |this, cx| {
+            settings_log("refresh start");
+            let heavy = cx
+                .background_spawn(async move { extra::load_heavy() })
+                .await;
+            settings_log("refresh heavy loaded");
+            let alive = this.update(cx, |this, cx| {
+                this.extra = heavy;
+                cx.notify();
+            });
+            if alive.is_err() {
+                return;
+            }
+            settings_log("refresh heavy applied");
+            let hotfixes = cx
+                .background_spawn(async move { extra::read_hotfixes() })
+                .await;
+            settings_log("refresh hotfixes done");
+            let _ = this.update(cx, |this, cx| {
+                this.extra.update_history = hotfixes;
+                this.extra.history_loaded = true;
+                if this.page == SettingsPage::Update || this.page == SettingsPage::UpdateHistory {
+                    cx.notify();
+                }
+            });
             let hardware = cx
                 .background_spawn(async move { collect_hardware_snapshot() })
                 .await;
+            settings_log("refresh hardware done");
             let media = cx
                 .background_spawn(async move {
                     let radios = win_sysinfo::radio::radios().unwrap_or_default();
@@ -1683,9 +1753,11 @@ impl SettingsApp {
                     (radios, audio, brightness)
                 })
                 .await;
+            settings_log("refresh media done");
             let wallpaper = cx
                 .background_spawn(async move { load_wallpaper_image() })
                 .await;
+            settings_log("refresh wallpaper done");
             let _ = this.update(cx, |this, cx| {
                 this.hardware = hardware;
                 this.radios = media.0;
@@ -1705,6 +1777,9 @@ impl SettingsApp {
             palette,
             page,
             history: Vec::new(),
+            forward: Vec::new(),
+            focus_handle,
+            extra,
             search,
             query: String::new(),
             _search_sub,
@@ -1771,6 +1846,7 @@ impl SettingsApp {
             if self.history.len() > 32 {
                 self.history.remove(0);
             }
+            self.forward.clear();
         }
         self.page = page;
         if !self.query.is_empty() {
@@ -1795,6 +1871,10 @@ impl SettingsApp {
             return;
         }
         if let Some(previous) = self.history.pop() {
+            self.forward.push(self.page);
+            if self.forward.len() > 32 {
+                self.forward.remove(0);
+            }
             self.page = previous;
             self.status = None;
             self.log_page("back");
@@ -1802,6 +1882,56 @@ impl SettingsApp {
         } else {
             let _ = window;
         }
+    }
+
+    fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.query.is_empty() {
+            self.query.clear();
+            self.search.update(cx, |input, cx| {
+                input.set_value(String::new(), window, cx);
+            });
+            cx.notify();
+            return;
+        }
+        if let Some(next) = self.forward.pop() {
+            self.history.push(self.page);
+            if self.history.len() > 32 {
+                self.history.remove(0);
+            }
+            self.page = next;
+            self.status = None;
+            settings_log(&format!("page={} reason=forward", self.page.title()));
+            cx.notify();
+        }
+    }
+
+    fn refresh_extra_async(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let heavy = cx
+                .background_spawn(async move { extra::load_heavy() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.extra = heavy;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn refresh_extra_delayed(&mut self, secs: u64, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(secs))
+                .await;
+            let heavy = cx
+                .background_spawn(async move { extra::load_heavy() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.extra = heavy;
+                cx.notify();
+            });
+        })
+        .detach();
     }
 }
 
@@ -2515,7 +2645,7 @@ impl SettingsApp {
             return div()
                 .text_size(px(12.0))
                 .text_color(self.muted_color())
-                .child("未找到系统主题文件，可在“打开经典个性化”中管理主题。")
+                .child("未找到系统主题文件，可在“背景”页选择系统壁纸。")
                 .into_any_element();
         }
         let mut grid = v_flex().w_full().gap(px(8.0));
@@ -2742,8 +2872,8 @@ impl SettingsApp {
                             .cursor_pointer()
                             .hover(move |style| style.underline())
                             .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                settings_log("home=rename-pc cmd=sysdm.cpl");
-                                Act::Cmd("rundll32.exe shell32.dll,Control_RunDLL sysdm.cpl").run();
+                                settings_log("home=rename-pc cmd=SystemPropertiesComputerName.exe");
+                                Act::Cmd("SystemPropertiesComputerName.exe").run();
                                 this.status = Some("已打开系统属性以重命名这台电脑".into());
                                 cx.notify();
                             }))
@@ -4310,9 +4440,12 @@ impl SettingsApp {
             .border_color(border)
             .cursor_pointer()
             .hover(move |style| style.bg(card_hover))
-            .on_click(cx.listener(move |_this, _: &ClickEvent, _window, _cx| {
-                act.run();
-            }))
+            .on_click(
+                cx.listener(move |this, _: &ClickEvent, window, cx| match act {
+                    Act::Page(target) => this.go_page(target, window, cx),
+                    other => other.run(),
+                }),
+            )
             .text_size(px(12.0))
             .text_color(text)
             .child(label)
@@ -4473,7 +4606,7 @@ impl SettingsApp {
                             .cursor_pointer()
                             .hover(move |style| style.bg(card_hover))
                             .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
-                                Act::Cmd("rundll32.exe shell32.dll,Control_RunDLL sysdm.cpl").run();
+                                Act::Cmd("SystemPropertiesComputerName.exe").run();
                                 this.status = Some("已打开系统属性以重命名这台电脑".into());
                                 cx.notify();
                             }))
@@ -4530,7 +4663,7 @@ impl SettingsApp {
                         cx,
                         "settings-link-domain",
                         "域或工作组",
-                        Act::Cmd("rundll32.exe shell32.dll,Control_RunDLL sysdm.cpl"),
+                        Act::Cmd("SystemPropertiesComputerName.exe"),
                     ))
                     .child(self.action_button(
                         cx,
@@ -4737,7 +4870,7 @@ impl SettingsApp {
                 div()
                     .text_size(px(12.5))
                     .text_color(muted)
-                    .child("调整系统主音量和静音状态；设备与声音方案可在经典声音控制面板中管理。"),
+                    .child("调整系统主音量和静音状态；点击音量合成器可按应用调节音量。"),
             );
         if audio.is_some() {
             page = page
@@ -4777,7 +4910,7 @@ impl SettingsApp {
                     .border_color(border)
                     .text_size(px(12.5))
                     .text_color(text)
-                    .child("未检测到默认音频输出设备，请在声音控制面板中选择播放设备。"),
+                    .child("未检测到默认音频输出设备，请检查扬声器或耳机连接后重试。"),
             );
         }
         page.child(self.render_rows_list(SettingsPage::Sound, cx))
@@ -4949,10 +5082,10 @@ impl SettingsApp {
                                             .cursor_pointer()
                                             .text_size(px(12.0))
                                             .text_color(text)
-                                            .on_click(cx.listener(|_this, _: &ClickEvent, _window, _cx| {
-                                                Act::Cmd("rundll32.exe shell32.dll,Control_RunDLL desk.cpl").run();
+                                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                                this.go_page(SettingsPage::Background, window, cx);
                                             }))
-                                            .child("打开经典个性化"),
+                                            .child("浏览桌面背景"),
                                     )
                                     .when(!split_modes, |row| {
                                         row.child(
@@ -5947,48 +6080,434 @@ impl SettingsApp {
             .into_any_element()
     }
 
+    fn info_card(&self, title: &str, lines: Vec<(&str, String)>) -> AnyElement {
+        let text = self.text_color();
+        let muted = self.muted_color();
+        let card = self.card_bg();
+        let border = self.card_border();
+        let mut container = v_flex()
+            .w_full()
+            .p(px(CARD_P16))
+            .gap(px(10.0))
+            .rounded(px(8.0))
+            .bg(card)
+            .border_1()
+            .border_color(border)
+            .child(self.card_title(title));
+        for (label, value) in lines {
+            container = container.child(
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .gap(px(16.0))
+                    .child(
+                        div()
+                            .w(px(150.0))
+                            .flex_none()
+                            .text_size(px(12.0))
+                            .text_color(muted)
+                            .child(label.to_string()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(px(12.5))
+                            .text_color(text)
+                            .child(value),
+                    ),
+            );
+        }
+        container.into_any_element()
+    }
+
+    fn text_button<F>(
+        &self,
+        cx: &mut Context<Self>,
+        id: impl Into<String>,
+        label: impl Into<String>,
+        primary: bool,
+        handler: F,
+    ) -> AnyElement
+    where
+        F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    {
+        let text = self.text_color();
+        let card = self.card_bg();
+        let card_hover = self.card_bg_hover();
+        let border = self.card_border();
+        let accent = self.accent_color();
+        h_flex()
+            .id(id.into())
+            .h(px(34.0))
+            .px(px(14.0))
+            .items_center()
+            .rounded(px(4.0))
+            .cursor_pointer()
+            .when(primary, move |el| el.bg(accent))
+            .when(!primary, move |el| {
+                el.bg(card)
+                    .border_1()
+                    .border_color(border)
+                    .hover(move |style| style.bg(card_hover))
+            })
+            .text_size(px(12.0))
+            .text_color(if primary { rgb(0xffffff) } else { text })
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                handler(this, window, cx);
+            }))
+            .child(label.into())
+            .into_any_element()
+    }
+
     fn render_update_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let text = self.text_color();
         let muted = self.muted_color();
         let card = self.card_bg();
         let border = self.card_border();
-        let accent = self.accent_color();
-        v_flex()
+        let update = self.extra.update.clone();
+        let history = self.extra.update_history.clone();
+        let history_loaded = self.extra.history_loaded;
+        let paused = !update.pause_until.is_empty();
+        let status_line = if update.checking {
+            "正在检查更新…".to_string()
+        } else if paused {
+            format!("更新已暂停，暂停截止时间：{}", update.pause_until)
+        } else {
+            "系统会定期检查并安装更新；点击“检查更新”立即请求 Windows 更新扫描。".to_string()
+        };
+        let note = if update.checked_note.is_empty() {
+            String::new()
+        } else {
+            update.checked_note.clone()
+        };
+        let banner = h_flex()
+            .w_full()
+            .p(px(CARD_P16))
+            .gap(px(14.0))
+            .items_center()
+            .rounded(px(8.0))
+            .bg(card)
+            .border_1()
+            .border_color(border)
+            .child(
+                div()
+                    .size(px(44.0))
+                    .rounded(px(10.0))
+                    .bg(rgb(0x2e6b4f))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Icon::default()
+                            .data(IC_UPDATE.as_bytes())
+                            .with_size(px(22.0))
+                            .text_color(rgb(0xffffff)),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(14.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(text)
+                            .child("Windows 更新"),
+                    )
+                    .child(div().text_size(px(12.0)).text_color(muted).child(format!(
+                        "{} · 内部版本 {}",
+                        self.windows.product_name,
+                        self.windows.version_line()
+                    )))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(muted)
+                            .child(status_line),
+                    ),
+            );
+        let mut page = v_flex()
             .id("settings-page-update")
             .w_full()
             .gap(px(12.0))
+            .child(banner);
+        if !note.is_empty() {
+            let accent = self.accent_color();
+            page = page.child(div().text_size(px(12.0)).text_color(accent).child(note));
+        }
+        page = page.child(
+            h_flex()
+                .w_full()
+                .gap(px(8.0))
+                .child(self.text_button(
+                    cx,
+                    "settings-update-check",
+                    if update.checking {
+                        "正在检查…"
+                    } else {
+                        "检查更新"
+                    },
+                    true,
+                    |this, _window, cx| {
+                        let result = extra::request_check_updates();
+                        settings_log(&format!("update=check result={result:?}"));
+                        this.extra.update.checking = result.is_ok();
+                        this.extra.update.checked_note = match result {
+                            Ok(()) => {
+                                "已请求 Windows 更新立即扫描；后台服务完成检查后状态会自动刷新。"
+                                    .into()
+                            }
+                            Err(code) => format!(
+                                "无法启动更新扫描（错误 {code}）；请确认 Windows 更新服务已启用。"
+                            ),
+                        };
+                        this.status = Some(if this.extra.update.checking {
+                            "已开始检查 Windows 更新".into()
+                        } else {
+                            "无法开始检查更新".into()
+                        });
+                        this.refresh_extra_delayed(4, cx);
+                        cx.notify();
+                    },
+                ))
+                .child(self.text_button(
+                    cx,
+                    "settings-update-pause",
+                    if paused {
+                        "继续更新"
+                    } else {
+                        "暂停更新 1 周"
+                    },
+                    false,
+                    move |this, _window, cx| {
+                        let result = if paused {
+                            extra::request_resume_updates()
+                        } else {
+                            extra::request_pause_updates(7)
+                        };
+                        settings_log(&format!("update=pause paused={paused} result={result:?}"));
+                        this.status = Some(match (&result, paused) {
+                            (Ok(()), true) => {
+                                "已请求恢复 Windows 更新；如出现 UAC 提示请确认。".into()
+                            }
+                            (Ok(()), false) => {
+                                "已请求暂停更新 1 周；如出现 UAC 提示请确认后生效。".into()
+                            }
+                            (Err(code), _) => format!("无法更改暂停状态（错误 {code}）。"),
+                        });
+                        this.refresh_extra_delayed(3, cx);
+                        cx.notify();
+                    },
+                ))
+                .child(self.text_button(
+                    cx,
+                    "settings-update-history-open",
+                    "更新历史记录",
+                    false,
+                    |this, window, cx| this.go_page(SettingsPage::UpdateHistory, window, cx),
+                ))
+                .child(self.text_button(
+                    cx,
+                    "settings-update-refresh",
+                    "刷新状态",
+                    false,
+                    |this, _window, cx| {
+                        this.extra.update = extra::read_update_quick();
+                        this.status = Some("已刷新 Windows 更新状态".into());
+                        this.refresh_extra_async(cx);
+                        cx.notify();
+                    },
+                )),
+        );
+        page = page.child(self.info_card(
+            "更新状态",
+            vec![
+                (
+                    "Windows 更新服务",
+                    format!(
+                        "{} · 启动类型：{}",
+                        update.service_state(),
+                        update.start_type_label()
+                    ),
+                ),
+                (
+                    "上次成功安装",
+                    if update.last_success.is_empty() {
+                        "尚无记录".into()
+                    } else {
+                        update.last_success.clone()
+                    },
+                ),
+                (
+                    "上次安装完成",
+                    if update.last_install.is_empty() {
+                        "尚无记录".into()
+                    } else {
+                        update.last_install.clone()
+                    },
+                ),
+                (
+                    "挂起重启",
+                    if update.pending_reboot {
+                        "是，需要重启以完成安装".into()
+                    } else {
+                        "否".into()
+                    },
+                ),
+                (
+                    "暂停更新至",
+                    if paused {
+                        update.pause_until.clone()
+                    } else {
+                        "未暂停".into()
+                    },
+                ),
+            ],
+        ));
+        let mut history_card = v_flex()
+            .w_full()
+            .p(px(CARD_P16))
+            .gap(px(8.0))
+            .rounded(px(8.0))
+            .bg(card)
+            .border_1()
+            .border_color(border)
+            .child(self.card_title("最近安装的更新"));
+        if history.is_empty() {
+            history_card = history_card.child(div().text_size(px(12.0)).text_color(muted).child(
+                if history_loaded {
+                    "系统未返回已安装更新记录。".to_string()
+                } else {
+                    "正在读取已安装更新…".to_string()
+                },
+            ));
+        } else {
+            for (index, entry) in history.iter().take(5).enumerate() {
+                let detail = if entry.installed.is_empty() {
+                    entry.desc.clone()
+                } else {
+                    format!("{} · 安装于 {}", entry.desc, entry.installed)
+                };
+                history_card = history_card.child(
+                    h_flex()
+                        .id(format!("settings-update-recent-{index}"))
+                        .w_full()
+                        .min_h(px(44.0))
+                        .px(px(10.0))
+                        .gap(px(12.0))
+                        .items_center()
+                        .rounded(px(4.0))
+                        .bg(self.selected_bg())
+                        .child(
+                            div()
+                                .w(px(110.0))
+                                .flex_none()
+                                .text_size(px(12.5))
+                                .text_color(text)
+                                .child(entry.id.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_size(px(11.5))
+                                .text_color(muted)
+                                .child(detail),
+                        ),
+                );
+            }
+        }
+        page.child(history_card).into_any_element()
+    }
+
+    fn render_update_history_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let text = self.text_color();
+        let muted = self.muted_color();
+        let card = self.card_bg();
+        let border = self.card_border();
+        let history = self.extra.update_history.clone();
+        let loaded = self.extra.history_loaded;
+        let mut list = v_flex()
+            .w_full()
+            .gap(px(8.0))
+            .p(px(CARD_P16))
+            .rounded(px(8.0))
+            .bg(card)
+            .border_1()
+            .border_color(border)
+            .child(self.card_title("已安装的 Windows 更新"));
+        if history.is_empty() {
+            list = list.child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(muted)
+                    .child(if loaded {
+                        "系统没有返回已安装的更新记录。".to_string()
+                    } else {
+                        "正在读取更新历史…".to_string()
+                    }),
+            );
+        } else {
+            for (index, entry) in history.iter().enumerate() {
+                let detail = if entry.installed.is_empty() {
+                    entry.desc.clone()
+                } else {
+                    format!("{} · 安装于 {}", entry.desc, entry.installed)
+                };
+                list = list.child(
+                    h_flex()
+                        .id(format!("settings-update-history-{index}"))
+                        .w_full()
+                        .min_h(px(46.0))
+                        .px(px(10.0))
+                        .gap(px(12.0))
+                        .items_center()
+                        .rounded(px(4.0))
+                        .bg(self.selected_bg())
+                        .child(
+                            div()
+                                .w(px(120.0))
+                                .flex_none()
+                                .text_size(px(12.5))
+                                .text_color(text)
+                                .child(entry.id.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .text_size(px(11.5))
+                                .text_color(muted)
+                                .child(detail),
+                        ),
+                );
+            }
+        }
+        v_flex()
+            .id("settings-page-update-history")
+            .w_full()
+            .gap(px(12.0))
             .child(
-                h_flex()
-                    .w_full()
-                    .p(px(CARD_P16))
-                    .gap(px(14.0))
-                    .items_center()
-                    .rounded(px(8.0))
-                    .bg(card)
-                    .border_1()
-                    .border_color(border)
-                    .child(
-                        div()
-                            .size(px(44.0))
-                            .rounded(px(10.0))
-                            .bg(rgb(0x2e6b4f))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(Icon::default().data(IC_UPDATE.as_bytes()).with_size(px(22.0)).text_color(rgb(0xffffff))),
-                    )
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .gap(px(2.0))
-                            .child(div().text_size(px(14.5)).font_weight(FontWeight::SEMIBOLD).text_color(text).child("Windows 更新"))
-                            .child(div().text_size(px(12.0)).text_color(muted).child(format!("{} · 内部版本 {}", self.windows.product_name, self.windows.version_line())))
-                            .child(div().text_size(px(11.5)).text_color(muted).child("Windows 更新服务由系统自动运行；WinShell 接管桌面期间不阻止系统更新。")),
-                    )
-                    .child(div().text_size(px(12.0)).text_color(accent).child("系统管理")),
+                div().text_size(px(12.5)).text_color(muted).child(
+                    "列出 Windows 更新代理返回的最近更新记录，包含更新编号、类型和安装日期。",
+                ),
             )
-            .child(self.render_rows_list(SettingsPage::Update, cx))
+            .child(list)
+            .child(h_flex().w_full().gap(px(8.0)).child(self.text_button(
+                cx,
+                "settings-update-history-refresh",
+                "刷新更新历史",
+                false,
+                |this, _window, cx| {
+                    this.extra.update_history = extra::read_hotfixes();
+                    this.extra.history_loaded = true;
+                    this.status = Some("已刷新更新历史记录".into());
+                    cx.notify();
+                },
+            )))
             .into_any_element()
     }
 
@@ -6141,6 +6660,1258 @@ impl SettingsApp {
         .into_any_element()
     }
 
+    fn render_background_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let text = self.text_color();
+        let muted = self.muted_color();
+        let card = self.card_bg();
+        let card_hover = self.card_bg_hover();
+        let border = self.card_border();
+        let accent = self.accent_color();
+        let current_path = win_sysinfo::desktop_style::desktop_wallpaper_path();
+        let options = self.extra.background_options.clone();
+        let mut list = v_flex().w_full().gap(px(2.0));
+        if options.is_empty() {
+            list = list.child(
+                div()
+                    .p(px(CARD_P16))
+                    .rounded(px(8.0))
+                    .bg(card)
+                    .border_1()
+                    .border_color(border)
+                    .text_size(px(12.5))
+                    .text_color(text)
+                    .child("没有找到可用的系统壁纸文件。"),
+            );
+        }
+        for (index, option) in options.into_iter().enumerate() {
+            let path = option.path.clone();
+            let name = option.name.clone();
+            let status_name = option.name.clone();
+            let is_current = current_path.as_deref() == Some(path.as_path());
+            let detail = path
+                .parent()
+                .and_then(|parent| parent.file_name())
+                .and_then(|name| name.to_str())
+                .unwrap_or("Windows 壁纸")
+                .to_string();
+            list = list.child(
+                h_flex()
+                    .id(format!("settings-background-option-{index}"))
+                    .w_full()
+                    .min_h(px(58.0))
+                    .px(px(CARD_PX))
+                    .py(px(8.0))
+                    .gap(px(14.0))
+                    .items_center()
+                    .rounded(px(6.0))
+                    .bg(card)
+                    .border_1()
+                    .border_color(if is_current { accent } else { border })
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(card_hover))
+                    .on_click(cx.listener(move |_this, _: &ClickEvent, _window, cx| {
+                        let path = path.clone();
+                        let label = status_name.clone();
+                        cx.spawn(async move |this, cx| {
+                            let selected = path.clone();
+                            let ok = cx
+                                .background_spawn(async move {
+                                    extra::apply_desktop_wallpaper(&selected)
+                                })
+                                .await;
+                            let wallpaper = cx
+                                .background_spawn(async move { load_wallpaper_image() })
+                                .await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.wallpaper = wallpaper;
+                                this.status = Some(if ok {
+                                    format!("已将“{label}”设为桌面背景")
+                                } else {
+                                    "设置桌面背景失败".into()
+                                });
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    }))
+                    .child(
+                        Icon::default()
+                            .data(IC_PERSONALIZATION.as_bytes())
+                            .with_size(px(20.0))
+                            .text_color(icon_color_for(self.theme_light)),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .gap(px(2.0))
+                            .child(div().text_size(px(13.0)).text_color(text).child(name))
+                            .child(div().text_size(px(11.5)).text_color(muted).child(detail)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(if is_current { accent } else { muted })
+                            .child(if is_current {
+                                "当前背景"
+                            } else {
+                                "设为背景"
+                            }),
+                    ),
+            );
+        }
+        v_flex()
+            .id("settings-page-background")
+            .w_full()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(muted)
+                    .child("选择 Windows 内置壁纸作为桌面背景；更改会立即应用到桌面并持久保存。"),
+            )
+            .child(list)
+            .into_any_element()
+    }
+
+    fn render_power_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let text = self.text_color();
+        let muted = self.muted_color();
+        let card = self.card_bg();
+        let card_hover = self.card_bg_hover();
+        let border = self.card_border();
+        let accent = self.accent_color();
+        let power = self.extra.power.clone();
+        let battery_text = if power.has_battery {
+            if power.charging {
+                format!("电池电量 {}% · 正在充电", power.percent)
+            } else {
+                format!("电池电量 {}%", power.percent)
+            }
+        } else {
+            "未检测到电池（台式机或始终连接电源）".to_string()
+        };
+        let ac_text = if power.on_ac {
+            "已接通交流电源"
+        } else {
+            "正在使用电池供电"
+        };
+        let mut plans_card = v_flex()
+            .w_full()
+            .p(px(CARD_P16))
+            .gap(px(8.0))
+            .rounded(px(8.0))
+            .bg(card)
+            .border_1()
+            .border_color(border)
+            .child(self.card_title("电源模式"));
+        if power.plans.is_empty() {
+            plans_card = plans_card.child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(muted)
+                    .child("正在读取系统电源计划…"),
+            );
+        }
+        for (index, (guid, name)) in power.plans.iter().enumerate() {
+            let active = !guid.is_empty() && guid.eq_ignore_ascii_case(&power.active);
+            let guid = guid.clone();
+            let name = name.clone();
+            let status_name = name.clone();
+            plans_card = plans_card.child(
+                h_flex()
+                    .id(format!("settings-power-plan-{index}"))
+                    .w_full()
+                    .min_h(px(52.0))
+                    .px(px(12.0))
+                    .gap(px(12.0))
+                    .items_center()
+                    .rounded(px(4.0))
+                    .bg(self.selected_bg())
+                    .border_1()
+                    .border_color(if active { accent } else { border })
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(card_hover))
+                    .on_click(cx.listener(move |_this, _: &ClickEvent, _window, cx| {
+                        let guid = guid.clone();
+                        let label = status_name.clone();
+                        cx.spawn(async move |this, cx| {
+                            let g = guid.clone();
+                            let (result, info) = cx
+                                .background_spawn(async move {
+                                    let result = extra::set_power_plan(&g);
+                                    (result, extra::read_power_info())
+                                })
+                                .await;
+                            let _ = this.update(cx, |this, cx| {
+                                this.extra.power = info;
+                                this.status = Some(match result {
+                                    Ok(()) => format!("已切换到电源计划：{label}"),
+                                    Err(code) => format!("切换电源计划失败（错误 {code}）"),
+                                });
+                                cx.notify();
+                            });
+                        })
+                        .detach();
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(px(13.0))
+                            .text_color(text)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.0))
+                            .text_color(if active { accent } else { muted })
+                            .child(if active { "当前使用" } else { "切换" }),
+                    ),
+            );
+        }
+        v_flex()
+            .id("settings-page-power")
+            .w_full()
+            .gap(px(12.0))
+            .child(
+                h_flex()
+                    .w_full()
+                    .p(px(CARD_P16))
+                    .gap(px(14.0))
+                    .items_center()
+                    .rounded(px(8.0))
+                    .bg(card)
+                    .border_1()
+                    .border_color(border)
+                    .child(
+                        Icon::default()
+                            .data(IC_POWER.as_bytes())
+                            .with_size(px(26.0))
+                            .text_color(icon_color_for(self.theme_light)),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(14.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(text)
+                                    .child(battery_text),
+                            )
+                            .child(div().text_size(px(12.0)).text_color(muted).child(ac_text)),
+                    ),
+            )
+            .child(plans_card)
+            .child(self.info_card(
+                "当前电源计划",
+                vec![(
+                    "正在使用",
+                    power
+                        .plans
+                        .iter()
+                        .find(|(guid, _)| guid.eq_ignore_ascii_case(&power.active))
+                        .map(|(_, name)| name.clone())
+                        .unwrap_or_else(|| "未知".into()),
+                )],
+            ))
+            .into_any_element()
+    }
+
+    fn render_display_advanced_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let text = self.text_color();
+        let muted = self.muted_color();
+        let card = self.card_bg();
+        let border = self.card_border();
+        let monitors = self.monitors.clone();
+        let mut list = v_flex().w_full().gap(px(2.0));
+        if monitors.is_empty() {
+            list = list.child(
+                div()
+                    .p(px(CARD_P16))
+                    .rounded(px(8.0))
+                    .bg(card)
+                    .border_1()
+                    .border_color(border)
+                    .text_size(px(12.5))
+                    .text_color(text)
+                    .child("未检测到显示器。"),
+            );
+        }
+        for (index, monitor) in monitors.iter().enumerate() {
+            let scale = if monitor.dpi > 0 {
+                ((monitor.dpi as f32 / 96.0) * 100.0).round() as u32
+            } else {
+                100
+            };
+            let desc = format!(
+                "分辨率 {} × {} · 缩放 {}% · 工作区 {} × {}",
+                monitor.rect.width(),
+                monitor.rect.height(),
+                scale,
+                monitor.work.width(),
+                monitor.work.height()
+            );
+            list = list.child(
+                h_flex()
+                    .id(format!("settings-display-advanced-{index}"))
+                    .w_full()
+                    .min_h(px(66.0))
+                    .px(px(CARD_PX))
+                    .py(px(10.0))
+                    .gap(px(14.0))
+                    .items_center()
+                    .rounded(px(6.0))
+                    .bg(card)
+                    .border_1()
+                    .border_color(border)
+                    .child(
+                        Icon::default()
+                            .data(IC_DISPLAY.as_bytes())
+                            .with_size(px(20.0))
+                            .text_color(icon_color_for(self.theme_light)),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .gap(px(2.0))
+                            .child(div().text_size(px(13.5)).text_color(text).child(format!(
+                                "显示器 {} · {}",
+                                index + 1,
+                                if monitor.primary {
+                                    "主显示器"
+                                } else {
+                                    "扩展显示器"
+                                }
+                            )))
+                            .child(div().text_size(px(11.5)).text_color(muted).child(desc)),
+                    ),
+            );
+        }
+        v_flex()
+            .id("settings-page-display-advanced")
+            .w_full()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(muted)
+                    .child("显示当前系统使用的每台显示器分辨率、缩放比例和拓扑；排列与亮度调整请返回“屏幕”页。"),
+            )
+            .child(list)
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .child(self.text_button(
+                        cx,
+                        "settings-display-advanced-back",
+                        "返回屏幕设置",
+                        false,
+                        |this, window, cx| this.go_page(SettingsPage::Display, window, cx),
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn render_network_sharing_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let text = self.text_color();
+        let muted = self.muted_color();
+        let card = self.card_bg();
+        let border = self.card_border();
+        let sharing = self.extra.sharing.clone();
+        let adapters: Vec<AdapterSummary> = self
+            .hardware
+            .adapters
+            .iter()
+            .filter(|adapter| adapter.up)
+            .cloned()
+            .collect();
+        let mut adapters_card = v_flex()
+            .w_full()
+            .p(px(CARD_P16))
+            .gap(px(10.0))
+            .rounded(px(8.0))
+            .bg(card)
+            .border_1()
+            .border_color(border)
+            .child(self.card_title("查看活动网络"));
+        if adapters.is_empty() {
+            adapters_card = adapters_card.child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(muted)
+                    .child("未检测到活动网络连接。"),
+            );
+        }
+        for adapter in adapters.iter().take(6) {
+            let detail = if adapter.ipv4.is_empty() {
+                format!("{} · 未分配 IPv4 地址", adapter.kind)
+            } else {
+                format!("{} · IPv4 {}", adapter.kind, adapter.ipv4)
+            };
+            adapters_card = adapters_card.child(
+                v_flex()
+                    .w_full()
+                    .px(px(10.0))
+                    .py(px(8.0))
+                    .gap(px(2.0))
+                    .rounded(px(4.0))
+                    .bg(self.selected_bg())
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(text)
+                            .child(adapter.name.clone()),
+                    )
+                    .child(div().text_size(px(11.5)).text_color(muted).child(detail)),
+            );
+        }
+        let mut page = v_flex()
+            .id("settings-page-network-sharing")
+            .w_full()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(muted)
+                    .child("查看活动网络状态并管理网络发现、文件和打印机共享；开关会写入 Windows 防火墙规则，必要时弹出 UAC 确认。"),
+            )
+            .child(adapters_card);
+        let discovery = sharing.discovery;
+        let file_sharing = sharing.file_sharing;
+        let public_folder = sharing.public_folder;
+        page = page
+            .child(self.render_toggle_row(
+                cx,
+                "settings-sharing-discovery",
+                IC_NETWORK,
+                "网络发现",
+                format!(
+                    "{} · 允许此电脑发现其他设备并被发现",
+                    if sharing.discovery_known {
+                        if discovery { "已启用" } else { "已关闭" }
+                    } else {
+                        "状态读取中"
+                    }
+                ),
+                discovery,
+                move |this, cx| {
+                    let result = extra::set_sharing_flag("discovery", !discovery);
+                    settings_log(&format!(
+                        "sharing=discovery target={} result={result:?}",
+                        !discovery
+                    ));
+                    this.status = Some(match result {
+                        Ok(()) => "已提交网络发现更改；如出现 UAC 提示请确认后生效".into(),
+                        Err(code) => format!("更改网络发现失败（错误 {code}）"),
+                    });
+                    this.refresh_extra_delayed(2, cx);
+                    cx.notify();
+                },
+            ))
+            .child(self.render_toggle_row(
+                cx,
+                "settings-sharing-files",
+                IC_APPS,
+                "文件和打印机共享",
+                format!(
+                    "{} · 允许网络中的其他设备访问共享文件",
+                    if sharing.file_sharing_known {
+                        if file_sharing {
+                            "已启用"
+                        } else {
+                            "已关闭"
+                        }
+                    } else {
+                        "状态读取中"
+                    }
+                ),
+                file_sharing,
+                move |this, cx| {
+                    let result = extra::set_sharing_flag("file_sharing", !file_sharing);
+                    settings_log(&format!(
+                        "sharing=file_sharing target={} result={result:?}",
+                        !file_sharing
+                    ));
+                    this.status = Some(match result {
+                        Ok(()) => "已提交文件和打印机共享更改；如出现 UAC 提示请确认后生效".into(),
+                        Err(code) => format!("更改共享设置失败（错误 {code}）"),
+                    });
+                    this.refresh_extra_delayed(2, cx);
+                    cx.notify();
+                },
+            ))
+            .child(self.render_toggle_row(
+                cx,
+                "settings-sharing-public",
+                IC_GLOBE,
+                "公用文件夹共享",
+                (if sharing.public_folder_known {
+                        if public_folder {
+                            "已启用 · 允许同一网络中的用户访问公用文件夹"
+                        } else {
+                            "已关闭 · 同一网络中的用户无法访问公用文件夹"
+                        }
+                    } else {
+                        "当前网络配置文件不可用，公用文件夹共享由网络配置文件类型决定"
+                    })
+                    .to_string(),
+                public_folder,
+                move |this, cx| {
+                    let result = extra::set_sharing_flag("public_folder", !public_folder);
+                    settings_log(&format!(
+                        "sharing=public_folder target={} result={result:?}",
+                        !public_folder
+                    ));
+                    this.status = Some(match result {
+                        Ok(()) => "已提交公用文件夹共享更改；如出现 UAC 提示请确认后生效".into(),
+                        Err(code) => format!("更改公用文件夹共享失败（错误 {code}）"),
+                    });
+                    this.refresh_extra_delayed(2, cx);
+                    cx.notify();
+                },
+            ));
+        if !sharing.detail.is_empty() {
+            page = page.child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(muted)
+                    .child(sharing.detail),
+            );
+        }
+        page.child(
+            h_flex()
+                .w_full()
+                .gap(px(8.0))
+                .child(self.text_button(
+                    cx,
+                    "settings-sharing-ncpa",
+                    "打开网络连接",
+                    false,
+                    |this, _window, cx| {
+                        this.status = Some("正在打开网络连接窗口…".into());
+                        Act::Cmd("rundll32.exe shell32.dll,Control_RunDLL ncpa.cpl").run();
+                        cx.notify();
+                    },
+                ))
+                .child(self.text_button(
+                    cx,
+                    "settings-sharing-firewall",
+                    "Windows 防火墙",
+                    false,
+                    |this, window, cx| {
+                        this.go_page(SettingsPage::Firewall, window, cx);
+                    },
+                ))
+                .child(self.text_button(
+                    cx,
+                    "settings-sharing-internet",
+                    "Internet 选项",
+                    false,
+                    |this, window, cx| {
+                        this.go_page(SettingsPage::InternetOptions, window, cx);
+                    },
+                ))
+                .child(self.text_button(
+                    cx,
+                    "settings-sharing-refresh",
+                    "刷新共享状态",
+                    false,
+                    |this, _window, cx| {
+                        this.refresh_extra_async(cx);
+                        this.status = Some("正在刷新共享状态…".into());
+                        cx.notify();
+                    },
+                )),
+        )
+        .into_any_element()
+    }
+
+    fn render_network_advanced_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let text = self.text_color();
+        let muted = self.muted_color();
+        let card = self.card_bg();
+        let border = self.card_border();
+        let adapters = self.hardware.adapters.clone();
+        let mut list = v_flex().w_full().gap(px(2.0));
+        if adapters.is_empty() {
+            list = list.child(
+                div()
+                    .p(px(CARD_P16))
+                    .rounded(px(8.0))
+                    .bg(card)
+                    .border_1()
+                    .border_color(border)
+                    .text_size(px(12.5))
+                    .text_color(text)
+                    .child("未检测到网络适配器。"),
+            );
+        }
+        for (index, adapter) in adapters.iter().enumerate() {
+            let speed = if adapter.link_speed_bps >= 1_000_000_000 {
+                format!(
+                    "{:.1} Gbps",
+                    adapter.link_speed_bps as f64 / 1_000_000_000.0
+                )
+            } else if adapter.link_speed_bps >= 1_000_000 {
+                format!("{:.0} Mbps", adapter.link_speed_bps as f64 / 1_000_000.0)
+            } else {
+                "未知".to_string()
+            };
+            let detail = format!(
+                "{} · {} · IPv4 {} · IPv6 {} · 链接速度 {}",
+                adapter.kind,
+                if adapter.up { "已连接" } else { "已断开" },
+                if adapter.ipv4.is_empty() {
+                    "未分配"
+                } else {
+                    &adapter.ipv4
+                },
+                if adapter.ipv6.is_empty() {
+                    "未分配"
+                } else {
+                    &adapter.ipv6
+                },
+                speed
+            );
+            let description = adapter.description.clone();
+            list = list.child(
+                h_flex()
+                    .id(format!("settings-adapter-detail-{index}"))
+                    .w_full()
+                    .min_h(px(64.0))
+                    .px(px(CARD_PX))
+                    .py(px(10.0))
+                    .gap(px(14.0))
+                    .items_center()
+                    .rounded(px(6.0))
+                    .bg(card)
+                    .border_1()
+                    .border_color(border)
+                    .child(
+                        Icon::default()
+                            .data(IC_NETWORK.as_bytes())
+                            .with_size(px(20.0))
+                            .text_color(icon_color_for(self.theme_light)),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(13.5))
+                                    .text_color(text)
+                                    .child(adapter.name.clone()),
+                            )
+                            .child(div().text_size(px(11.5)).text_color(muted).child(detail))
+                            .child(
+                                div()
+                                    .text_size(px(11.0))
+                                    .text_color(muted)
+                                    .child(description),
+                            ),
+                    ),
+            );
+        }
+        v_flex()
+            .id("settings-page-network-advanced")
+            .w_full()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(muted)
+                    .child("显示系统采样的网络适配器、IP 地址和链接速度；刷新会重新采样。"),
+            )
+            .child(list)
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .child(self.text_button(
+                        cx,
+                        "settings-net-adv-refresh",
+                        "刷新适配器",
+                        true,
+                        |this, _window, cx| {
+                            cx.spawn(async move |this, cx| {
+                                let hardware = cx
+                                    .background_spawn(async move { collect_hardware_snapshot() })
+                                    .await;
+                                let _ = this.update(cx, |this, cx| {
+                                    this.hardware = hardware;
+                                    this.status = Some("已刷新网络适配器列表".into());
+                                    cx.notify();
+                                });
+                            })
+                            .detach();
+                            this.status = Some("正在刷新网络适配器…".into());
+                            cx.notify();
+                        },
+                    ))
+                    .child(self.text_button(
+                        cx,
+                        "settings-net-adv-ncpa",
+                        "打开网络连接",
+                        false,
+                        |this, _window, cx| {
+                            this.status = Some("正在打开网络连接窗口…".into());
+                            Act::Cmd("rundll32.exe shell32.dll,Control_RunDLL ncpa.cpl").run();
+                            cx.notify();
+                        },
+                    ))
+                    .child(self.text_button(
+                        cx,
+                        "settings-net-adv-sharing",
+                        "网络和共享中心",
+                        false,
+                        |this, window, cx| {
+                            this.go_page(SettingsPage::NetworkSharing, window, cx);
+                        },
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn render_firewall_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let text = self.text_color();
+        let muted = self.muted_color();
+        let card = self.card_bg();
+        let card_hover = self.card_bg_hover();
+        let border = self.card_border();
+        let accent = self.accent_color();
+        let profiles = self.extra.firewall.clone();
+        let mut list = v_flex().w_full().gap(px(2.0));
+        for (index, profile) in profiles.iter().enumerate() {
+            let key = profile.key;
+            let title = profile.title;
+            let enabled = profile.enabled;
+            list = list.child(
+                h_flex()
+                    .id(format!("settings-firewall-profile-{index}"))
+                    .w_full()
+                    .min_h(px(64.0))
+                    .px(px(CARD_PX))
+                    .py(px(10.0))
+                    .gap(px(14.0))
+                    .items_center()
+                    .rounded(px(6.0))
+                    .bg(card)
+                    .border_1()
+                    .border_color(border)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(card_hover))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        let result = extra::set_firewall_profile(key, !enabled);
+                        settings_log(&format!(
+                            "firewall profile={key} target={} result={result:?}",
+                            !enabled
+                        ));
+                        this.status = Some(match result {
+                            Ok(()) => format!(
+                                "已请求{}防火墙；如出现 UAC 提示请确认后生效",
+                                if enabled { "关闭" } else { "启用" }
+                            ),
+                            Err(code) => format!("无法更改防火墙状态（错误 {code}）"),
+                        });
+                        this.refresh_extra_delayed(3, cx);
+                        cx.notify();
+                    }))
+                    .child(
+                        Icon::default()
+                            .data(IC_PRIVACY.as_bytes())
+                            .with_size(px(20.0))
+                            .text_color(icon_color_for(self.theme_light)),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .gap(px(2.0))
+                            .child(div().text_size(px(13.5)).text_color(text).child(title))
+                            .child(div().text_size(px(11.5)).text_color(muted).child(format!(
+                                "当前{} · 点击{}",
+                                if enabled { "已启用" } else { "已关闭" },
+                                if enabled { "关闭" } else { "启用" }
+                            ))),
+                    )
+                    .child(
+                        div()
+                            .px(px(12.0))
+                            .h(px(28.0))
+                            .rounded(px(4.0))
+                            .bg(if enabled { accent } else { self.selected_bg() })
+                            .flex()
+                            .items_center()
+                            .text_size(px(11.5))
+                            .text_color(if enabled { rgb(0xffffff) } else { text })
+                            .child(if enabled { "已启用" } else { "已关闭" }),
+                    ),
+            );
+        }
+        v_flex()
+            .id("settings-page-firewall")
+            .w_full()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(muted)
+                    .child("显示域网络、专用网络和公用网络的 Microsoft Defender 防火墙状态；点击配置文件切换开关（需要管理员权限）。"),
+            )
+            .child(list)
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .child(self.text_button(cx, "settings-firewall-advanced", "高级防火墙设置", false, |this, _window, cx| {
+                        this.status = Some("正在打开高级防火墙设置…".into());
+                        Act::Cmd("wf.msc").run();
+                        cx.notify();
+                    }))
+                    .child(self.text_button(cx, "settings-firewall-refresh", "刷新状态", false, |this, _window, cx| {
+                        this.extra.firewall = extra::read_firewall_profiles();
+                        this.status = Some("已刷新防火墙状态".into());
+                        cx.notify();
+                    }))
+                    .child(self.text_button(cx, "settings-firewall-sharing", "网络和共享中心", false, |this, window, cx| {
+                        this.go_page(SettingsPage::NetworkSharing, window, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn render_internet_options_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = self.muted_color();
+        let inet = self.extra.inet.clone();
+        let enabled = inet.proxy_enable;
+        let proxy_value = if inet.proxy_server.is_empty() {
+            "未设置".to_string()
+        } else {
+            inet.proxy_server.clone()
+        };
+        let auto_value = if inet.auto_config_url.is_empty() {
+            "未设置".to_string()
+        } else {
+            inet.auto_config_url.clone()
+        };
+        let bypass_value = if inet.bypass.is_empty() {
+            "未设置".to_string()
+        } else {
+            inet.bypass.clone()
+        };
+        v_flex()
+            .id("settings-page-internet-options")
+            .w_full()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(muted)
+                    .child("管理当前用户的 WinINet 代理设置；开关会写入注册表并广播 Internet 设置更改，对新启动的应用立即生效。"),
+            )
+            .child(self.render_toggle_row(
+                cx,
+                "settings-proxy-toggle",
+                IC_GLOBE,
+                "使用代理服务器",
+                format!(
+                    "{} · 代理服务器：{}",
+                    if enabled { "已启用" } else { "已关闭" },
+                    proxy_value
+                ),
+                enabled,
+                move |this, cx| {
+                    let ok = extra::set_proxy_enabled(!enabled);
+                    this.extra.inet = extra::read_inet_settings();
+                    this.status = Some(if ok {
+                        format!(
+                            "已{}代理服务器并广播设置更改",
+                            if !enabled { "启用" } else { "关闭" }
+                        )
+                    } else {
+                        "写入 Internet 设置失败".into()
+                    });
+                    cx.notify();
+                },
+            ))
+            .child(self.info_card(
+                "当前配置",
+                vec![
+                    ("代理服务器", proxy_value),
+                    ("自动配置脚本", auto_value),
+                    ("绕过代理的地址", bypass_value),
+                    (
+                        "状态",
+                        if enabled {
+                            "代理已启用；关闭代理后 Internet 选项会立即刷新。".into()
+                        } else {
+                            "未使用显式代理服务器。".into()
+                        },
+                    ),
+                ],
+            ))
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .child(self.text_button(cx, "settings-proxy-clear", "清除代理服务器", true, |this, _window, cx| {
+                        let ok = extra::clear_proxy_server();
+                        this.extra.inet = extra::read_inet_settings();
+                        this.status = Some(if ok {
+                            "已关闭代理并清除代理服务器地址".into()
+                        } else {
+                            "清除代理设置失败".into()
+                        });
+                        cx.notify();
+                    }))
+                    .child(self.text_button(cx, "settings-proxy-refresh", "刷新", false, |this, _window, cx| {
+                        this.extra.inet = extra::read_inet_settings();
+                        this.status = Some("已刷新 Internet 选项".into());
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn render_installed_apps_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let text = self.text_color();
+        let muted = self.muted_color();
+        let card = self.card_bg();
+        let border = self.card_border();
+        let accent = self.accent_color();
+        let apps = self.extra.apps.clone();
+        let loaded = self.extra.apps_loaded;
+        let mut list = v_flex().w_full().gap(px(2.0));
+        if apps.is_empty() {
+            list = list.child(
+                div()
+                    .p(px(CARD_P16))
+                    .rounded(px(8.0))
+                    .bg(card)
+                    .border_1()
+                    .border_color(border)
+                    .text_size(px(12.5))
+                    .text_color(text)
+                    .child(if loaded {
+                        "注册表 Uninstall 项中没有可显示的桌面应用。".to_string()
+                    } else {
+                        "正在读取已安装的桌面应用…".to_string()
+                    }),
+            );
+        }
+        for (index, app) in apps.iter().enumerate() {
+            let detail = match (app.version.is_empty(), app.publisher.is_empty()) {
+                (false, false) => format!("版本 {} · {}", app.version, app.publisher),
+                (false, true) => format!("版本 {}", app.version),
+                (true, false) => app.publisher.clone(),
+                (true, true) => "桌面应用".to_string(),
+            };
+            let name = app.name.clone();
+            let display_name = app.name.clone();
+            let uninstall = app.uninstall.clone();
+            let can_uninstall = !uninstall.is_empty();
+            let mut row = h_flex()
+                .id(format!("settings-installed-app-{index}"))
+                .w_full()
+                .min_h(px(58.0))
+                .px(px(CARD_PX))
+                .py(px(8.0))
+                .gap(px(14.0))
+                .items_center()
+                .rounded(px(6.0))
+                .bg(card)
+                .border_1()
+                .border_color(border)
+                .child(
+                    Icon::default()
+                        .data(IC_APPS.as_bytes())
+                        .with_size(px(18.0))
+                        .text_color(icon_color_for(self.theme_light)),
+                )
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .gap(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(text)
+                                .child(display_name),
+                        )
+                        .child(div().text_size(px(11.5)).text_color(muted).child(detail)),
+                );
+            if can_uninstall {
+                row = row.child(
+                    h_flex()
+                        .id(format!("settings-installed-app-uninstall-{index}"))
+                        .h(px(30.0))
+                        .px(px(12.0))
+                        .items_center()
+                        .rounded(px(4.0))
+                        .border_1()
+                        .border_color(border)
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .text_color(accent)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            let command = uninstall.clone();
+                            let app_name = name.clone();
+                            let log_name = app_name.clone();
+                            std::thread::spawn(move || {
+                                if let Err(code) = win_sysinfo::launch_background_task(&command) {
+                                    settings_log(&format!(
+                                        "uninstall-failed app={log_name} err={code}"
+                                    ));
+                                }
+                            });
+                            this.status = Some(format!("已启动“{app_name}”的卸载程序"));
+                            cx.notify();
+                        }))
+                        .child("卸载"),
+                );
+            }
+            list = list.child(row);
+        }
+        v_flex()
+            .id("settings-page-installed-apps")
+            .w_full()
+            .gap(px(12.0))
+            .child(div().text_size(px(12.5)).text_color(muted).child(format!(
+                "从系统 Uninstall 注册表项读取的桌面应用（{} 项）；点击“卸载”启动对应卸载程序。",
+                self.extra.apps.len()
+            )))
+            .child(list)
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .child(self.text_button(
+                        cx,
+                        "settings-apps-refresh",
+                        "刷新应用列表",
+                        true,
+                        |this, _window, cx| {
+                            this.status = Some("正在刷新已安装应用…".into());
+                            this.refresh_extra_async(cx);
+                            cx.notify();
+                        },
+                    ))
+                    .child(self.text_button(
+                        cx,
+                        "settings-apps-optional",
+                        "可选功能",
+                        false,
+                        |this, _window, cx| {
+                            this.status = Some("正在打开 Windows 可选功能…".into());
+                            Act::Cmd("rundll32.exe shell32.dll,Control_RunDLL appwiz.cpl,,2").run();
+                            cx.notify();
+                        },
+                    )),
+            )
+            .into_any_element()
+    }
+
+    fn render_default_apps_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let text = self.text_color();
+        let muted = self.muted_color();
+        let card = self.card_bg();
+        let border = self.card_border();
+        let entries = self.extra.default_apps.clone();
+        let mut list = v_flex().w_full().gap(px(2.0));
+        if entries.is_empty() {
+            list = list.child(
+                div()
+                    .p(px(CARD_P16))
+                    .rounded(px(8.0))
+                    .bg(card)
+                    .border_1()
+                    .border_color(border)
+                    .text_size(px(12.5))
+                    .text_color(text)
+                    .child("未找到常见文件类型的默认应用关联。"),
+            );
+        }
+        for (index, entry) in entries.iter().enumerate() {
+            let mut text_col = v_flex().flex_1().min_w(px(0.0)).gap(px(2.0)).child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(text)
+                    .child(entry.app_name.clone()),
+            );
+            if !entry.detail.is_empty() {
+                text_col = text_col.child(
+                    div()
+                        .text_size(px(11.0))
+                        .text_color(muted)
+                        .child(entry.detail.clone()),
+                );
+            }
+            list = list.child(
+                h_flex()
+                    .id(format!("settings-default-app-{index}"))
+                    .w_full()
+                    .min_h(px(56.0))
+                    .px(px(CARD_PX))
+                    .py(px(8.0))
+                    .gap(px(14.0))
+                    .items_center()
+                    .rounded(px(6.0))
+                    .bg(card)
+                    .border_1()
+                    .border_color(border)
+                    .child(
+                        div()
+                            .w(px(76.0))
+                            .flex_none()
+                            .text_size(px(13.0))
+                            .text_color(text)
+                            .child(entry.ext.clone()),
+                    )
+                    .child(text_col),
+            );
+        }
+        v_flex()
+            .id("settings-page-default-apps")
+            .w_full()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(muted)
+                    .child("按文件类型查看当前默认应用；更改默认应用请在“选择按文件类型指定的默认应用”中操作。"),
+            )
+            .child(list)
+            .child(
+                h_flex()
+                    .w_full()
+                    .gap(px(8.0))
+                    .child(self.text_button(cx, "settings-default-apps-refresh", "刷新关联", false, |this, _window, cx| {
+                        this.extra.default_apps = extra::read_default_apps();
+                        this.status = Some("已刷新默认应用关联".into());
+                        cx.notify();
+                    })),
+            )
+            .into_any_element()
+    }
+
+    fn render_language_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = self.muted_color();
+        let language = self.extra.language.clone();
+        let languages = if language.languages.is_empty() {
+            "未读取到语言列表".to_string()
+        } else {
+            language.languages.join("；")
+        };
+        let keyboards = if language.keyboards.is_empty() {
+            "未读取到键盘布局".to_string()
+        } else {
+            language.keyboards.join("；")
+        };
+        v_flex()
+            .id("settings-page-language")
+            .w_full()
+            .gap(px(12.0))
+            .child(div().text_size(px(12.5)).text_color(muted).child(
+                "显示当前用户的区域格式、显示语言列表和键盘布局；日期时间可在“日期和时间”中修改。",
+            ))
+            .child(self.info_card(
+                "区域格式",
+                vec![
+                    (
+                        "区域",
+                        if language.locale.is_empty() {
+                            "未知".into()
+                        } else {
+                            format!("{}（{}）", language.locale_name, language.locale)
+                        },
+                    ),
+                    (
+                        "短日期格式",
+                        if language.short_date.is_empty() {
+                            "未读取".into()
+                        } else {
+                            language.short_date.clone()
+                        },
+                    ),
+                    (
+                        "短时间格式",
+                        if language.short_time.is_empty() {
+                            "未读取".into()
+                        } else {
+                            language.short_time.clone()
+                        },
+                    ),
+                ],
+            ))
+            .child(self.info_card(
+                "语言和键盘",
+                vec![("显示语言", languages), ("键盘布局", keyboards)],
+            ))
+            .child(h_flex().w_full().gap(px(8.0)).child(self.text_button(
+                cx,
+                "settings-language-refresh",
+                "刷新",
+                true,
+                |this, _window, cx| {
+                    this.extra.language = extra::read_language_info();
+                    this.status = Some("已刷新语言和区域信息".into());
+                    cx.notify();
+                },
+            )))
+            .into_any_element()
+    }
+
+    fn render_accessibility_page(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let muted = self.muted_color();
+        let high_contrast = self.extra.high_contrast;
+        v_flex()
+            .id("settings-page-accessibility")
+            .w_full()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .text_size(px(12.5))
+                    .text_color(muted)
+                    .child("管理高对比度，并启动 Windows 自带的放大镜、屏幕键盘和讲述人。"),
+            )
+            .child(self.render_toggle_row(
+                cx,
+                "settings-high-contrast",
+                IC_ACCESSIBILITY,
+                "高对比度",
+                format!(
+                    "{} · 使用高对比度配色方案，立即应用到整个桌面",
+                    if high_contrast {
+                        "已启用"
+                    } else {
+                        "已关闭"
+                    }
+                ),
+                high_contrast,
+                move |this, cx| {
+                    let ok = extra::set_high_contrast(!high_contrast);
+                    this.extra.high_contrast = extra::read_high_contrast();
+                    this.status = Some(if ok {
+                        format!("已{}高对比度", if !high_contrast { "启用" } else { "关闭" })
+                    } else {
+                        "更改高对比度失败".into()
+                    });
+                    cx.notify();
+                },
+            ))
+            .child(self.render_rows_list(SettingsPage::Accessibility, cx))
+            .into_any_element()
+    }
+
     fn render_simple_rows_page(
         &mut self,
         page: SettingsPage,
@@ -6263,12 +8034,19 @@ impl SettingsApp {
                     .child(rows)
                     .into_any_element()
             }
-            SettingsPage::Accessibility => self.render_simple_rows_page(
-                SettingsPage::Accessibility,
-                "辅助功能工具由 Windows 原版程序和经典辅助功能中心提供。",
-                cx,
-            ),
+            SettingsPage::Accessibility => self.render_accessibility_page(cx),
             SettingsPage::Privacy => self.render_privacy_page(cx),
+            SettingsPage::Background => self.render_background_page(cx),
+            SettingsPage::PowerBattery => self.render_power_page(cx),
+            SettingsPage::DisplayAdvanced => self.render_display_advanced_page(cx),
+            SettingsPage::NetworkSharing => self.render_network_sharing_page(cx),
+            SettingsPage::NetworkAdvanced => self.render_network_advanced_page(cx),
+            SettingsPage::Firewall => self.render_firewall_page(cx),
+            SettingsPage::InternetOptions => self.render_internet_options_page(cx),
+            SettingsPage::InstalledApps => self.render_installed_apps_page(cx),
+            SettingsPage::DefaultApps => self.render_default_apps_page(cx),
+            SettingsPage::LanguageRegion => self.render_language_page(cx),
+            SettingsPage::UpdateHistory => self.render_update_history_page(cx),
         };
         let container = v_flex()
             .id("settings-page-container")
@@ -6392,7 +8170,22 @@ fn page_keywords(page: SettingsPage) -> &'static str {
         SettingsPage::Gaming => "gaming game mode controller 游戏 游戏模式",
         SettingsPage::Accessibility => "accessibility ease 辅助 辅助功能",
         SettingsPage::Privacy => "privacy security defender firewall 隐私 安全 安全中心",
-        SettingsPage::Update => "update windowsupdate 更新 系统更新",
+        SettingsPage::Update => "update windowsupdate 更新 系统更新 检查更新 暂停更新",
+        SettingsPage::Background => "background wallpaper 背景 壁纸 桌面背景",
+        SettingsPage::PowerBattery => "power battery 电源 电池 电源计划 节能 平衡 高性能",
+        SettingsPage::DisplayAdvanced => "display advanced 高级显示 显示器 分辨率 缩放",
+        SettingsPage::NetworkSharing => {
+            "network sharing center 网络和共享中心 共享 网络发现 文件共享"
+        }
+        SettingsPage::NetworkAdvanced => {
+            "advanced network adapters 高级网络设置 适配器 ip 链接速度"
+        }
+        SettingsPage::Firewall => "firewall defender 防火墙 域 专用 公用",
+        SettingsPage::InternetOptions => "internet options proxy 代理 自动配置脚本 internet",
+        SettingsPage::InstalledApps => "installed apps uninstall 已安装的应用 卸载 程序",
+        SettingsPage::DefaultApps => "default apps association 默认应用 文件类型 关联",
+        SettingsPage::LanguageRegion => "language region keyboard 语言 区域 键盘 输入法",
+        SettingsPage::UpdateHistory => "update history hotfix 更新历史记录 更新 安装",
     }
 }
 
@@ -6410,6 +8203,17 @@ fn search_hits(query: &str) -> Vec<(&'static str, &'static str, Act)> {
         SettingsPage::OtherTrayIcons,
         SettingsPage::About,
         SettingsPage::Storage,
+        SettingsPage::Background,
+        SettingsPage::PowerBattery,
+        SettingsPage::DisplayAdvanced,
+        SettingsPage::NetworkSharing,
+        SettingsPage::NetworkAdvanced,
+        SettingsPage::Firewall,
+        SettingsPage::InternetOptions,
+        SettingsPage::InstalledApps,
+        SettingsPage::DefaultApps,
+        SettingsPage::LanguageRegion,
+        SettingsPage::UpdateHistory,
     ];
     for page in NAV_PAGES.iter().chain(extra_pages.iter()) {
         if matches(page.title()) || matches(page_keywords(*page)) {
@@ -6534,6 +8338,28 @@ impl Render for SettingsApp {
             .relative()
             .size_full()
             .overflow_hidden()
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                if event.keystroke.modifiers.alt {
+                    match event.keystroke.key.as_str() {
+                        "left" | "arrowleft" => this.go_back(window, cx),
+                        "right" | "arrowright" => this.go_forward(window, cx),
+                        _ => {}
+                    }
+                }
+            }))
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Back),
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    this.go_back(window, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Navigate(NavigationDirection::Forward),
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    this.go_forward(window, cx);
+                }),
+            )
             .bg(self.root_bg())
             .child(self.render_top_bar(cx))
             .child(
@@ -6601,6 +8427,35 @@ mod tests {
         assert_eq!(SettingsPage::from_id("taskbar"), SettingsPage::Taskbar);
         assert_eq!(SettingsPage::from_id("about"), SettingsPage::About);
         assert_eq!(SettingsPage::from_id("unknown-slug"), SettingsPage::Home);
+        assert_eq!(
+            SettingsPage::from_id("background"),
+            SettingsPage::Background
+        );
+        assert_eq!(
+            SettingsPage::from_id("network-sharing"),
+            SettingsPage::NetworkSharing
+        );
+        assert_eq!(
+            SettingsPage::from_id("internet-options"),
+            SettingsPage::InternetOptions
+        );
+        assert_eq!(SettingsPage::from_id("firewall"), SettingsPage::Firewall);
+        assert_eq!(
+            SettingsPage::from_id("power-battery"),
+            SettingsPage::PowerBattery
+        );
+        assert_eq!(
+            SettingsPage::from_id("installedapps"),
+            SettingsPage::InstalledApps
+        );
+        assert_eq!(
+            SettingsPage::from_id("display-advanced"),
+            SettingsPage::DisplayAdvanced
+        );
+        assert_eq!(
+            SettingsPage::from_id("update-history"),
+            SettingsPage::UpdateHistory
+        );
     }
 
     #[::std::prelude::v1::test]

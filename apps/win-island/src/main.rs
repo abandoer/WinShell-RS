@@ -130,6 +130,7 @@ struct IslandApp {
     alert_text: String,
     alert_until_stamp: i64,
     last_clipboard: String,
+    last_clipboard_seq: Option<u32>,
     tick_count: u32,
     _subs: Vec<Subscription>,
 }
@@ -297,10 +298,13 @@ impl IslandApp {
             status: String::new(),
             alert_text: String::new(),
             alert_until_stamp: 0,
-            last_clipboard: platform::read_clipboard_text().unwrap_or_default(),
+            last_clipboard: String::new(),
+            last_clipboard_seq: None,
             tick_count: 0,
             _subs: vec![search_sub, reminder_sub, note_sub],
         };
+        app.last_clipboard_seq = Some(platform::clipboard_sequence_number());
+        app.last_clipboard = platform::read_clipboard_text().unwrap_or_default();
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -683,16 +687,31 @@ impl IslandApp {
             }
         }
 
-        if self.data.clipboard_enabled
-            && self.tick_count.is_multiple_of(3)
-            && let Some(text) = platform::read_clipboard_text()
-            && text != self.last_clipboard
-        {
-            self.last_clipboard = text.clone();
-            if push_clipboard(&mut self.data, &text) {
-                self.save();
-                log_line(&format!("clipboard_push len={}", text.chars().count()));
-                changed = true;
+        if self.data.clipboard_enabled && self.tick_count.is_multiple_of(3) {
+            // GetClipboardSequenceNumber is a lock-free counter; only inspect
+            // clipboard contents when the sequence actually changed. This
+            // avoids opening the clipboard every 750 ms while another app or a
+            // remote-desktop clipboard sync owns it.
+            let seq = platform::clipboard_sequence_number();
+            if self.last_clipboard_seq != Some(seq) {
+                if !platform::clipboard_has_text() {
+                    // Image/file/non-text clipboard: consume the sequence
+                    // without opening the clipboard.
+                    self.last_clipboard_seq = Some(seq);
+                } else if let Some(text) = platform::read_clipboard_text() {
+                    // Only consume the sequence after a successful read; if
+                    // another process temporarily holds the clipboard, retry
+                    // on the next tick instead of losing the change.
+                    self.last_clipboard_seq = Some(seq);
+                    if text != self.last_clipboard {
+                        self.last_clipboard = text.clone();
+                        if push_clipboard(&mut self.data, &text) {
+                            self.save();
+                            log_line(&format!("clipboard_push len={}", text.chars().count()));
+                            changed = true;
+                        }
+                    }
+                }
             }
         }
 
@@ -1255,6 +1274,8 @@ impl IslandApp {
                     .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                         if platform::write_clipboard_text(&value).is_ok() {
                             this.last_clipboard = value.clone();
+                            this.last_clipboard_seq =
+                                Some(platform::clipboard_sequence_number());
                             this.status = "已复制到剪贴板".into();
                             log_line("clipboard_click_copy");
                             cx.notify();
@@ -2030,10 +2051,12 @@ impl IslandApp {
                             .flex_col()
                             .gap(px(2.))
                             .child(div().text_size(px(14.)).child("剪切板历史"))
-                            .child(div().text_size(px(11.)).text_color(rgb(C_MUTED)).child("每 0.75 秒读取一次文本剪贴板并保存最近 60 条，仅保存在本机。")),
+                            .child(div().text_size(px(11.)).text_color(rgb(C_MUTED)).child("仅当剪贴板内容变化时读取文本并保存最近 60 条，仅保存在本机。")),
                     )
                     .child(action_button("tool-clipboard".into(), if cb { "已开启".into() } else { "已关闭".into() }, cb, cx, |this, cx| {
                         this.data.clipboard_enabled = !this.data.clipboard_enabled;
+                        // Force one fresh read of the current clipboard next tick.
+                        this.last_clipboard_seq = None;
                         this.save();
                         log_line(&format!("setting clipboard_enabled={}", this.data.clipboard_enabled));
                         cx.notify();

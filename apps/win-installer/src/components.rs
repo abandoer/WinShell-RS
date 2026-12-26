@@ -31,6 +31,9 @@ pub const FILE_ORDER: &[&str] = &[
     "win-taskmgr.exe",
     "win-start.exe",
     "win-shell-host.exe",
+    "win_shellhook.dll",
+    "win-shellhook32.exe",
+    "win_shellhook32.dll",
     "win-shell-install.exe",
     "win-shell-launcher.exe",
     "win-shell-watchdog.exe",
@@ -83,6 +86,9 @@ impl ComponentId {
             // complete without pulling in the task manager.
             Self::Host => &[
                 "win-shell-host.exe",
+                "win_shellhook.dll",
+                "win-shellhook32.exe",
+                "win_shellhook32.dll",
                 "win-files.exe",
                 "win-start.exe",
                 "win-shell-install.exe",
@@ -242,6 +248,9 @@ mod tests {
         let files = needed_files(&[ComponentId::Host]);
         for required in [
             "win-shell-host.exe",
+            "win_shellhook.dll",
+            "win-shellhook32.exe",
+            "win_shellhook32.dll",
             "win-files.exe",
             "win-start.exe",
             "win-shell-install.exe",

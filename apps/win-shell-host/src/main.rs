@@ -26,7 +26,7 @@ mod library;
 mod settings_ui;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{Hash, Hasher};
 use std::io::Write;
 use std::os::windows::process::CommandExt;
@@ -38,19 +38,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::component::Icon;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use library::{
     DesktopLayout, MAX_LAYOUT_COLS, OverflowFrameMetrics, TRAY_OVERFLOW_CELL, TRAY_OVERFLOW_COLS,
-    TRAY_OVERFLOW_GAP, TRAY_OVERFLOW_PAD, TRAY_OVERFLOW_W, TaskbarClientGeometry,
+    TRAY_OVERFLOW_GAP, TRAY_OVERFLOW_PAD, TaskbarClientGeometry,
     TrayOverflowPlacement, VirtualDesktopKind, apply_tray_drag_reorder, cell_at_point,
     desktop_logical_geometry, desktop_positions_path, display_name, dpi_scale,
     is_virtual_desktop_path, load_desktop_entries, load_layout_from, load_tray_order,
     load_tray_visible, local_logical_rect, merge_window_order, nearest_free_cell, new_folder_name,
     place_tray_overflow, rects_intersect, save_layout_to, save_tray_order, save_tray_snapshot,
     save_tray_visible, sort_tray_icons_for_area, to_physical, tray_icon_key, tray_overflow_height,
+    tray_overflow_rows, tray_overflow_width,
     virtual_desktop_kind,
 };
 use win_sysinfo::appbar::{DockEdge, appbar_callback_message, register_appbar};
@@ -64,11 +64,11 @@ use win_sysinfo::quick_settings::{
 use win_sysinfo::shell_windows::{
     FullscreenWindowInfo, LocalClock, MonitorInfo, ScreenRect, ShellWindow,
     TaskbarContextMenuAction, TaskbarPinnedMenuAction, TaskbarWindowMenuAction, TrayIconKind,
-    TrayIconMenuAction, activate_shell_window, arrange_shell_host_windows, close_shell_window,
-    end_task_for_window, enumerate_monitors, enumerate_shell_windows, foreground_fullscreen_window,
-    fullscreen_window_info, is_own_window_visible, is_window_alive, local_clock,
-    minimize_shell_window, move_own_window, move_own_window_position, own_window_metrics,
-    own_window_rect, primary_screen_rect, primary_work_area, resize_own_window,
+    TrayIconMenuAction, activate_shell_window, align_own_window_client, arrange_shell_host_windows,
+    close_shell_window, end_task_for_window, enumerate_monitors, enumerate_shell_windows,
+    foreground_fullscreen_window, fullscreen_window_info, is_own_window_visible, is_window_alive,
+    local_clock, minimize_shell_window, move_own_window, move_own_window_position,
+    own_window_metrics, own_window_rect, primary_screen_rect, primary_work_area, resize_own_window,
     set_own_window_no_activate, set_own_window_visible, show_own_window_no_activate,
     show_own_window_no_activate_topmost, show_taskbar_context_menu, show_taskbar_pinned_menu,
     show_taskbar_window_menu, show_tray_icon_menu, toggle_shell_window, virtual_screen_rect,
@@ -77,8 +77,10 @@ use win_sysinfo::tray_icons::{
     FlashEvent, TrayClickKind, TrayError, TrayIconEntry, TrayIconServer, TrayNotification,
     clear_flash_for_exe, clear_notifications, clear_notifications_for_exe, clear_window_flash,
     double_click_time_ms, flash_snapshot, notifications_snapshot, post_tray_click,
+    post_tray_mouse_move, remove_notification,
 };
-use win_sysinfo::window_thumb::{WindowThumbnail, capture_window_thumbnail};
+use win_sysinfo::window_thumb::{capture_window_thumbnail, is_window_minimized};
+use win_sysinfo::windows_notifications;
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::core::PCWSTR;
@@ -91,6 +93,27 @@ fn taskbar_h() -> f32 {
     static TASKBAR_HEIGHT: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     *TASKBAR_HEIGHT.get_or_init(win_sysinfo::desktop_style::taskbar_height_px)
 }
+
+/// Physical-pixel rectangle the taskbar client area must cover on `monitor`.
+fn taskbar_physical_rect(monitor: ScreenRect, dock: DockEdge, scale: f32) -> (i32, i32, i32, i32) {
+    let bar = to_physical(taskbar_h(), scale).max(1);
+    match dock {
+        DockEdge::Top => (monitor.left, monitor.top, monitor.width().max(1), bar),
+        DockEdge::Bottom => (
+            monitor.left,
+            monitor.bottom - bar,
+            monitor.width().max(1),
+            bar,
+        ),
+        DockEdge::Left => (monitor.left, monitor.top, bar, monitor.height().max(1)),
+        DockEdge::Right => (
+            monitor.right - bar,
+            monitor.top,
+            bar,
+            monitor.height().max(1),
+        ),
+    }
+}
 /// Native Windows 11 desktop grid metrics at 100% (96 DPI): the default
 /// medium icon style uses a 75 px horizontal pitch and 96 px vertical pitch
 /// (92 px cell + 4 px gap); other styles scale per `DesktopIconStyle::metrics`.
@@ -98,11 +121,15 @@ const ICON_GAP_Y: f32 = 4.0;
 const PANEL_W: f32 = 380.0;
 const PANEL_H: f32 = 620.0;
 const QUICK_PANEL_H: f32 = 430.0;
+const TOAST_W: f32 = 382.0;
+const TOAST_H: f32 = 118.0;
 const PREVIEW_W: f32 = 300.0;
 const PREVIEW_H: f32 = 220.0;
-const PREVIEW_LEAVE_GRACE: Duration = Duration::from_millis(400);
-const PREVIEW_POPUP_LEAVE_GRACE: Duration = Duration::from_millis(250);
-const PREVIEW_REFRESH_INTERVAL: Duration = Duration::from_millis(180);
+// Keep the leave grace short so the flyout dismisses promptly (native taskbar
+// previews feel near-instant); it only needs to cover the cursor travelling
+// from the button into the popup just above the taskbar edge.
+const PREVIEW_LEAVE_GRACE: Duration = Duration::from_millis(90);
+const PREVIEW_POPUP_LEAVE_GRACE: Duration = Duration::from_millis(45);
 const PREVIEW_TITLE_INTERVAL: Duration = Duration::from_millis(220);
 const PREVIEW_SHOW_ANIM: Duration = Duration::from_millis(150);
 const PREVIEW_MOVE_ANIM: Duration = Duration::from_millis(130);
@@ -144,6 +171,10 @@ fn preview_card_height(target: &PreviewTarget) -> f32 {
 }
 const THUMB_W: u32 = 280;
 const THUMB_H: u32 = 150;
+/// Top-left of the thumbnail well inside the 300-logical-px preview card:
+/// 1px border + 10px padding, then the 22px title row and 6px gap.
+const PREVIEW_THUMB_INSET_X: f32 = 11.0;
+const PREVIEW_THUMB_INSET_Y: f32 = 39.0;
 /// Windows 11 dark taskbar tint over Desktop Acrylic (#1c1c1c at ~84%).
 const TASKBAR_TINT_TRANSLUCENT: u32 = 0x1c1c1cd6;
 /// Solid fallback when "Transparency effects" is disabled (native Win11 uses
@@ -307,6 +338,80 @@ struct PreviewShared {
 
 type PreviewState = Arc<Mutex<PreviewShared>>;
 
+/// Keeps the last three decoded preview images alive while the thumbnail is
+/// being refreshed. GPUI decodes `Image::from_bytes` asynchronously, so
+/// replacing the only image in the tree with a brand-new ID leaves the card
+/// blank until the next decode completes (visible as a flash every refresh).
+/// The newest image draws on top; older layers underneath keep the previous
+/// frame visible until it finishes decoding. Retired assets are removed from
+/// GPUI's asset cache after they leave this sliding window.
+#[derive(Default)]
+struct PreviewImageCache {
+    hwnd: isize,
+    retired: Option<Arc<Image>>,
+    previous: Option<Arc<Image>>,
+    current: Option<Arc<Image>>,
+}
+
+#[allow(dead_code)]
+impl PreviewImageCache {
+    fn is_active(&self) -> bool {
+        self.hwnd != 0
+            || self.retired.is_some()
+            || self.previous.is_some()
+            || self.current.is_some()
+    }
+
+    fn clear(&mut self, cx: &mut App) {
+        self.hwnd = 0;
+        for image in [
+            self.retired.take(),
+            self.previous.take(),
+            self.current.take(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            image.remove_asset(cx);
+        }
+    }
+
+    fn rotate(&mut self, next: Option<Arc<Image>>) -> Option<Arc<Image>> {
+        let expired = self.retired.take();
+        self.retired = self.previous.take();
+        self.previous = self.current.take();
+        self.current = next;
+        expired
+    }
+
+    fn push(&mut self, hwnd: isize, png: &[u8], cx: &mut App) {
+        if self.hwnd != hwnd {
+            self.clear(cx);
+            self.hwnd = hwnd;
+        }
+        let next = Arc::new(Image::from_bytes(ImageFormat::Png, png.to_vec()));
+        if let Some(old) = self.rotate(Some(next)) {
+            old.remove_asset(cx);
+        }
+    }
+
+    fn has_current_for(&self, hwnd: isize) -> bool {
+        hwnd != 0 && self.hwnd == hwnd && self.current.is_some()
+    }
+
+    /// Returns layers in painter's order: oldest fallback, previous, newest.
+    fn layers(&self, hwnd: isize) -> [Option<Arc<Image>>; 3] {
+        if hwnd == 0 || self.hwnd != hwnd {
+            return [None, None, None];
+        }
+        [
+            self.retired.clone(),
+            self.previous.clone(),
+            self.current.clone(),
+        ]
+    }
+}
+
 fn sanitize_log_text(text: &str) -> String {
     text.chars()
         .map(|ch| match ch {
@@ -324,6 +429,31 @@ fn preview_log(message: &str) {
             .open(path)
     {
         let _ = writeln!(file, "{message}");
+    }
+}
+
+#[allow(dead_code)]
+fn preview_png_checksum(png: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in png {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+/// Optional verification hook: when `WIN_SHELL_PREVIEW_DUMP_DIR` is set, keep
+/// the latest captured preview frame on disk so tests can inspect the
+/// thumbnail pixels without relying on desktop screen capture.
+#[allow(dead_code)]
+fn preview_dump_png(hwnd: isize, minimized: bool, png: &[u8]) {
+    if let Ok(dir) = std::env::var("WIN_SHELL_PREVIEW_DUMP_DIR") {
+        let _ = std::fs::create_dir_all(&dir);
+        let path = std::path::Path::new(&dir).join(format!(
+            "preview-{hwnd}-{}.png",
+            if minimized { "minimized" } else { "live" }
+        ));
+        let _ = std::fs::write(path, png);
     }
 }
 
@@ -384,6 +514,16 @@ impl PreviewShared {
             && !self.taskbar_hovered
             && !self.popup_hovered
             && self.hide_deadline.is_some_and(|deadline| now >= deadline)
+    }
+
+    /// True when a hide countdown is armed; the preview poll loop switches to a
+    /// tight tick so the card disappears right at the deadline instead of
+    /// waiting for the next casual 16 ms refresh.
+    fn hide_pending(&self) -> bool {
+        self.target.is_some()
+            && !self.taskbar_hovered
+            && !self.popup_hovered
+            && self.hide_deadline.is_some()
     }
 }
 
@@ -816,8 +956,1299 @@ fn unix_ms() -> u64 {
         .unwrap_or(0)
 }
 
-fn tray_entry_attention_active(entry: &TrayIconEntry, now_ms: u64) -> bool {
-    entry.attention_at_ms != 0 && now_ms.saturating_sub(entry.attention_at_ms) < 6_000
+fn tray_entry_attention_active(entry: &TrayIconEntry, _now_ms: u64) -> bool {
+    // Like native Windows, an attention request keeps blinking until the user
+    // acknowledges it (clicks the icon/message) or activates the owning window,
+    // rather than vanishing on an arbitrary timer.
+    entry.attention_at_ms != 0
+}
+
+const TRAY_TOOLTIP_WINDOW_W: f32 = 304.0;
+const TRAY_TOOLTIP_LINE_H: f32 = 17.0;
+const TRAY_TOOLTIP_HINT_LINE_H: f32 = 15.0;
+const TRAY_TOOLTIP_BLOCK_GAP: f32 = 3.0;
+const TRAY_TOOLTIP_PAD_Y: f32 = 6.0;
+const TRAY_TOOLTIP_PAD_X: f32 = 10.0;
+const TRAY_TOOLTIP_MAX_BODY_LINES: usize = 8;
+const TRAY_TOOLTIP_LEAVE_GRACE_MS: u64 = 160;
+const TRAY_TOOLTIP_CARD_LEAVE_GRACE_MS: u64 = 70;
+// Matches Explorer's ~500 ms tray tooltip hover delay and gives tray apps that
+// open their own hover preview on `WM_MOUSEMOVE` (e.g. Weixin) time to present
+// their card before our fallback tooltip appears.
+const TRAY_TOOLTIP_HOVER_DELAY_MS: u64 = 500;
+const TASKBAR_LABEL_TOOLTIP_LIFETIME_MS: u64 = 5_000;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TrayTooltipSnapshot {
+    label: String,
+    title: String,
+    body: String,
+    clickable: bool,
+    notification: Option<TrayNotification>,
+    extra_count: usize,
+}
+
+fn normalized_tooltip_snapshot(
+    label: &str,
+    title: String,
+    body: String,
+    notification: Option<TrayNotification>,
+    extra_count: usize,
+) -> TrayTooltipSnapshot {
+    let label = if label.trim().is_empty() {
+        "托盘图标".to_string()
+    } else {
+        label.trim().to_string()
+    };
+    let mut title = title.trim().to_string();
+    let mut body = body.trim().to_string();
+    // Modern Windows toasts sometimes contain only a title (for example a
+    // short chat line); surface it as the message body so it is still shown
+    // and clickable in the tray preview.
+    if body.is_empty() && !title.is_empty() && notification.is_some() {
+        body = title;
+        title = String::new();
+    }
+    if body.is_empty() || title.eq_ignore_ascii_case(&label) || title.eq_ignore_ascii_case(&body) {
+        title.clear();
+    }
+    let clickable = !body.is_empty();
+    TrayTooltipSnapshot {
+        label,
+        title,
+        body,
+        clickable,
+        notification,
+        extra_count,
+    }
+}
+
+fn tray_tooltip_snapshot(entry: &TrayIconEntry) -> TrayTooltipSnapshot {
+    let body = entry.info.trim();
+    let has_body = !body.is_empty();
+    normalized_tooltip_snapshot(
+        &win_sysinfo::tray_icons::tray_display_title(entry),
+        if has_body {
+            entry.info_title.trim().to_string()
+        } else {
+            String::new()
+        },
+        if has_body { body.to_string() } else { String::new() },
+        None,
+        0,
+    )
+}
+
+fn normalized_app_token(text: &str) -> String {
+    text.chars()
+        .filter(|ch| ch.is_alphanumeric())
+        .flat_map(|ch| ch.to_lowercase())
+        .collect()
+}
+
+fn is_generic_app_label(token: &str) -> bool {
+    token.is_empty() || matches!(token, "应用" | "app" | "application" | "notification" | "通知")
+}
+
+/// Matches a captured notification to a tray icon by owner executable,
+/// AppUserModelId, or the display name Windows itself resolves for both the
+/// tray tooltip and the toast source. This lets balloon-only (`NIF_INFO`) apps
+/// and modern WPN/Windows App SDK toasts share the same hover preview.
+fn tray_notification_matches_entry(entry: &TrayIconEntry, notification: &TrayNotification) -> bool {
+    if !notification.is_windows_toast {
+        if !entry.owner_exe.is_empty() && !notification.owner_exe.is_empty() {
+            return exe_path_eq(&entry.owner_exe, &notification.owner_exe);
+        }
+        let tip = normalized_app_token(&entry.tip);
+        let source = normalized_app_token(&notification.source);
+        return !is_generic_app_label(&tip) && tip == source;
+    }
+    if !entry.owner_exe.is_empty()
+        && !notification.owner_exe.is_empty()
+        && exe_path_eq(&entry.owner_exe, &notification.owner_exe)
+    {
+        return true;
+    }
+    let app_id = notification.app_id.trim();
+    let app_id_lower = app_id.to_ascii_lowercase();
+    let exe_stem = Path::new(&entry.owner_exe)
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .map(normalized_app_token)
+        .unwrap_or_default();
+    if !app_id.is_empty()
+        && !entry.owner_exe.is_empty()
+        && Path::new(app_id)
+            .to_str()
+            .is_some_and(|path| path.eq_ignore_ascii_case(&entry.owner_exe))
+    {
+        return true;
+    }
+    if exe_stem.len() >= 3 {
+        let app_id_tokens = app_id_lower
+            .split(|ch: char| !ch.is_ascii_alphanumeric())
+            .filter(|part| !part.is_empty());
+        if app_id_tokens.clone().any(|part| part == exe_stem)
+            || normalized_app_token(app_id) == exe_stem
+        {
+            return true;
+        }
+    }
+    let tip = normalized_app_token(&entry.tip);
+    let source = normalized_app_token(&notification.source);
+    if !is_generic_app_label(&tip) && !is_generic_app_label(&source) && tip == source {
+        return true;
+    }
+    if tip.len() >= 3 {
+        let last_segment = app_id
+            .rsplit(['.', '!', '\\', '/'])
+            .next()
+            .map(normalized_app_token)
+            .unwrap_or_default();
+        if last_segment == tip {
+            return true;
+        }
+    }
+    false
+}
+
+/// Returns the newest matching Windows toast and how many matching toasts are
+/// still active, so the hover card can show the latest message and a count.
+fn latest_matching_windows_toast(
+    entry: &TrayIconEntry,
+    notifications: &[TrayNotification],
+) -> (Option<TrayNotification>, usize) {
+    let mut newest: Option<&TrayNotification> = None;
+    let mut count = 0usize;
+    for notification in notifications.iter().filter(|item| item.is_windows_toast) {
+        if !tray_notification_matches_entry(entry, notification) {
+            continue;
+        }
+        count += 1;
+        let is_newer = newest.is_none_or(|current| {
+            (notification.arrival_ms, notification.id.as_str())
+                > (current.arrival_ms, current.id.as_str())
+        });
+        if is_newer {
+            newest = Some(notification);
+        }
+    }
+    (newest.cloned(), count)
+}
+
+fn tray_tooltip_snapshot_with_notifications(
+    entry: &TrayIconEntry,
+    notifications: &[TrayNotification],
+) -> TrayTooltipSnapshot {
+    let (toast, toast_count) = latest_matching_windows_toast(entry, notifications);
+    let info_body = entry.info.trim();
+    let show_balloon = !info_body.is_empty()
+        && toast
+            .as_ref()
+            .is_none_or(|item| entry.attention_at_ms as i64 >= item.arrival_ms);
+    if show_balloon {
+        return tray_tooltip_snapshot(entry);
+    }
+    if let Some(toast) = toast {
+        let label = if entry.tip.trim().is_empty() {
+            toast.source.trim().to_string()
+        } else {
+            entry.tip.trim().to_string()
+        };
+        let has_body = !toast.body.trim().is_empty();
+        return normalized_tooltip_snapshot(
+            &label,
+            if has_body {
+                toast.title.trim().to_string()
+            } else {
+                String::new()
+            },
+            if has_body {
+                toast.body.trim().to_string()
+            } else {
+                toast.title.trim().to_string()
+            },
+            Some(toast),
+            toast_count.saturating_sub(1),
+        );
+    }
+    tray_tooltip_snapshot(entry)
+}
+
+fn estimate_wrapped_lines(text: &str, max_width: f32, font_px: f32, max_lines: usize) -> usize {
+    let cjk_width = font_px * 1.02;
+    let ascii_width = font_px * 0.64;
+    let space_width = font_px * 0.36;
+    let mut lines = 0usize;
+    for paragraph in text.split('\n') {
+        let mut line_width = 0.0f32;
+        let mut paragraph_lines = 1usize;
+        for ch in paragraph.chars() {
+            let char_width = if ch == ' ' {
+                space_width
+            } else if ch.is_ascii() {
+                ascii_width
+            } else {
+                cjk_width
+            };
+            if line_width > 0.0 && line_width + char_width > max_width {
+                paragraph_lines += 1;
+                line_width = char_width;
+            } else {
+                line_width += char_width;
+            }
+        }
+        lines += paragraph_lines;
+    }
+    lines.clamp(1, max_lines.max(1))
+}
+
+fn estimate_text_max_line_width(text: &str, font_px: f32) -> f32 {
+    let mut best: f32 = 0.0;
+    for line in text.split('\n') {
+        let mut width = 0.0f32;
+        for ch in line.chars() {
+            width += if ch == ' ' {
+                font_px * 0.36
+            } else if ch.is_ascii() {
+                font_px * 0.62
+            } else {
+                font_px * 1.06
+            };
+        }
+        if width > best {
+            best = width;
+        }
+    }
+    best
+}
+
+/// Compact, content-sized tooltip width matching native Explorer:
+/// plain icon tooltips hug their label (e.g. ~90 px for "WorkBuddy", never a
+/// fixed 304 px bar); message preview cards size to their text within
+/// 180..=304 px and keep click-to-open support.
+fn tray_tooltip_width_for(snapshot: &TrayTooltipSnapshot, is_label: bool) -> f32 {
+    if is_label {
+        return taskbar_label_tooltip_width(&snapshot.label);
+    }
+    // Inner padding + 1 px borders + 6 px glyph-shaping safety margin so CJK
+    // labels never wrap or clip inside the calculated client width.
+    let chrome = TRAY_TOOLTIP_PAD_X * 2.0 + 2.0 + 6.0;
+    if snapshot.body.trim().is_empty() {
+        return (estimate_text_max_line_width(&snapshot.label, 13.0) + chrome)
+            .ceil()
+            .clamp(60.0, 360.0);
+    }
+    let natural = estimate_text_max_line_width(&snapshot.label, 12.5)
+        .max(estimate_text_max_line_width(&snapshot.title, 12.0))
+        .max(estimate_text_max_line_width(&snapshot.body, 12.0));
+    (natural + chrome)
+        .ceil()
+        .clamp(180.0, TRAY_TOOLTIP_WINDOW_W)
+}
+
+/// Logical height needed by the tooltip card for its content-sized width.
+fn tray_tooltip_height(snapshot: &TrayTooltipSnapshot, is_label: bool) -> f32 {
+    let width = tray_tooltip_width_for(snapshot, is_label);
+    let text_w = (width - TRAY_TOOLTIP_PAD_X * 2.0 - 2.0 - 4.0).max(24.0);
+    let mut height = TRAY_TOOLTIP_PAD_Y * 2.0
+        + estimate_wrapped_lines(&snapshot.label, text_w, 13.0, 2) as f32 * TRAY_TOOLTIP_LINE_H;
+    if !snapshot.body.is_empty() {
+        let show_title =
+            !snapshot.title.is_empty() && !snapshot.title.eq_ignore_ascii_case(&snapshot.label);
+        if show_title {
+            height += TRAY_TOOLTIP_BLOCK_GAP
+                + estimate_wrapped_lines(&snapshot.title, text_w, 12.0, 2) as f32
+                    * TRAY_TOOLTIP_LINE_H;
+        }
+        height += TRAY_TOOLTIP_BLOCK_GAP
+            + estimate_wrapped_lines(
+                &snapshot.body,
+                text_w,
+                12.0,
+                TRAY_TOOLTIP_MAX_BODY_LINES,
+            ) as f32
+                * TRAY_TOOLTIP_LINE_H;
+        if snapshot.clickable {
+            height += TRAY_TOOLTIP_BLOCK_GAP + TRAY_TOOLTIP_HINT_LINE_H;
+        }
+    }
+    height.ceil().max(28.0)
+}
+
+/// Compact width for the plain taskbar button label popup ("开始", "搜索",
+/// pinned app names) instead of always using the 304 px tray message width.
+fn taskbar_label_tooltip_width(label: &str) -> f32 {
+    let text_width: f32 = label
+        .chars()
+        .map(|ch| if ch.is_ascii() { 13.0 * 0.64 } else { 13.0 * 1.12 })
+        .sum();
+    (text_width.ceil() + 32.0).clamp(56.0, 360.0)
+}
+
+#[derive(Clone)]
+enum TrayTooltipSource {
+    Tray { seed: TrayIconEntry },
+    Label { label: String },
+}
+
+#[derive(Clone)]
+struct TrayTooltipRequest {
+    key: String,
+    source: TrayTooltipSource,
+    cursor_x: i32,
+    cursor_y: i32,
+    monitor: ScreenRect,
+    scale: f32,
+    dock: DockEdge,
+    hide_at: Option<Instant>,
+    auto_hide_at: Option<Instant>,
+    /// Set by the tooltip poller once the live snapshot is known: whether the
+    /// card is an actionable message preview that must stay while hovered.
+    interactive: bool,
+    was_in_card: bool,
+    /// Screen-space physical rect of the hovered icon cell, so the tooltip is
+    /// centred above (or beside) the icon itself instead of tracking cursor drift.
+    anchor_rect: Option<(i32, i32, i32, i32)>,
+    /// Native tooltips wait briefly on a cold hover so sweeping the pointer
+    /// across icons does not pop a tooltip per icon; warm switches are instant.
+    not_before: Instant,
+}
+
+#[derive(Default)]
+struct TrayTooltipShared {
+    request: Option<TrayTooltipRequest>,
+    /// Latest WPN/Windows App SDK toasts, published by the primary taskbar
+    /// poller so the 30 ms tooltip loop never queries the SQLite store itself.
+    recent_windows_toasts: Vec<TrayNotification>,
+}
+
+type TrayTooltipState = Arc<Mutex<TrayTooltipShared>>;
+
+fn tray_tooltip_state() -> TrayTooltipState {
+    static STATE: OnceLock<TrayTooltipState> = OnceLock::new();
+    STATE
+        .get_or_init(|| Arc::new(Mutex::new(TrayTooltipShared::default())))
+        .clone()
+}
+
+fn publish_tray_tooltip_notifications(notifications: &[TrayNotification]) {
+    let state = tray_tooltip_state();
+    let mut shared = state.lock().unwrap_or_else(|err| err.into_inner());
+    shared.recent_windows_toasts.clear();
+    shared
+        .recent_windows_toasts
+        .extend(notifications.iter().filter(|item| item.is_windows_toast).cloned());
+    if shared.recent_windows_toasts.len() > 100 {
+        let overflow = shared.recent_windows_toasts.len() - 100;
+        shared.recent_windows_toasts.drain(0..overflow);
+    }
+}
+
+fn show_tooltip_request(
+    key: String,
+    source: TrayTooltipSource,
+    monitor: ScreenRect,
+    scale: f32,
+    dock: DockEdge,
+    auto_hide_after: Option<Duration>,
+    anchor_rect: Option<(i32, i32, i32, i32)>,
+) {
+    if key.is_empty() {
+        return;
+    }
+    let cursor = cursor_point().unwrap_or((
+        monitor.right - (96.0 * scale.max(0.25)) as i32,
+        match dock {
+            DockEdge::Top => monitor.top + (taskbar_h() * scale.max(0.25)) as i32 + 16,
+            DockEdge::Bottom => monitor.bottom - (taskbar_h() * scale.max(0.25)) as i32 - 24,
+            DockEdge::Left => monitor.top + 120,
+            DockEdge::Right => monitor.top + 120,
+        },
+    ));
+    let state = tray_tooltip_state();
+    let mut shared = state.lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(request) = shared.request.as_mut()
+        && request.key == key
+    {
+        request.source = source;
+        request.monitor = monitor;
+        request.scale = scale;
+        request.dock = dock;
+        request.hide_at = None;
+        request.auto_hide_at = auto_hide_after.map(|duration| Instant::now() + duration);
+        request.was_in_card = false;
+        if anchor_rect.is_some() {
+            request.anchor_rect = anchor_rect;
+        }
+        return;
+    }
+    // Taskbar button labels appear immediately on hover; tray icon tips hold
+    // back briefly on a cold hover (warm icon-to-icon switches stay immediate).
+    let not_before = if matches!(source, TrayTooltipSource::Label { .. }) || shared.request.is_some() {
+        Instant::now()
+    } else {
+        Instant::now() + Duration::from_millis(TRAY_TOOLTIP_HOVER_DELAY_MS)
+    };
+    shared.request = Some(TrayTooltipRequest {
+        key,
+        source,
+        cursor_x: cursor.0,
+        cursor_y: cursor.1,
+        monitor,
+        scale,
+        dock,
+        hide_at: None,
+        auto_hide_at: auto_hide_after.map(|duration| Instant::now() + duration),
+        interactive: false,
+        was_in_card: false,
+        anchor_rect,
+        not_before,
+    });
+}
+
+/// Called when the pointer enters a visible tray icon or an icon in the
+/// hidden-icons flyout. The anchor is the real icon cell rect when known, so the
+/// tooltip floats outside the taskbar/overflow window instead of being clipped
+/// inside it by the in-window GPUI tooltip layer.
+fn tray_tooltip_show(
+    key: String,
+    entry: TrayIconEntry,
+    monitor: ScreenRect,
+    scale: f32,
+    dock: DockEdge,
+    anchor_rect: Option<(i32, i32, i32, i32)>,
+) {
+    show_tooltip_request(
+        key,
+        TrayTooltipSource::Tray { seed: entry },
+        monitor,
+        scale,
+        dock,
+        None,
+        anchor_rect,
+    );
+}
+
+/// Plain taskbar button label popup (replaces GPUI's `.tooltip`, whose
+/// visibility is tied to `window.mouse_position()` and can remain stuck after
+/// the pointer leaves the taskbar for another application).
+fn taskbar_tooltip_show(
+    key: String,
+    label: String,
+    monitor: ScreenRect,
+    scale: f32,
+    dock: DockEdge,
+) {
+    show_tooltip_request(
+        key,
+        TrayTooltipSource::Label { label },
+        monitor,
+        scale,
+        dock,
+        Some(Duration::from_millis(TASKBAR_LABEL_TOOLTIP_LIFETIME_MS)),
+        None,
+    );
+}
+
+/// Starts a short grace period when the pointer leaves a control so moving
+/// between adjacent icons does not flicker, while leaving another icon alone.
+fn tray_tooltip_hide(key: &str) {
+    let state = tray_tooltip_state();
+    let mut shared = state.lock().unwrap_or_else(|err| err.into_inner());
+    if let Some(request) = shared.request.as_mut()
+        && request.key == key
+    {
+        let grace_ms = if matches!(request.source, TrayTooltipSource::Label { .. }) {
+            80
+        } else {
+            TRAY_TOOLTIP_LEAVE_GRACE_MS
+        };
+        let deadline = Instant::now() + Duration::from_millis(grace_ms);
+        request.hide_at = Some(match request.hide_at {
+            Some(existing) if existing <= deadline => existing,
+            _ => deadline,
+        });
+    }
+}
+
+fn clear_taskbar_label_tooltip() {
+    let state = tray_tooltip_state();
+    let mut shared = state.lock().unwrap_or_else(|err| err.into_inner());
+    if shared
+        .request
+        .as_ref()
+        .is_some_and(|request| matches!(request.source, TrayTooltipSource::Label { .. }))
+    {
+        shared.request = None;
+    }
+}
+
+fn clear_tray_tooltip() {
+    let state = tray_tooltip_state();
+    let mut shared = state.lock().unwrap_or_else(|err| err.into_inner());
+    shared.request = None;
+}
+
+/// Forwards Explorer's `WM_MOUSEMOVE` tray callback so apps that render their
+/// own hover message preview (such as WeChat) receive native hover notifications.
+/// `min_interval_ms == 0` always sends immediately; positive values throttle.
+fn tray_forward_hover_callback(entry: &TrayIconEntry, min_interval_ms: u64) {
+    if entry.callback_message == 0 || entry.owner_hwnd == 0 {
+        return;
+    }
+    static LAST_SENT: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+    let map = LAST_SENT.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = tray_icon_key(entry);
+    let now = Instant::now();
+    {
+        let mut guard = map.lock().unwrap_or_else(|err| err.into_inner());
+        if min_interval_ms > 0
+            && guard.get(&key).is_some_and(|last| {
+                now.duration_since(*last) < Duration::from_millis(min_interval_ms)
+            })
+        {
+            return;
+        }
+        guard.insert(key, now);
+    }
+    if let Some((x, y)) = cursor_point() {
+        let _ = post_tray_mouse_move(entry, x, y);
+    }
+}
+
+/// Detects an app-owned popup (e.g. WeChat's own hover preview window) appearing
+/// directly above the hovered tray icon so our generic tooltip never overlaps or
+/// hides it. Native Explorer lets the app's own window be the hover surface.
+fn tray_owner_preview_window_above_anchor(
+    owner_hwnd: usize,
+    dock: DockEdge,
+    anchor: Option<(i32, i32, i32, i32)>,
+) -> bool {
+    if owner_hwnd == 0 {
+        return false;
+    }
+    let Some(a) = anchor else { return false };
+    unsafe {
+        use windows::Win32::Foundation::{HWND, LPARAM, RECT};
+        use windows::core::BOOL;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
+        };
+        struct Ctx {
+            pid: u32,
+            dock: DockEdge,
+            a: (i32, i32, i32, i32),
+            found: bool,
+        }
+        unsafe extern "system" fn enum_cb(hwnd: HWND, lparam: LPARAM) -> BOOL {
+            unsafe {
+                let ctx = &mut *(lparam.0 as *mut Ctx);
+                if !IsWindowVisible(hwnd).as_bool() {
+                    return BOOL(1);
+                }
+                let mut pid = 0u32;
+                GetWindowThreadProcessId(hwnd, Some(&mut pid));
+                if pid != ctx.pid {
+                    return BOOL(1);
+                }
+                let mut r = RECT::default();
+                if GetWindowRect(hwnd, &mut r).is_err() {
+                    return BOOL(1);
+                }
+                let (w, h) = (r.right - r.left, r.bottom - r.top);
+                if !(70..=680).contains(&w) || !(24..=900).contains(&h) {
+                    return BOOL(1);
+                }
+                let mut title = [0u16; 64];
+                let n = GetWindowTextW(hwnd, &mut title);
+                if String::from_utf16_lossy(&title[..(n.max(0) as usize)]).starts_with("WinShell") {
+                    return BOOL(1);
+                }
+                let (ax0, ay0, ax1, ay1) = ctx.a;
+                let above = match ctx.dock {
+                    DockEdge::Bottom => r.bottom <= ay0 + 16 && r.bottom >= ay0 - 700,
+                    DockEdge::Top => r.top >= ay1 - 16 && r.top <= ay1 + 700,
+                    DockEdge::Left => r.left >= ax1 - 16 && r.left <= ax1 + 500,
+                    DockEdge::Right => r.right <= ax0 + 16 && r.right >= ax0 - 500,
+                };
+                let near = match ctx.dock {
+                    DockEdge::Bottom | DockEdge::Top => r.right >= ax0 - 200 && r.left <= ax1 + 200,
+                    DockEdge::Left | DockEdge::Right => r.bottom >= ay0 - 250 && r.top <= ay1 + 250,
+                };
+                if above && near {
+                    ctx.found = true;
+                    return BOOL(0);
+                }
+                BOOL(1)
+            }
+        }
+        let mut pid = 0u32;
+        GetWindowThreadProcessId(
+            HWND(owner_hwnd as *mut std::ffi::c_void),
+            Some(&mut pid),
+        );
+        if pid == 0 {
+            return false;
+        }
+        let mut ctx = Ctx {
+            pid,
+            dock,
+            a,
+            found: false,
+        };
+        let _ = EnumWindows(Some(enum_cb), LPARAM(&mut ctx as *mut Ctx as isize));
+        ctx.found
+    }
+}
+
+/// Reads the icon's live record from the shared tray store and combines it
+/// with the latest matching Windows toast. Returns `None` when the icon has
+/// disappeared, so a stale tooltip is never left on screen.
+fn live_tray_tooltip_snapshot(request: &TrayTooltipRequest) -> Option<TrayTooltipSnapshot> {
+    match &request.source {
+        TrayTooltipSource::Label { label } => Some(normalized_tooltip_snapshot(
+            label,
+            String::new(),
+            String::new(),
+            None,
+            0,
+        )),
+        TrayTooltipSource::Tray { seed } => {
+            let key = tray_icon_key(seed);
+            let slot = SHARED_TRAY_STORE.lock().ok().and_then(|slot| slot.clone());
+            let Some(store) = slot else {
+                return Some(tray_tooltip_snapshot(seed));
+            };
+            let live = store.lock().ok().and_then(|entries| {
+                entries
+                    .iter()
+                    .find(|entry| tray_icon_key(entry) == key)
+                    .cloned()
+            })?;
+            let notifications = tray_tooltip_state()
+                .lock()
+                .map(|state| state.recent_windows_toasts.clone())
+                .unwrap_or_default();
+            Some(tray_tooltip_snapshot_with_notifications(
+                &live,
+                &notifications,
+            ))
+        }
+    }
+}
+
+/// Returns true while a clickable tray message card sits under `point`, so the
+/// hidden-icons flyout's outside-click poller does not tear the card/request
+/// down on mouse-down before the card receives the click.
+fn tray_tooltip_clickable_at_point(point: (i32, i32)) -> bool {
+    let interactive = tray_tooltip_state()
+        .lock()
+        .map(|state| state.request.as_ref().is_some_and(|request| request.interactive))
+        .unwrap_or(false);
+    if !interactive {
+        return false;
+    }
+    find_tray_tooltip_window()
+        .filter(|hwnd| is_own_window_visible(*hwnd))
+        .and_then(win32_window_rect)
+        .is_some_and(|rect| point_in_rect(point, rect))
+}
+
+#[derive(Clone)]
+enum TrayTooltipAction {
+    Tray {
+        key: String,
+        entry: TrayIconEntry,
+        notification: Option<TrayNotification>,
+        title: String,
+        body: String,
+    },
+}
+
+fn tray_tooltip_action(
+    request: &TrayTooltipRequest,
+    snapshot: &TrayTooltipSnapshot,
+) -> Option<TrayTooltipAction> {
+    if !snapshot.clickable {
+        return None;
+    }
+    let TrayTooltipSource::Tray { seed } = &request.source else {
+        return None;
+    };
+    Some(TrayTooltipAction::Tray {
+        key: request.key.clone(),
+        entry: seed.clone(),
+        notification: snapshot.notification.clone(),
+        title: snapshot.title.clone(),
+        body: snapshot.body.clone(),
+    })
+}
+
+/// Removes the matching legacy `NIF_INFO` balloon from the notification feed
+/// after its hover card is clicked, mirroring a clicked Windows banner being
+/// removed from the notification center.
+fn remove_acknowledged_tray_notifications(entry: &TrayIconEntry, title: &str, body: &str) {
+    if body.trim().is_empty() {
+        return;
+    }
+    let source = normalized_app_token(&entry.tip);
+    let target_id = notifications_snapshot()
+        .into_iter()
+        .filter(|item| !item.is_windows_toast)
+        .rfind(|item| {
+            let owner_match = !entry.owner_exe.is_empty()
+                && exe_path_eq(&entry.owner_exe, &item.owner_exe);
+            let source_match = !is_generic_app_label(&source)
+                && normalized_app_token(&item.source) == source;
+            let content_match = item.body.trim().eq_ignore_ascii_case(body.trim())
+                && (title.trim().is_empty() || item.title.trim().eq_ignore_ascii_case(title.trim()));
+            (owner_match || source_match) && content_match
+        })
+        .map(|item| item.id);
+    if let Some(id) = target_id {
+        remove_notification(&id);
+    }
+}
+
+fn place_tray_tooltip(
+    cursor_x: i32,
+    cursor_y: i32,
+    monitor: ScreenRect,
+    scale: f32,
+    dock: DockEdge,
+    width: i32,
+    height: i32,
+) -> (i32, i32) {
+    let scale = if scale.is_finite() && scale > 0.25 {
+        scale
+    } else {
+        1.0
+    };
+    let gap = (12.0 * scale).round().max(4.0) as i32;
+    let margin = (8.0 * scale).round().max(4.0) as i32;
+    let min_x = monitor.left + margin;
+    let max_x = (monitor.right - margin - width).max(min_x);
+    let min_y = monitor.top + margin;
+    let max_y = (monitor.bottom - margin - height).max(min_y);
+    let (x, y) = match dock {
+        DockEdge::Top => (cursor_x - width / 2, cursor_y + gap),
+        DockEdge::Bottom => (cursor_x - width / 2, cursor_y - gap - height),
+        DockEdge::Left => (cursor_x + gap, cursor_y - height / 2),
+        DockEdge::Right => (cursor_x - gap - width, cursor_y - height / 2),
+    };
+    (x.clamp(min_x, max_x), y.clamp(min_y, max_y))
+}
+
+/// Clears the last captured tray balloon payload when the user interacts with
+/// the owning icon or dismisses its attention request, so a later hover never
+/// replays an already-acknowledged message.
+fn clear_tray_message_fields(entry: &mut TrayIconEntry) {
+    entry.info_title.clear();
+    entry.info.clear();
+    entry.info_flags = 0;
+}
+
+fn find_tray_tooltip_window() -> Option<isize> {
+    win_sysinfo::shell_windows::find_own_window_by_title("WinShellTrayTooltip")
+}
+
+fn place_tray_tooltip_with_anchor(
+    cursor_x: i32,
+    cursor_y: i32,
+    monitor: ScreenRect,
+    scale: f32,
+    dock: DockEdge,
+    size: (i32, i32),
+    anchor_rect: Option<(i32, i32, i32, i32)>,
+) -> (i32, i32) {
+    let (width, height) = size;
+    let Some((l, t, r, b)) = anchor_rect else {
+        return place_tray_tooltip(cursor_x, cursor_y, monitor, scale, dock, width, height);
+    };
+    let scale = if scale.is_finite() && scale > 0.25 {
+        scale
+    } else {
+        1.0
+    };
+    let gap = (6.0 * scale).round().max(3.0) as i32;
+    let margin = (4.0 * scale).round().max(2.0) as i32;
+    let min_x = monitor.left + margin;
+    let max_x = (monitor.right - margin - width).max(min_x);
+    let min_y = monitor.top + margin;
+    let max_y = (monitor.bottom - margin - height).max(min_y);
+    let center_x = (l + r) / 2;
+    let center_y = (t + b) / 2;
+    let (x, y) = match dock {
+        DockEdge::Top => (center_x - width / 2, b + gap),
+        DockEdge::Bottom => (center_x - width / 2, t - gap - height),
+        DockEdge::Left => (r + gap, center_y - height / 2),
+        DockEdge::Right => (l - gap - width, center_y - height / 2),
+    };
+    (x.clamp(min_x, max_x), y.clamp(min_y, max_y))
+}
+
+/// Screen rect of a visible taskbar tray icon cell (client-anchored along the
+/// taskbar thickness so the tooltip never overlaps the taskbar itself).
+fn taskbar_tray_anchor_rect(
+    taskbar_hwnd: isize,
+    scale: f32,
+    dock: DockEdge,
+    cursor: (i32, i32),
+) -> Option<(i32, i32, i32, i32)> {
+    let (l, t, r, b) = win32_window_rect(taskbar_hwnd)?;
+    let m = own_window_metrics(taskbar_hwnd);
+    let cl = l + m.as_ref().map(|m| m.left_offset).unwrap_or(0);
+    let ct = t + m.as_ref().map(|m| m.top_offset).unwrap_or(0);
+    let cw = m.as_ref().map(|m| m.client_w).unwrap_or(r - l);
+    let ch = m.as_ref().map(|m| m.client_h).unwrap_or(b - t);
+    let half = to_physical(16.0, scale.max(0.25)).max(8);
+    match dock {
+        DockEdge::Left => Some((cl, cursor.1 - half, cl + cw, cursor.1 + half)),
+        DockEdge::Right => Some((cl, cursor.1 - half, cl + cw, cursor.1 + half)),
+        DockEdge::Top => Some((cursor.0 - half, ct, cursor.0 + half, ct + ch)),
+        DockEdge::Bottom => Some((cursor.0 - half, ct, cursor.0 + half, ct + ch)),
+    }
+}
+
+/// Screen rect of the icon cell under the cursor inside the overflow flyout,
+/// computed from its 40 px grid geometry and client origin.
+fn overflow_tray_anchor_rect(scale: f32, cursor: (i32, i32)) -> Option<(i32, i32, i32, i32)> {
+    let hwnd = find_tray_overflow_window()?;
+    let (l, t, _, _) = win32_window_rect(hwnd)?;
+    let m = own_window_metrics(hwnd);
+    let cl = l + m.as_ref().map(|m| m.left_offset).unwrap_or(0);
+    let ct = t + m.as_ref().map(|m| m.top_offset).unwrap_or(0);
+    let scale = scale.clamp(0.5, 4.0);
+    let pitch = (TRAY_OVERFLOW_CELL * scale).round().max(16.0) as i32;
+    let inset = ((TRAY_OVERFLOW_PAD + 1.0) * scale).round() as i32;
+    let col = ((cursor.0 - cl - inset).max(0)) / pitch;
+    let row = ((cursor.1 - ct - inset).max(0)) / pitch;
+    let cell_l = cl + inset + col * pitch;
+    let cell_t = ct + inset + row * pitch;
+    Some((cell_l, cell_t, cell_l + pitch, cell_t + pitch))
+}
+
+/// Standalone topmost tooltip popup for visible and hidden tray icons. It is
+/// shared by every taskbar monitor and sized/positioned by native screen
+/// pixels, so it is never clipped by the 48px taskbar or 208px overflow window.
+/// Arms on a fresh left-button press inside the tooltip card and fires once
+/// on release, without depending on GPUI click synthesis for the
+/// non-activating tooltip window. Presses that begin outside the card never
+/// arm it, even if the pointer is dragged across the card while held.
+#[derive(Default)]
+struct TrayTooltipClickTracker {
+    was_down: bool,
+    pressed_inside: bool,
+}
+
+impl TrayTooltipClickTracker {
+    fn update(&mut self, in_card: bool, left_down: bool) -> bool {
+        let mut clicked = false;
+        if in_card && self.pressed_inside && !left_down {
+            self.pressed_inside = false;
+            clicked = true;
+        } else {
+            if in_card && left_down && !self.was_down {
+                self.pressed_inside = true;
+            }
+            if !in_card && !left_down {
+                self.pressed_inside = false;
+            }
+        }
+        self.was_down = left_down;
+        clicked
+    }
+}
+
+struct TrayTooltipApp {
+    key: Option<String>,
+    snapshot: Option<TrayTooltipSnapshot>,
+    action: Option<TrayTooltipAction>,
+    _poll_task: Task<()>,
+}
+
+impl TrayTooltipApp {
+    fn new(cx: &mut Context<Self>) -> Self {
+        let shared = tray_tooltip_state();
+        let _poll_task = cx.spawn(async move |this, cx| {
+            let mut last_applied: Option<(i32, i32, i32, i32)> = None;
+            let mut last_logged: Option<(String, String, String, String)> = None;
+            let mut no_activate_ready = false;
+            let mut card_clicks = TrayTooltipClickTracker::default();
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(30))
+                    .await;
+                let now = Instant::now();
+                let request = {
+                    let mut state = shared.lock().unwrap_or_else(|err| err.into_inner());
+                    let expired_hide = state
+                        .request
+                        .as_ref()
+                        .and_then(|request| request.hide_at)
+                        .is_some_and(|deadline| now >= deadline);
+                    let expired_auto = state
+                        .request
+                        .as_ref()
+                        .and_then(|request| request.auto_hide_at)
+                        .is_some_and(|deadline| now >= deadline);
+                    if expired_hide || expired_auto {
+                        state.request = None;
+                    }
+                    state.request.clone()
+                };
+                // While hovering a tray icon, pump `WM_MOUSEMOVE` like Explorer
+                // and yield the surface when the app opens its own preview window.
+                if let Some(req) = request.as_ref()
+                    && let TrayTooltipSource::Tray { seed } = &req.source
+                {
+                    let cursor = cursor_point();
+                    let still_over_icon = cursor.is_none_or(|(cx, cy)| {
+                        (cx - req.cursor_x).abs() <= 56 && (cy - req.cursor_y).abs() <= 56
+                    });
+                    if still_over_icon {
+                        tray_forward_hover_callback(seed, 100);
+                    }
+                    if tray_owner_preview_window_above_anchor(
+                        seed.owner_hwnd,
+                        req.dock,
+                        req.anchor_rect,
+                    ) {
+                        if let Some(tooltip_hwnd) = find_tray_tooltip_window()
+                            && is_own_window_visible(tooltip_hwnd)
+                        {
+                            let _ = set_own_window_visible(tooltip_hwnd, false);
+                        }
+                        continue;
+                    }
+                }
+                if request.as_ref().is_some_and(|request| now < request.not_before) {
+                    continue;
+                }
+                let live = request.as_ref().and_then(|request| {
+                    live_tray_tooltip_snapshot(request).map(|snapshot| (request.clone(), snapshot))
+                });
+                if request.is_some() && live.is_none() {
+                    let mut state = shared.lock().unwrap_or_else(|err| err.into_inner());
+                    state.request = None;
+                }
+
+                let Some(tooltip_hwnd) = find_tray_tooltip_window() else {
+                    continue;
+                };
+                if !no_activate_ready {
+                    let _ = set_own_window_no_activate(tooltip_hwnd);
+                    no_activate_ready = true;
+                }
+                let visible = is_own_window_visible(tooltip_hwnd);
+                let mut desired_key: Option<String> = None;
+                let mut desired_snapshot: Option<TrayTooltipSnapshot> = None;
+                let mut desired_action: Option<TrayTooltipAction> = None;
+                let mut desired_rect: Option<(i32, i32, i32, i32)> = None;
+                let mut current_in_card = false;
+                if let Some((request, snapshot)) = live {
+                    let scale = if request.scale.is_finite() && request.scale > 0.25 {
+                        request.scale
+                    } else {
+                        1.0
+                    };
+                    let is_label = matches!(request.source, TrayTooltipSource::Label { .. });
+                    let width_logical = tray_tooltip_width_for(&snapshot, is_label);
+                    let width = to_physical(width_logical, scale).max(1);
+                    let height =
+                        to_physical(tray_tooltip_height(&snapshot, is_label), scale).max(1);
+                    let (x, y) = place_tray_tooltip_with_anchor(
+                        request.cursor_x,
+                        request.cursor_y,
+                        request.monitor,
+                        scale,
+                        request.dock,
+                        (width, height),
+                        request.anchor_rect,
+                    );
+                    // Track the real pointer instead of trusting only GPUI
+                    // hover callbacks: leaving the taskbar window for another
+                    // application can miss `MouseExitEvent`, and a message card
+                    // must stay alive while the pointer moves from the icon
+                    // into the card to click it.
+                    let cursor = cursor_point();
+                    let in_card = snapshot.clickable
+                        && cursor
+                            .is_some_and(|point| point_in_rect(point, (x, y, x + width, y + height)));
+                    current_in_card = in_card;
+                    let tolerance = if is_label {
+                        to_physical(56.0, scale).max(16)
+                    } else {
+                        to_physical(36.0, scale).max(12)
+                    };
+                    let near_anchor = cursor.is_none_or(|(cx, cy)| {
+                        (cx - request.cursor_x).abs() <= tolerance
+                            && (cy - request.cursor_y).abs() <= tolerance
+                    });
+                    let mut interactive = request.interactive;
+                    let mut was_in_card = request.was_in_card;
+                    let mut hide_at = request.hide_at;
+                    if is_label {
+                        if cursor.is_some() && !near_anchor {
+                            hide_at = Some(now);
+                        }
+                    } else {
+                        interactive = snapshot.clickable;
+                        if in_card {
+                            was_in_card = true;
+                            hide_at = None;
+                        } else if was_in_card {
+                            was_in_card = false;
+                            hide_at = Some(
+                                now + Duration::from_millis(TRAY_TOOLTIP_CARD_LEAVE_GRACE_MS),
+                            );
+                        } else if cursor.is_some()
+                            && !near_anchor
+                            && hide_at.is_none()
+                        {
+                            hide_at = Some(
+                                now + Duration::from_millis(TRAY_TOOLTIP_LEAVE_GRACE_MS),
+                            );
+                        }
+                    }
+                    {
+                        let mut state = shared.lock().unwrap_or_else(|err| err.into_inner());
+                        if let Some(live_request) = state.request.as_mut()
+                            && live_request.key == request.key
+                        {
+                            live_request.interactive = interactive;
+                            live_request.was_in_card = was_in_card;
+                            live_request.hide_at = hide_at;
+                        }
+                    }
+                    let hide_now = hide_at.is_some_and(|deadline| now >= deadline);
+                    if !hide_now {
+                        desired_key = Some(request.key.clone());
+                        desired_snapshot = Some(snapshot.clone());
+                        desired_action = tray_tooltip_action(&request, &snapshot);
+                        desired_rect = Some((x, y, width, height));
+                        if !visible {
+                            if move_own_window(tooltip_hwnd, x, y, width, height).is_ok() {
+                                last_applied = Some((x, y, width, height));
+                            }
+                            if let Err(error) = show_own_window_no_activate_topmost(tooltip_hwnd) {
+                                tray_log(&format!("tooltip window show_failed error={error}"));
+                            }
+                        } else if last_applied != desired_rect
+                            && move_own_window(tooltip_hwnd, x, y, width, height).is_ok()
+                        {
+                            last_applied = desired_rect;
+                        }
+                        if !snapshot.body.is_empty() {
+                            let signature = (
+                                request.key.clone(),
+                                snapshot.label.clone(),
+                                snapshot.title.clone(),
+                                snapshot.body.clone(),
+                            );
+                            if last_logged.as_ref() != Some(&signature) {
+                                tray_log(&format!(
+                                    "tooltip message shown key={} label={:?} title={:?} body={:?} clickable={} extra={}",
+                                    request.key,
+                                    snapshot.label,
+                                    snapshot.title,
+                                    snapshot.body,
+                                    snapshot.clickable,
+                                    snapshot.extra_count
+                                ));
+                                last_logged = Some(signature);
+                            }
+                        }
+                    }
+                }
+                // The card is a non-activating topmost popup; physical clicks
+                // are detected from the real button state while the pointer is
+                // inside the card, so activation never depends on GPUI click
+                // synthesis for this window.
+                let click_card = card_clicks.update(current_in_card, left_button_down());
+                if desired_rect.is_none() && visible {
+                    let _ = set_own_window_visible(tooltip_hwnd, false);
+                    last_applied = None;
+                    last_logged = None;
+                }
+                let alive = this.update(cx, |this, cx| {
+                    let changed = this.key != desired_key || this.snapshot != desired_snapshot;
+                    this.action = desired_action;
+                    if changed {
+                        this.key = desired_key;
+                        this.snapshot = desired_snapshot;
+                        cx.notify();
+                    }
+                    if click_card {
+                        this.activate_card(cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            key: None,
+            snapshot: None,
+            action: None,
+            _poll_task,
+        }
+    }
+
+    fn activate_card(&mut self, cx: &mut Context<Self>) {
+        let Some(action) = self.action.take() else {
+            return;
+        };
+        clear_tray_tooltip();
+        self.key = None;
+        self.snapshot = None;
+        let TrayTooltipAction::Tray {
+            key,
+            entry,
+            notification,
+            title,
+            body,
+        } = action;
+        // Clicking the preview acknowledges the message or notification just
+        // like clicking the tray icon / notification banner.
+        clear_tray_attention_for_key(&key);
+        if !entry.owner_exe.is_empty() {
+            clear_flash_for_exe(&entry.owner_exe);
+        }
+        if entry.owner_hwnd != 0 {
+            clear_window_flash(entry.owner_hwnd as isize);
+        }
+        hide_tray_overflow_window();
+        let is_toast = notification
+            .as_ref()
+            .is_some_and(|item| item.is_windows_toast);
+        if let Some(item) = notification
+            && item.is_windows_toast
+        {
+            if let Some(id) = notification_wpn_id(&item) {
+                windows_notifications::dismiss_windows_notification(id);
+            }
+            let item_id = item.id.clone();
+            let fallback_entry = entry.clone();
+            cx.background_spawn(async move {
+                if let Err(error) = windows_notifications::activate_windows_notification(&item) {
+                    tray_log(&format!(
+                        "tooltip toast activate failed id={} error={error}",
+                        item_id
+                    ));
+                    let clicked = post_tray_click(&fallback_entry, TrayClickKind::Left);
+                    tray_log(&format!(
+                        "tooltip toast fallback tray_click ok={clicked} key={}",
+                        tray_icon_key(&fallback_entry)
+                    ));
+                }
+            })
+            .detach();
+        } else {
+            remove_acknowledged_tray_notifications(&entry, &title, &body);
+            let clicked = post_tray_click(&entry, TrayClickKind::Left);
+            tray_log(&format!(
+                "tooltip message click key={} ok={clicked} body={:?}",
+                key, body
+            ));
+        }
+        tray_log(&format!(
+            "tooltip card activated key={} toast={is_toast}",
+            key
+        ));
+        cx.notify();
+    }
+}
+
+impl Render for TrayTooltipApp {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(snapshot) = self.snapshot.clone() else {
+            return div().size_full().into_any_element();
+        };
+        let root = v_flex()
+            .id("tray-tooltip-card")
+            .size_full()
+            .px(px(TRAY_TOOLTIP_PAD_X))
+            .py(px(TRAY_TOOLTIP_PAD_Y))
+            .gap(px(TRAY_TOOLTIP_BLOCK_GAP))
+            .font_family("Microsoft YaHei UI")
+            .bg(themed_rgb(0x2b2b2b))
+            .rounded(px(4.))
+            .border_1()
+            .border_color(themed_rgba(0xffffff1a));
+        let root = if snapshot.clickable {
+            root.cursor_pointer()
+                .hover(|style| style.bg(themed_rgb(0x343434)))
+        } else {
+            root
+        };
+        if snapshot.body.is_empty() {
+            return root
+                .child(
+                    div()
+                        .w_full()
+                        .whitespace_normal()
+                        .line_clamp(2)
+                        .text_size(px(13.))
+                        .line_height(px(TRAY_TOOLTIP_LINE_H))
+                        .text_color(themed_rgb(0xf2f5f9))
+                        .child(snapshot.label.clone()),
+                )
+                .into_any_element();
+        }
+        let show_title =
+            !snapshot.title.is_empty() && !snapshot.title.eq_ignore_ascii_case(&snapshot.label);
+        let mut content = root.child(
+            div()
+                .whitespace_normal()
+                .line_clamp(2)
+                .text_size(px(12.5))
+                .line_height(px(TRAY_TOOLTIP_LINE_H))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(themed_rgb(0xf2f5f9))
+                .child(snapshot.label.clone()),
+        );
+        if show_title {
+            content = content.child(
+                div()
+                    .whitespace_normal()
+                    .line_clamp(2)
+                    .text_size(px(12.))
+                    .line_height(px(TRAY_TOOLTIP_LINE_H))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(themed_rgb(0xffffff))
+                    .child(snapshot.title.clone()),
+            );
+        }
+        content = content.child(
+            div()
+                .whitespace_normal()
+                .line_clamp(TRAY_TOOLTIP_MAX_BODY_LINES)
+                .text_size(px(12.))
+                .line_height(px(TRAY_TOOLTIP_LINE_H))
+                .text_color(themed_rgba(0xffffffcc))
+                .child(snapshot.body.clone()),
+        );
+        if snapshot.clickable {
+            let hint = if snapshot.extra_count > 0 {
+                format!("还有 {} 条消息 · 点击查看", snapshot.extra_count)
+            } else {
+                "点击查看".to_string()
+            };
+            content = content.child(
+                div()
+                    .whitespace_normal()
+                    .line_clamp(1)
+                    .text_size(px(10.5))
+                    .line_height(px(TRAY_TOOLTIP_HINT_LINE_H))
+                    .text_color(themed_rgba(0xffffff99))
+                    .child(hint),
+            );
+        }
+        content.into_any_element()
+    }
 }
 
 fn exe_path_eq(a: &str, b: &str) -> bool {
@@ -847,6 +2278,7 @@ fn clear_tray_attention_for_key(key: &str) {
         for entry in entries.iter_mut() {
             if tray_icon_key(entry) == key {
                 entry.attention_at_ms = 0;
+                clear_tray_message_fields(entry);
             }
         }
     }
@@ -1169,6 +2601,21 @@ struct DesktopApp {
 impl DesktopApp {
     fn new(_window: &mut Window, cx: &mut Context<Self>, options: HostOptions) -> Self {
         let monitor = options.monitor.clone();
+        if let Some(monitor) = monitor.as_ref()
+            && let Some(hwnd) = win_sysinfo::shell_windows::find_own_window_by_title(&format!(
+                "WinShellDesktop:{}:{}",
+                monitor.rect.left, monitor.rect.top
+            ))
+            && let Err(code) = align_own_window_client(
+                hwnd,
+                monitor.rect.left,
+                monitor.rect.top,
+                monitor.rect.width(),
+                monitor.rect.height(),
+            )
+        {
+            desktop_log(&format!("align-client failed hwnd={hwnd} code={code}"));
+        }
         let (physical_screen, screen, content, scale) =
             current_content_rect(options.dock, monitor.as_ref());
         let virtual_rect = virtual_screen_rect();
@@ -1229,6 +2676,11 @@ impl DesktopApp {
                 let mut changed = false;
                 if icons_enabled && this.recycle_icon_empty != Some(recycle_empty) {
                     this.recycle_icon_empty = Some(recycle_empty);
+                    // The icon cache key already includes the recycle state,
+                    // but dropping old state images also keeps a stale
+                    // full/empty bitmap from surviving any image-handle reuse.
+                    this.icon_cache.borrow_mut().clear();
+                    desktop_log(&format!("recycle-state empty={recycle_empty}"));
                     changed = true;
                 }
                 if let Some(loaded) = wallpaper_change {
@@ -1390,6 +2842,137 @@ impl DesktopApp {
             .find_map(|(_, path, ix, iy, _, _)| {
                 (x >= ix && x <= ix + cell_w && y >= iy && y <= iy + cell_h).then_some(path)
             })
+    }
+
+    fn recycle_bin_icon_bounds(&self) -> Option<(f32, f32, f32, f32)> {
+        let (cell_w, cell_h, _) = self.icon_metrics();
+        self.icon_layout()
+            .into_iter()
+            .find_map(|(_, path, x, y, _, _)| {
+                (virtual_desktop_kind(&path) == Some(VirtualDesktopKind::RecycleBin))
+                    .then_some((x, y, cell_w, cell_h))
+            })
+    }
+
+    fn point_in_bounds(x: f32, y: f32, bounds: (f32, f32, f32, f32)) -> bool {
+        let (bx, by, bw, bh) = bounds;
+        x >= bx && x <= bx + bw && y >= by && y <= by + bh
+    }
+
+    /// Moves real filesystem entries from a desktop pick-up or an external OLE
+    /// drop into the Recycle Bin, then refreshes the desktop grid and the
+    /// Recycle Bin icon state synchronously so the source window observes the
+    /// removal as soon as the drop completes.
+    fn delete_paths_to_recycle_bin(
+        &mut self,
+        paths: &[PathBuf],
+        source: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let candidates: Vec<PathBuf> = paths
+            .iter()
+            .filter(|path| {
+                !is_virtual_desktop_path(path) && path.exists() && !win_fs::is_recycle_payload(path)
+            })
+            .cloned()
+            .collect();
+        if candidates.is_empty() {
+            desktop_log(&format!(
+                "action=drop-recycle source={source} count=0 ok=true skipped=empty"
+            ));
+            self.set_status("没有可移到回收站的项目");
+            cx.notify();
+            return;
+        }
+        let mut deleted = 0usize;
+        let mut failed: Vec<(String, u32)> = Vec::new();
+        let mut names: Vec<String> = Vec::new();
+        for path in &candidates {
+            let label = path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_else(|| path.to_string_lossy().to_string());
+            match win_fs::delete_to_recycle_bin(path) {
+                Ok(()) => {
+                    deleted += 1;
+                    desktop_log(&format!(
+                        "action=drop-recycle-item source={source} name={label} ok=true"
+                    ));
+                    names.push(label);
+                }
+                Err(code) => {
+                    desktop_log(&format!(
+                        "action=drop-recycle-item source={source} name={label} ok=false err={code}"
+                    ));
+                    failed.push((label, code));
+                }
+            }
+        }
+        if deleted > 0 {
+            self.refresh_desktop();
+            self.selected_desktop
+                .retain(|path| !candidates.iter().any(|removed| removed == path) && path.exists());
+            self.recycle_icon_empty = Some(win_fs::recycle_bin_is_empty());
+            self.icon_cache.borrow_mut().clear();
+        }
+        let display_count = if deleted == 1 {
+            names.first().cloned().unwrap_or_default()
+        } else {
+            format!("{deleted} 个项目")
+        };
+        if deleted > 0 && failed.is_empty() {
+            self.set_status(format!("已将 {display_count} 移到回收站"));
+            desktop_log(&format!(
+                "action=drop-recycle source={source} count={deleted} failed=0 ok=true names={}",
+                names.join(";")
+            ));
+        } else if deleted > 0 {
+            let code = failed.first().map(|(_, code)| *code).unwrap_or(1);
+            self.set_status(format!(
+                "已移到回收站 {deleted} 个项目，{} 个失败：{}",
+                failed.len(),
+                win_fs::describe_error(code)
+            ));
+            desktop_log(&format!(
+                "action=drop-recycle source={source} count={deleted} failed={} ok=false err={code}",
+                failed.len()
+            ));
+        } else {
+            let code = failed.first().map(|(_, code)| *code).unwrap_or(1);
+            self.set_status(format!("移到回收站失败：{}", win_fs::describe_error(code)));
+            desktop_log(&format!(
+                "action=drop-recycle source={source} count=0 failed={} ok=false err={code}",
+                failed.len()
+            ));
+        }
+        cx.notify();
+    }
+
+    /// Handles files/folders dragged from another OLE source (for example a
+    /// `win-files` window or Windows Explorer) onto the desktop. Dropping on
+    /// the Recycle Bin icon deletes the paths; other desktop positions are
+    /// ignored rather than inventing a copy target.
+    fn handle_external_drop(
+        &mut self,
+        paths: &ExternalPaths,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pos = window.mouse_position();
+        let px_ = pos.x.as_f32();
+        let py_ = pos.y.as_f32();
+        let recycle_bounds = self.recycle_bin_icon_bounds();
+        let on_recycle =
+            recycle_bounds.is_some_and(|bounds| Self::point_in_bounds(px_, py_, bounds));
+        desktop_log(&format!(
+            "action=external-drop x={px_:.1} y={py_:.1} on_recycle_bin={on_recycle} count={}",
+            paths.paths().len()
+        ));
+        if !on_recycle {
+            return;
+        }
+        let dropped: Vec<PathBuf> = paths.paths().to_vec();
+        self.delete_paths_to_recycle_bin(&dropped, "external-ole", cx);
     }
 
     fn persist_layout(&mut self) {
@@ -1958,7 +3541,11 @@ impl DesktopApp {
     fn finish_empty_recycle_bin(&mut self, message: String, cx: &mut Context<Self>) {
         self.recycle_dialog = None;
         self.icon_cache.borrow_mut().clear();
-        self.recycle_icon_empty = Some(win_fs::recycle_bin_is_empty());
+        let empty = win_fs::recycle_bin_is_empty();
+        self.recycle_icon_empty = Some(empty);
+        desktop_log(&format!(
+            "recycle-state empty={empty} after=empty-recycle-bin"
+        ));
         self.refresh_desktop();
         self.set_status(message);
         cx.notify();
@@ -2360,6 +3947,27 @@ impl DesktopApp {
     fn finish_pointer_action(&mut self, cx: &mut Context<Self>) {
         if let Some(drag) = self.icon_drag.take() {
             if drag.moved {
+                let pointer_x = drag.cur_x + drag.grab_dx;
+                let pointer_y = drag.cur_y + drag.grab_dy;
+                let dropped_on_recycle = self
+                    .recycle_bin_icon_bounds()
+                    .is_some_and(|bounds| Self::point_in_bounds(pointer_x, pointer_y, bounds));
+                if dropped_on_recycle {
+                    let paths: Vec<PathBuf> = drag
+                        .paths
+                        .iter()
+                        .filter(|path| !is_virtual_desktop_path(path))
+                        .cloned()
+                        .collect();
+                    self.suppress_click_until = Some(Instant::now() + Duration::from_millis(250));
+                    desktop_log(&format!(
+                        "action=drop-recycle-target source=desktop-icon count={} x={pointer_x:.1} y={pointer_y:.1}",
+                        paths.len()
+                    ));
+                    self.delete_paths_to_recycle_bin(&paths, "desktop-icon", cx);
+                    cx.notify();
+                    return;
+                }
                 let rows = self.rows_per_col();
                 let (cell_w, cell_h, _) = self.icon_metrics();
                 let (ox, oy) = self.icon_origin();
@@ -2604,6 +4212,13 @@ impl DesktopApp {
             view: Some(self.desktop_view_style.shell_view_style()),
             sort_key: self.desktop_sort.shell_sort_key(),
             sort_ascending: self.desktop_sort_ascending,
+            auto_arrange: true,
+            align_to_grid: true,
+            // The desktop shell keeps its own deletion history; until it is
+            // wired to the background undo command, keep the private Shell
+            // view's no-op "撤消 删除" disabled instead of clickable.
+            can_undo_delete: false,
+            undo_label: None,
         }
     }
 
@@ -2621,6 +4236,20 @@ impl DesktopApp {
                 desktop_log("action=refresh ok=true");
             }
             Action::Paste => self.paste_into_desktop(cx),
+            Action::UndoDelete => {
+                self.set_status("桌面没有可撤销的删除操作");
+            }
+            Action::Properties | Action::CustomizeFolder | Action::ShareWith => {
+                // Folder-route-only host actions; the desktop background menu
+                // does not reroute these raw entries.
+                self.set_status("桌面背景不支持此操作");
+            }
+            Action::DisplaySettings => {
+                self.open_uri("ms-settings:display", "显示设置", cx);
+            }
+            Action::Personalize => {
+                self.open_uri("ms-settings:personalization", "个性化", cx);
+            }
             Action::View(style) => {
                 let style = match style {
                     win_fs::ShellViewStyle::ExtraLarge => DesktopIconStyle::ExtraLarge,
@@ -3384,6 +5013,9 @@ impl Render for DesktopApp {
                     this.finish_pointer_action(cx);
                 }),
             )
+            .on_drop::<ExternalPaths>(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.handle_external_drop(paths, window, cx);
+            }))
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key != "escape" {
                     return;
@@ -3875,6 +5507,10 @@ fn taskbar_pointer_for_autohide(dry_run_open: bool) -> Option<(i32, i32)> {
 
 /// Physical screen rectangle (40px logical square) centered on a clicked
 /// taskbar button, used as the endpoint of minimize/restore animations.
+fn live_foreground_hwnd() -> isize {
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow().0 as isize }
+}
+
 fn taskbar_button_screen_rect(
     taskbar_hwnd: isize,
     client_x: f32,
@@ -3949,10 +5585,11 @@ fn tray_overflow_should_hide(
     !in_popup && !point_in_rect(point, trigger_rect)
 }
 
-/// Places the overflow flyout above (bottom dock) or below (top dock) the
-/// taskbar, right-aligned with the notification area. Physical-pixel math
-/// derived from the taskbar window rect so multi-monitor / mixed-DPI works.
-fn position_tray_overflow_window(taskbar_hwnd: isize, rows: usize) {
+/// Places the overflow flyout flush against the taskbar edge (above for bottom
+/// dock, below for top dock), centred on the chevron and sized for `count`
+/// hidden icons. Physical-pixel math derived from the taskbar window client
+/// rect so multi-monitor / mixed-DPI works.
+fn position_tray_overflow_window(taskbar_hwnd: isize, count: usize) {
     let Some(overflow_hwnd) = find_tray_overflow_window() else {
         return;
     };
@@ -3974,7 +5611,7 @@ fn position_tray_overflow_window(taskbar_hwnd: isize, rows: usize) {
             width: taskbar_metrics.client_w,
             height: taskbar_metrics.client_h,
         },
-        rows,
+        count,
         TRAY_OVERFLOW_CENTER_X.load(Ordering::SeqCst) as i32,
         TRAY_OVERFLOW_CENTER_Y.load(Ordering::SeqCst) as i32,
         dock,
@@ -3994,6 +5631,7 @@ fn position_tray_overflow_window(taskbar_hwnd: isize, rows: usize) {
 
 fn hide_tray_overflow_window() {
     TRAY_OVERFLOW_WATCH_GEN.fetch_add(1, Ordering::SeqCst);
+    clear_tray_tooltip();
     *TRAY_OVERFLOW_TRIGGER_RECT
         .lock()
         .unwrap_or_else(|err| err.into_inner()) = None;
@@ -4023,11 +5661,10 @@ fn show_tray_overflow_at(
     if hidden_count == 0 || taskbar_hwnd == 0 {
         return false;
     }
-    let rows = hidden_count.div_ceil(TRAY_OVERFLOW_COLS.max(1));
     set_tray_overflow_anchor(taskbar_hwnd);
     TRAY_OVERFLOW_CENTER_X.store(center_x as isize, Ordering::SeqCst);
     TRAY_OVERFLOW_CENTER_Y.store(center_y as isize, Ordering::SeqCst);
-    position_tray_overflow_window(taskbar_hwnd, rows);
+    position_tray_overflow_window(taskbar_hwnd, hidden_count);
     let trigger_rect = (
         center_x - half_w.max(1),
         center_y - half_h.max(1),
@@ -4074,6 +5711,7 @@ fn spawn_tray_overflow_outside_watch(
                 if down
                     && !was_down
                     && let Some(point) = cursor_point()
+                    && !tray_tooltip_clickable_at_point(point)
                     && tray_overflow_should_hide(point, win32_window_rect(hwnd), trigger_rect)
                 {
                     TRAY_OVERFLOW_WATCH_GEN.fetch_add(1, Ordering::SeqCst);
@@ -4101,14 +5739,23 @@ fn tray_overflow_drop_index(overflow_hwnd: isize, drop: (i32, i32), key_count: u
         return key_count;
     };
     let metrics = own_window_metrics(overflow_hwnd);
-    let scale = metrics
+    // Derive X/Y DPI scales independently from the flyout's adaptive content
+    // size (1 px border + TRAY_OVERFLOW_PAD inner padding on each side).
+    let inset = TRAY_OVERFLOW_PAD + 1.0;
+    let expected_w = tray_overflow_width(key_count);
+    let expected_h = tray_overflow_height(tray_overflow_rows(key_count));
+    let scale_x = metrics
         .as_ref()
-        .map(|m| (m.client_w as f32 / TRAY_OVERFLOW_W).clamp(0.5, 4.0))
+        .map(|m| (m.client_w as f32 / expected_w).clamp(0.5, 4.0))
+        .unwrap_or(1.0);
+    let scale_y = metrics
+        .as_ref()
+        .map(|m| (m.client_h as f32 / expected_h).clamp(0.5, 4.0))
         .unwrap_or(1.0);
     let left = rect.0 + metrics.as_ref().map(|m| m.left_offset).unwrap_or(0);
     let top = rect.1 + metrics.as_ref().map(|m| m.top_offset).unwrap_or(0);
-    let x = (drop.0 - left) as f32 / scale - TRAY_OVERFLOW_PAD;
-    let y = (drop.1 - top) as f32 / scale - TRAY_OVERFLOW_PAD;
+    let x = (drop.0 - left) as f32 / scale_x - inset;
+    let y = (drop.1 - top) as f32 / scale_y - inset;
     let pitch = TRAY_OVERFLOW_CELL + TRAY_OVERFLOW_GAP;
     let cols = TRAY_OVERFLOW_COLS.max(1);
     let col = (x / pitch).floor().clamp(0.0, (cols - 1) as f32) as usize;
@@ -4228,7 +5875,11 @@ fn spawn_tray_icon_drag_watch(ctx: TrayDragContext) {
         let scale = if from_overflow {
             overflow_hwnd
                 .and_then(own_window_metrics)
-                .map(|metrics| (metrics.client_w as f32 / TRAY_OVERFLOW_W).clamp(0.5, 4.0))
+                .map(|metrics| {
+                    (metrics.client_h as f32
+                        / tray_overflow_height(tray_overflow_rows(hidden_keys.len())))
+                    .clamp(0.5, 4.0)
+                })
                 .unwrap_or(1.0)
         } else {
             monitor_scale.clamp(0.5, 4.0)
@@ -4384,8 +6035,10 @@ struct TaskbarApp {
     tray_order_snapshot: Vec<String>,
     /// Windows currently requesting attention via `HSHELL_FLASH`.
     flash_events: Vec<FlashEvent>,
-    /// Alternating phase of taskbar/tray attention blinking (~450 ms).
+    /// Alternating phase of taskbar/tray attention blinking (500 ms on, 500 ms off).
     flash_phase_on: bool,
+    /// Tick timestamp when the current attention blink started; 0 while idle.
+    flash_blink_epoch_ms: u64,
     /// Last non-own application window observed in the foreground. Kept while
     /// our taskbar/popups hold focus so clicking the active app's button still
     /// minimizes it even if `GetForegroundWindow()` returned our own window.
@@ -4451,6 +6104,34 @@ impl TaskbarApp {
             "WinShellTaskbar:{}:{}",
             monitor_rect.left, monitor_rect.top
         ));
+        if let Some(hwnd) = taskbar_hwnd {
+            // GPUI centres the invisible popup frame vertically, while the
+            // Win11 borderless popup keeps the full frame below the client.
+            // Re-align after creation so the bar covers the monitor's edge
+            // pixels instead of leaving a one-pixel desktop strip exposed.
+            let (left, top, width, height) =
+                taskbar_physical_rect(monitor_rect, dock, monitor_scale);
+            match align_own_window_client(hwnd, left, top, width, height) {
+                Ok(()) => taskbar_log(&format!(
+                    "align-client hwnd={hwnd} rect={left},{top},{width}x{height}"
+                )),
+                Err(code) => taskbar_log(&format!(
+                    "align-client failed hwnd={hwnd} code={code} rect={left},{top},{width}x{height}"
+                )),
+            }
+            // Native taskbar clicks never make the taskbar itself the
+            // foreground window. Without WS_EX_NOACTIVATE our host window
+            // steals foreground on mouse-down, racing the SetForegroundWindow
+            // call for the clicked app (first click appears to do nothing,
+            // second click then minimizes the delayed restore). Auxiliary
+            // flyouts and native menus still activate independently.
+            match set_own_window_no_activate(hwnd) {
+                Ok(()) => taskbar_log(&format!("taskbar-noactivate hwnd={hwnd}")),
+                Err(code) => taskbar_log(&format!(
+                    "taskbar-noactivate failed hwnd={hwnd} code={code}"
+                )),
+            }
+        }
         let clock = local_clock();
         let accent_rgb = winui_core::active_palette().accent;
         let accent = [
@@ -4617,7 +6298,8 @@ impl TaskbarApp {
                         cx.background_spawn(async move {
                             let icons = store
                                 .lock()
-                                .map(|icons| {
+                                .map(|mut icons| {
+                                    win_sysinfo::tray_icons::prune_stale_icons(&mut icons);
                                     icons
                                         .iter()
                                         .filter(|entry| {
@@ -4632,15 +6314,7 @@ impl TaskbarApp {
                                     .iter()
                                     .map(|entry| library::TrayIconSnapshotEntry {
                                         key: tray_icon_key(entry),
-                                        title: if entry.tip.trim().is_empty() {
-                                            Path::new(&entry.owner_exe)
-                                                .file_name()
-                                                .and_then(|name| name.to_str())
-                                                .unwrap_or("后台应用")
-                                                .to_string()
-                                        } else {
-                                            entry.tip.trim().to_string()
-                                        },
+                                        title: win_sysinfo::tray_icons::tray_display_title(entry),
                                         owner: entry.owner_exe.clone(),
                                     })
                                     .collect::<Vec<_>>();
@@ -4653,7 +6327,12 @@ impl TaskbarApp {
                     None => Vec::new(),
                 };
                 let (tray_notifications, flash_events) = cx
-                    .background_spawn(async move { (notifications_snapshot(), flash_snapshot()) })
+                    .background_spawn(async move {
+                        (
+                            all_notifications_snapshot(),
+                            flash_snapshot(),
+                        )
+                    })
                     .await;
                 let (tray_visible_now, tray_order_now) = if ticks.is_multiple_of(4) {
                     cx.background_spawn(async move {
@@ -5102,6 +6781,7 @@ impl TaskbarApp {
                     }
                     if this.tray_notifications != tray_notifications {
                         this.tray_notifications = tray_notifications;
+                        publish_tray_tooltip_notifications(&this.tray_notifications);
                         changed = true;
                     }
                     if this.clock != clock {
@@ -5117,9 +6797,18 @@ impl TaskbarApp {
                             .tray_icons
                             .iter()
                             .any(|entry| tray_entry_matches_flash(entry, &this.flash_events));
-                    let phase_on = this.show_flashing
+                    let phase_on = if this.show_flashing
                         && (!this.flash_events.is_empty() || any_attention)
-                        && ((now_ms / 450).is_multiple_of(2));
+                    {
+                        if this.flash_blink_epoch_ms == 0 {
+                            this.flash_blink_epoch_ms = now_ms;
+                        }
+                        let elapsed = now_ms.saturating_sub(this.flash_blink_epoch_ms);
+                        (elapsed / 500).is_multiple_of(2)
+                    } else {
+                        this.flash_blink_epoch_ms = 0;
+                        false
+                    };
                     if this.flash_phase_on != phase_on {
                         this.flash_phase_on = phase_on;
                         changed = true;
@@ -5208,6 +6897,7 @@ impl TaskbarApp {
             tray_order_snapshot,
             flash_events: Vec::new(),
             flash_phase_on: false,
+            flash_blink_epoch_ms: 0,
             active_window,
             taskbar_hwnd,
             fullscreen_hidden: false,
@@ -5243,7 +6933,7 @@ impl TaskbarApp {
             } else {
                 bell_extra
             };
-        let pitch_logical = if vertical { 44.0 } else { 36.0 };
+        let pitch_logical = if vertical { 40.0 } else { 32.0 };
         let edge = if vertical {
             self.monitor_rect.bottom as f32
         } else {
@@ -5494,9 +7184,11 @@ impl TaskbarApp {
     }
 
     fn tray_entry_flashing(&self, entry: &TrayIconEntry) -> bool {
+        // Only `NIF_INFO` balloons use our local orange reminder; apps that flash
+        // by swapping `hIcon` (WeChat) blink the icon itself without a color box.
         self.show_flashing
-            && (tray_entry_attention_active(entry, unix_ms())
-                || tray_entry_matches_flash(entry, &self.flash_events))
+            && !entry.icon_blank
+            && tray_entry_attention_active(entry, unix_ms())
     }
 
     fn window_is_flashing(&self, window: &ShellWindow) -> bool {
@@ -5575,6 +7267,7 @@ impl TaskbarApp {
         for item in &mut self.tray_icons {
             if tray_icon_key(item) == key {
                 item.attention_at_ms = 0;
+                clear_tray_message_fields(item);
             }
         }
     }
@@ -5641,28 +7334,34 @@ impl TaskbarApp {
         button_rect: Option<ScreenRect>,
         cx: &mut Context<Self>,
     ) {
-        let clicked_windows: Vec<ShellWindow> = self
-            .windows
-            .iter()
-            .filter(|window| window.hwnd == hwnd)
-            .cloned()
-            .collect();
-        self.dismiss_flashes_for_windows(&clicked_windows);
-        let minimized = self
+        // Refresh live window flags before deciding. A click can arrive right
+        // after a restore/activate; using the last rendered snapshot (up to a
+        // tick old) misclassified the window and immediately minimized it.
+        self.windows = merge_window_order(&self.windows, enumerate_shell_windows());
+        let live_window = self
             .windows
             .iter()
             .find(|window| window.hwnd == hwnd)
-            .is_some_and(|window| window.minimized);
-        let active = self.active_window == Some(hwnd) && !minimized;
+            .cloned();
+        let clicked_windows: Vec<ShellWindow> = live_window.iter().cloned().collect();
+        self.dismiss_flashes_for_windows(&clicked_windows);
+        let minimized = live_window.as_ref().is_some_and(|window| window.minimized);
+        let foreground = live_foreground_hwnd();
+        let taskbar_holds_foreground = foreground != 0 && Some(foreground) == self.taskbar_hwnd;
+        let cached_active = self.active_window == Some(hwnd) && !minimized;
+        // A window toggles to minimized only when it really owns foreground,
+        // or when our own taskbar took foreground during the click and the
+        // cached last-app foreground points at this window. If a foreign
+        // window or our desktop owns foreground, the click must activate.
+        let active = !minimized
+            && (foreground == hwnd
+                || ((taskbar_holds_foreground || foreground == 0) && cached_active));
         let result = if active {
             match button_rect {
                 Some(rect) => win_sysinfo::window_anim::minimize_to_taskbar(hwnd, rect)
                     .or_else(|_| minimize_shell_window(hwnd)),
                 None => minimize_shell_window(hwnd),
             }
-            .inspect(|_| {
-                self.active_window = None;
-            })
         } else if minimized {
             match button_rect {
                 Some(rect) => win_sysinfo::window_anim::restore_from_taskbar(hwnd, rect)
@@ -5670,13 +7369,41 @@ impl TaskbarApp {
                 None => toggle_shell_window(hwnd),
             }
         } else {
-            toggle_shell_window(hwnd)
+            activate_shell_window(hwnd)
         };
         match result {
             Ok(()) => {
                 self.windows = merge_window_order(&self.windows, enumerate_shell_windows());
-                if !active {
-                    self.active_window = Some(hwnd);
+                if active {
+                    self.active_window = None;
+                    taskbar_log(&format!("taskbar-click action=minimize hwnd={hwnd}"));
+                } else {
+                    let foreground_after = live_foreground_hwnd();
+                    if foreground_after == hwnd || foreground_after == 0 {
+                        self.active_window = Some(hwnd);
+                    } else if Some(foreground_after) == self.taskbar_hwnd {
+                        // Foreground did not visibly move to the app (e.g. the
+                        // handoff was denied). Keep the cache off this hwnd so
+                        // the next click retries activation rather than
+                        // minimizing a window that never came to front.
+                        if self.active_window == Some(hwnd) {
+                            self.active_window = None;
+                        }
+                    } else if let Some(other) = self
+                        .windows
+                        .iter()
+                        .find(|window| window.hwnd == foreground_after && !window.minimized)
+                        .map(|window| window.hwnd)
+                    {
+                        self.active_window = Some(other);
+                    } else {
+                        self.active_window = None;
+                    }
+                    taskbar_log(&format!(
+                        "taskbar-click action={} hwnd={hwnd} minimized={} fg_before={foreground} fg_after={foreground_after} cached={cached_active}",
+                        if minimized { "restore" } else { "activate" },
+                        minimized
+                    ));
                 }
                 cx.notify();
             }
@@ -5691,7 +7418,29 @@ impl TaskbarApp {
         self.show_preview_group(std::slice::from_ref(window), anchor_x);
     }
 
+    fn taskbar_label_hover(
+        &self,
+        key: &str,
+        label: String,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+        let key = key.to_string();
+        let monitor = self.monitor_rect;
+        let scale = self.monitor_scale;
+        let dock = self.dock;
+        cx.listener(
+            move |_this: &mut Self, hovered: &bool, _: &mut Window, _: &mut Context<Self>| {
+                if *hovered {
+                    taskbar_tooltip_show(key.clone(), label.clone(), monitor, scale, dock);
+                } else {
+                    tray_tooltip_hide(&key);
+                }
+            },
+        )
+    }
+
     fn show_preview_group(&mut self, windows: &[ShellWindow], anchor_x: f32) {
+        clear_taskbar_label_tooltip();
         let group: Vec<&ShellWindow> = windows
             .iter()
             .filter(|window| is_window_alive(window.hwnd))
@@ -6619,36 +8368,83 @@ impl TaskbarApp {
         let Some(first) = windows.first() else {
             return;
         };
-        self.dismiss_flashes_for_windows(windows);
         if windows.len() == 1 {
             let hwnd = first.hwnd;
             self.toggle_taskbar_window(hwnd, label, button_rect, cx);
             return;
         }
-        let active = windows
+        // Refresh the group from live enumeration: the slice captured when the
+        // button was rendered may still describe windows as minimized or
+        // foreground from before a pending action completed.
+        let member_hwnds: Vec<isize> = windows.iter().map(|window| window.hwnd).collect();
+        self.windows = merge_window_order(&self.windows, enumerate_shell_windows());
+        let current: Vec<ShellWindow> = member_hwnds
             .iter()
-            .any(|window| window.foreground && !window.minimized);
-        if active {
+            .filter_map(|hwnd| {
+                self.windows
+                    .iter()
+                    .find(|window| window.hwnd == *hwnd)
+                    .cloned()
+            })
+            .collect();
+        let current = if current.is_empty() {
+            windows.to_vec()
+        } else {
+            current
+        };
+        self.dismiss_flashes_for_windows(&current);
+        let foreground = live_foreground_hwnd();
+        let taskbar_holds_foreground = foreground != 0 && Some(foreground) == self.taskbar_hwnd;
+        let foreground_member = current
+            .iter()
+            .find(|window| window.hwnd == foreground && !window.minimized)
+            .map(|window| window.hwnd);
+        let cached_member = if taskbar_holds_foreground || foreground == 0 {
+            current
+                .iter()
+                .find(|window| self.active_window == Some(window.hwnd) && !window.minimized)
+                .map(|window| window.hwnd)
+        } else {
+            None
+        };
+        if let Some(animated_hwnd) = foreground_member.or(cached_member) {
             let mut minimized = 0usize;
-            for window in windows {
-                if !window.minimized && minimize_shell_window(window.hwnd).is_ok() {
+            for window in &current {
+                if window.minimized {
+                    continue;
+                }
+                let result = if window.hwnd == animated_hwnd {
+                    match button_rect {
+                        Some(rect) => {
+                            win_sysinfo::window_anim::minimize_to_taskbar(window.hwnd, rect)
+                                .or_else(|_| minimize_shell_window(window.hwnd))
+                        }
+                        None => minimize_shell_window(window.hwnd),
+                    }
+                } else {
+                    minimize_shell_window(window.hwnd)
+                };
+                if result.is_ok() {
                     minimized += 1;
                 }
             }
+            self.active_window = None;
             taskbar_log(&format!(
-                "group-minimize label=\"{}\" windows={} minimized={}",
+                "group-minimize label=\"{}\" windows={} minimized={} animated={animated_hwnd}",
                 sanitize_log_text(label),
-                windows.len(),
+                current.len(),
                 minimized
             ));
             self.hide_preview_now("click_group");
         } else {
-            let target = windows
+            let fallback = current.first().cloned().unwrap_or_else(|| first.clone());
+            let target = current
                 .iter()
                 .find(|window| !window.minimized)
-                .unwrap_or(first);
+                .unwrap_or(&fallback);
+            let target_hwnd = target.hwnd;
             let target_label = target.title.clone();
-            self.toggle_taskbar_window(target.hwnd, &target_label, button_rect, cx);
+            self.toggle_taskbar_window(target_hwnd, &target_label, button_rect, cx);
         }
         self.windows = merge_window_order(&self.windows, enumerate_shell_windows());
         cx.notify();
@@ -6938,7 +8734,6 @@ impl TaskbarApp {
             },
         );
         let accent = rgb(rgb_hex(self.accent));
-        let tooltip_title = label.clone();
         let flash_on = self.window_group_is_flashing(windows) && self.flash_phase_on;
         let underline = if flash_on {
             themed_rgb(0xffb24a)
@@ -6996,8 +8791,7 @@ impl TaskbarApp {
             .on_click(click)
             .on_mouse_down(MouseButton::Right, right_down)
             .on_mouse_move(hover_move)
-            .on_mouse_exit(hover_exit)
-            .tooltip(move |window, cx| Tooltip::new(tooltip_title.clone()).build(window, cx));
+            .on_mouse_exit(hover_exit);
         if labelled {
             button_inner = button_inner
                 .w(px((outer_w - 4.0).max(inner_px)))
@@ -7045,6 +8839,7 @@ impl TaskbarApp {
         let app_for_click = app.clone();
         let click = cx.listener(
             move |this: &mut Self, event: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                clear_taskbar_label_tooltip();
                 this.pin_drag = None;
                 let button_rect = this.taskbar_hwnd().and_then(|taskbar| {
                     taskbar_button_screen_rect(
@@ -7080,6 +8875,7 @@ impl TaskbarApp {
                   cx: &mut Context<Self>| {
                 if event.button == MouseButton::Right {
                     cx.stop_propagation();
+                    clear_taskbar_label_tooltip();
                     this.show_pinned_menu(
                         &app_for_menu,
                         event.position.x.as_f32(),
@@ -7108,12 +8904,41 @@ impl TaskbarApp {
                 }
             },
         );
+        let pinned_has_preview = !app.matching_windows(&self.windows).is_empty();
+        let label_key = format!("taskbar-label:pinned:{}", app.label);
+        let label_hover_key = label_key.clone();
+        let label_hover_text = app.label.clone();
+        let label_hover_monitor = self.monitor_rect;
+        let label_hover_scale = self.monitor_scale;
+        let label_hover_dock = self.dock;
+        let label_hover = cx.listener(
+            move |_this: &mut Self, hovered: &bool, _: &mut Window, _: &mut Context<Self>| {
+                // Buttons with live windows show the preview card, which
+                // already displays the title; only pinned non-running icons
+                // need the plain label popup.
+                if pinned_has_preview {
+                    return;
+                }
+                if *hovered {
+                    taskbar_tooltip_show(
+                        label_hover_key.clone(),
+                        label_hover_text.clone(),
+                        label_hover_monitor,
+                        label_hover_scale,
+                        label_hover_dock,
+                    );
+                } else {
+                    tray_tooltip_hide(&label_hover_key);
+                }
+            },
+        );
+        let label_leave_key = label_key.clone();
         let hover_exit = cx.listener(
-            |this: &mut Self, _: &MouseExitEvent, _: &mut Window, _: &mut Context<Self>| {
+            move |this: &mut Self, _: &MouseExitEvent, _: &mut Window, _: &mut Context<Self>| {
+                tray_tooltip_hide(&label_leave_key);
                 this.schedule_hide_preview("leave_button");
             },
         );
-        let label = app.label.clone();
         let accent = rgb(rgb_hex(self.accent));
         let id = format!("taskbar-pinned-{}", app.label);
         let flash_on = self.pinned_is_flashing(app) && self.flash_phase_on;
@@ -7150,7 +8975,7 @@ impl TaskbarApp {
                     .on_mouse_down(MouseButton::Right, right_down)
                     .on_mouse_move(hover_move)
                     .on_mouse_exit(hover_exit)
-                    .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+                    .on_hover(label_hover)
                     .child(icon),
             )
             .child(badge);
@@ -7199,9 +9024,11 @@ impl TaskbarApp {
     fn search_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let click = cx.listener(
             |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                clear_taskbar_label_tooltip();
                 this.search_button_click(cx);
             },
         );
+        let search_hover = self.taskbar_label_hover("taskbar-label:search", "搜索".to_string(), cx);
         let (outer_w, outer_h) = self.taskbar_button_outer_size();
         div()
             .w(px(outer_w))
@@ -7220,7 +9047,7 @@ impl TaskbarApp {
                     .cursor_pointer()
                     .hover(|s| s.bg(themed_rgba(0xffffff14)))
                     .on_click(click)
-                    .tooltip(|window, cx| Tooltip::new("搜索").build(window, cx))
+                    .on_hover(search_hover)
                     .child(svg_icon(IC_SEARCH, 22., themed_hex(0xf2f5f9))),
             )
             .into_any_element()
@@ -7229,6 +9056,7 @@ impl TaskbarApp {
     fn task_view_button(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let click = cx.listener(
             |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                clear_taskbar_label_tooltip();
                 taskbar_log("taskview-click");
                 if let Some(hwnd) = find_task_view_window() {
                     // Anchor the Task View overlay to the monitor whose
@@ -7325,6 +9153,8 @@ impl TaskbarApp {
             },
         );
         let (outer_w, outer_h) = self.taskbar_button_outer_size();
+        let task_view_hover =
+            self.taskbar_label_hover("taskbar-label:taskview", "任务视图".to_string(), cx);
         div()
             .w(px(outer_w))
             .h(px(outer_h))
@@ -7342,7 +9172,7 @@ impl TaskbarApp {
                     .cursor_pointer()
                     .hover(|s| s.bg(themed_rgba(0xffffff14)))
                     .on_click(click)
-                    .tooltip(|window, cx| Tooltip::new("任务视图").build(window, cx))
+                    .on_hover(task_view_hover)
                     .child(svg_icon(IC_TASK_VIEW, 22., themed_hex(0xf2f5f9))),
             )
             .into_any_element()
@@ -7372,6 +9202,7 @@ impl TaskbarApp {
                 if tray_drag_should_suppress_click(&key_for_click) {
                     return;
                 }
+                clear_tray_tooltip();
                 hide_tray_overflow_window();
                 this.dismiss_tray_attention(&entry_for_click);
                 cx.notify();
@@ -7401,6 +9232,7 @@ impl TaskbarApp {
         let right_click = cx.listener(
             move |this: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
                 cx.stop_propagation();
+                clear_tray_tooltip();
                 hide_tray_overflow_window();
                 this.dismiss_tray_attention(&entry_for_right);
                 cx.notify();
@@ -7425,6 +9257,7 @@ impl TaskbarApp {
             .iter()
             .position(|existing| existing == &key)
             .unwrap_or(0);
+        let key_for_drag = key.clone();
         let drag_down = cx.listener(
             move |_this: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
                 // Stop the root taskbar mousedown handler from closing an open
@@ -7432,7 +9265,7 @@ impl TaskbarApp {
                 // clicks close it in the click handler instead.
                 cx.stop_propagation();
                 spawn_tray_icon_drag_watch(TrayDragContext {
-                    key: key.clone(),
+                    key: key_for_drag.clone(),
                     from_overflow: false,
                     start_index,
                     visible_keys: visible_keys.clone(),
@@ -7445,6 +9278,31 @@ impl TaskbarApp {
             },
         );
         let flash_on = self.tray_entry_flashing(entry) && self.flash_phase_on;
+        let move_entry = entry.clone();
+        let hover_key = key.clone();
+        let hover_entry = entry.clone();
+        let hover_monitor = self.monitor_rect;
+        let hover_scale = self.monitor_scale;
+        let hover_dock = self.dock;
+        let hover = cx.listener(
+            move |_this: &mut Self, hovered: &bool, _: &mut Window, _: &mut Context<Self>| {
+                if *hovered {
+                    tray_forward_hover_callback(&hover_entry, 0);
+                    let anchor = cursor_point()
+                        .and_then(|point| taskbar_tray_anchor_rect(taskbar_hwnd, hover_scale, hover_dock, point));
+                    tray_tooltip_show(
+                        hover_key.clone(),
+                        hover_entry.clone(),
+                        hover_monitor,
+                        hover_scale,
+                        hover_dock,
+                        anchor,
+                    );
+                } else {
+                    tray_tooltip_hide(&hover_key);
+                }
+            },
+        );
         h_flex()
             .id(("tray-icon", ((owner as u64) << 32) ^ id as u64))
             .w(px(32.))
@@ -7453,32 +9311,24 @@ impl TaskbarApp {
             .justify_center()
             .rounded(px(4.))
             .cursor_pointer()
-            .hover(|s| s.bg(themed_rgba(0xffffff14)))
-            .when(flash_on, |d| {
-                d.bg(themed_rgba(0xff8a00cc))
-                    .border_1()
-                    .border_color(themed_rgb(0xffb340))
-            })
-            .tooltip({
-                let label = if entry.tip.is_empty() {
-                    "托盘图标".to_string()
-                } else {
-                    entry.tip.clone()
-                };
-                move |window, cx| Tooltip::new(label.clone()).build(window, cx)
+            .hover(|s| s.bg(themed_rgba(0xffffff1f)))
+            .when(flash_on, |d| d.bg(themed_rgba(0xf08a2ecc)))
+            .on_hover(hover)
+            .on_mouse_move(move |_: &MouseMoveEvent, _: &mut Window, _: &mut App| {
+                tray_forward_hover_callback(&move_entry, 60);
             })
             .on_click(click)
             .on_mouse_down(MouseButton::Left, drag_down)
             .on_mouse_down(MouseButton::Right, right_click)
-            .child(icon_element(
-                image,
-                if entry.tip.is_empty() {
-                    "托"
-                } else {
-                    &entry.tip
-                },
-                16,
-            ))
+            .child(if entry.icon_blank {
+                div().w(px(16.)).h(px(16.)).into_any_element()
+            } else {
+                icon_element(
+                    image,
+                    if entry.tip.is_empty() { "托" } else { &entry.tip },
+                    16,
+                )
+            })
             .into_any_element()
     }
 
@@ -7496,6 +9346,7 @@ impl Render for TaskbarApp {
         // synthesizing a per-hitbox MouseExitEvent when the pointer leaves the
         // window entirely, so start the hide grace timer here.
         if !window.is_window_hovered() {
+            clear_taskbar_label_tooltip();
             let button_hovered = {
                 let state = self.preview.lock().unwrap_or_else(|err| err.into_inner());
                 state.target.is_some() && state.taskbar_hovered
@@ -7508,15 +9359,18 @@ impl Render for TaskbarApp {
             |this: &mut Self, event: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
                 if event.button == MouseButton::Right {
                     cx.stop_propagation();
+                    clear_taskbar_label_tooltip();
                     this.start_button_right_click(cx);
                 }
             },
         );
         let start_click = cx.listener(
             |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                clear_taskbar_label_tooltip();
                 this.start_button_click(cx);
             },
         );
+        let start_hover = self.taskbar_label_hover("taskbar-label:start", "开始".to_string(), cx);
         let vertical = self.is_vertical();
         let (start_outer_w, start_outer_h) = self.taskbar_button_outer_size();
         let mut center = if vertical {
@@ -7543,7 +9397,7 @@ impl Render for TaskbarApp {
                         .hover(|s| s.bg(themed_rgba(0xffffff14)))
                         .on_click(start_click)
                         .on_mouse_down(MouseButton::Right, start_right_click)
-                        .tooltip(|window, cx| Tooltip::new("开始").build(window, cx))
+                        .on_hover(start_hover)
                         .child(windows_start_logo(24.)),
                 ),
         );
@@ -7681,9 +9535,9 @@ impl Render for TaskbarApp {
             }
         }
         let mut tray = if vertical {
-            v_flex().items_center().gap(px(4.))
+            v_flex().items_center().gap(px(0.))
         } else {
-            h_flex().items_center().gap(px(4.))
+            h_flex().items_center().gap(px(0.))
         };
         // Windows 11 chevron: only present when hidden tray icons exist, and
         // it opens the hidden-icons flyout (not Quick Settings). Native tray
@@ -7694,6 +9548,11 @@ impl Render for TaskbarApp {
             } else {
                 IC_CHEVRON_UP
             };
+            let overflow_hover = self.taskbar_label_hover(
+                "taskbar-label:overflow",
+                "显示隐藏的图标".to_string(),
+                cx,
+            );
             tray = tray.child(
                 h_flex()
                     .id("tray-overflow")
@@ -7720,10 +9579,11 @@ impl Render for TaskbarApp {
                          _: &ClickEvent,
                          _: &mut Window,
                          cx: &mut Context<Self>| {
+                            clear_taskbar_label_tooltip();
                             this.toggle_tray_overflow(cx);
                         },
                     ))
-                    .tooltip(|window, cx| Tooltip::new("显示隐藏的图标").build(window, cx))
+                    .on_hover(overflow_hover)
                     .child(svg_icon(chevron_icon, 16., themed_hex(0xf2f5f9))),
             );
         }
@@ -8137,8 +9997,58 @@ struct TaskPreviewApp {
     target: Option<PreviewTarget>,
     png: Option<Vec<u8>>,
     png_for: isize,
+    image_cache: PreviewImageCache,
     error: Option<u32>,
+    dock: DockEdge,
     _poll_task: Task<()>,
+}
+
+/// Physical taskbar-button rectangle for the currently previewed app, used
+/// when clicking the preview card to restore a minimized window with the same
+/// taskbar-anchored expand animation as clicking its taskbar button.
+fn preview_target_button_rect(target: &PreviewTarget, dock: DockEdge) -> ScreenRect {
+    let scale = target.scale.max(0.25);
+    let half = (20.0 * scale).round().max(4.0) as i32;
+    let bar = (taskbar_h() * scale).round().max(1.0) as i32;
+    let along = (target.anchor_x * scale).round() as i32;
+    match dock {
+        DockEdge::Bottom => {
+            let cx = target.monitor_rect.left + along;
+            ScreenRect {
+                left: cx - half,
+                right: cx + half,
+                top: target.monitor_rect.bottom - bar,
+                bottom: target.monitor_rect.bottom,
+            }
+        }
+        DockEdge::Top => {
+            let cx = target.monitor_rect.left + along;
+            ScreenRect {
+                left: cx - half,
+                right: cx + half,
+                top: target.monitor_rect.top,
+                bottom: target.monitor_rect.top + bar,
+            }
+        }
+        DockEdge::Left => {
+            let cy = target.monitor_rect.top + along;
+            ScreenRect {
+                left: target.monitor_rect.left,
+                right: target.monitor_rect.left + bar,
+                top: cy - half,
+                bottom: cy + half,
+            }
+        }
+        DockEdge::Right => {
+            let cy = target.monitor_rect.top + along;
+            ScreenRect {
+                left: target.monitor_rect.right - bar,
+                right: target.monitor_rect.right,
+                top: cy - half,
+                bottom: cy + half,
+            }
+        }
+    }
 }
 
 impl TaskPreviewApp {
@@ -8148,17 +10058,44 @@ impl TaskPreviewApp {
         shared: PreviewState,
         dock: DockEdge,
     ) -> Self {
+        // Create the DWM thumbnail host on the UI thread that owns the GPUI
+        // preview window. `WM_NCHITTEST=HTTRANSPARENT` only forwards clicks to
+        // windows of the same GUI thread, so a host created on a background
+        // poll thread would swallow hover/click events aimed at the card.
+        let initial_thumb_host = find_preview_window()
+            .and_then(|owner| {
+                win_sysinfo::dwm_thumb::ensure_preview_thumb_host(owner)
+                    .map(|host| (owner, host))
+                    .ok()
+            })
+            .map(|(owner, host)| {
+                preview_log(&format!("dwm_thumb host_ready owner={owner} host={host}"));
+                host
+            })
+            .unwrap_or(0);
         let poll_shared = shared.clone();
         let _poll_task = cx.spawn(async move |this, cx| {
             let mut last_applied: Option<(i32, i32, i32, i32)> = None;
             let mut last_title_sync = Instant::now() - PREVIEW_TITLE_INTERVAL;
-            let mut last_capture: Option<(isize, Instant)> = None;
             let mut anim: Option<PreviewRectAnim> = None;
             let mut no_activate_ready = false;
+            let mut thumb: Option<win_sysinfo::dwm_thumb::DwmPreviewThumb> = None;
+            let mut thumb_source: isize = 0;
+            let mut thumb_attempted: Option<(isize, Instant)> = None;
+            let mut thumb_host: isize = initial_thumb_host;
+            let mut thumb_shown = false;
+            let mut last_thumb_bounds: Option<(i32, i32, i32, i32)> = None;
+            let mut last_thumb_dest: Option<(i32, i32, i32, i32)> = None;
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(16))
-                    .await;
+                let poll_delay = {
+                    let state = poll_shared.lock().unwrap_or_else(|err| err.into_inner());
+                    if state.hide_pending() {
+                        Duration::from_millis(4)
+                    } else {
+                        Duration::from_millis(16)
+                    }
+                };
+                cx.background_executor().timer(poll_delay).await;
                 let now = Instant::now();
                 let expired = {
                     let mut state = poll_shared.lock().unwrap_or_else(|err| err.into_inner());
@@ -8170,7 +10107,6 @@ impl TaskPreviewApp {
                 };
                 if expired {
                     preview_log("hover_end reason=leave");
-                    last_capture = None;
                 }
 
                 // Keep both the card title and sibling row labels synchronized
@@ -8199,83 +10135,6 @@ impl TaskPreviewApp {
                             }
                         }
                     }
-                }
-
-                let target = {
-                    let state = poll_shared.lock().unwrap_or_else(|err| err.into_inner());
-                    state.target.clone()
-                };
-                if let Some(current) = target.clone() {
-                    let due = match last_capture {
-                        Some((hwnd, at)) => {
-                            hwnd != current.hwnd
-                                || now.duration_since(at) >= PREVIEW_REFRESH_INTERVAL
-                        }
-                        None => true,
-                    };
-                    if due && is_window_alive(current.hwnd) {
-                        last_capture = Some((current.hwnd, now));
-                        let hwnd = current.hwnd;
-                        let had_png = {
-                            let state =
-                                poll_shared.lock().unwrap_or_else(|err| err.into_inner());
-                            state.png_for == hwnd && state.png.is_some()
-                        };
-                        let result = cx
-                            .background_spawn(async move {
-                                capture_window_thumbnail(hwnd, THUMB_W, THUMB_H)
-                            })
-                            .await;
-                        let mut state =
-                            poll_shared.lock().unwrap_or_else(|err| err.into_inner());
-                        if state
-                            .target
-                            .as_ref()
-                            .is_some_and(|target| target.hwnd == hwnd)
-                        {
-                            match result {
-                                Ok(thumb) => {
-                                    let WindowThumbnail {
-                                        width,
-                                        height,
-                                        source_width,
-                                        source_height,
-                                        png,
-                                    } = thumb;
-                                    let changed = state.png_for != hwnd
-                                        || state.png.as_deref() != Some(png.as_slice());
-                                    if !had_png {
-                                        preview_log(&format!(
-                                            "capture hwnd={hwnd} ok=true w={width} h={height} src={source_width}x{source_height} png_bytes={}",
-                                            png.len()
-                                        ));
-                                    }
-                                    if changed {
-                                        state.png_for = hwnd;
-                                        state.png = Some(png);
-                                    }
-                                    state.error = None;
-                                }
-                                Err(code) => {
-                                    // Keep the last good frame of this same
-                                    // window during transient capture failures
-                                    // (minimized/animating); retry next tick.
-                                    if had_png {
-                                        state.error = None;
-                                    } else {
-                                        if state.error != Some(code) {
-                                            preview_log(&format!(
-                                                "capture hwnd={hwnd} ok=false error={code}"
-                                            ));
-                                        }
-                                        state.error = Some(code);
-                                    }
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    last_capture = None;
                 }
 
                 let target = {
@@ -8434,41 +10293,225 @@ impl TaskPreviewApp {
                     preview_log("hidden");
                     last_applied = None;
                     anim = None;
-                    last_capture = None;
+                }
+
+                // Keep a live DWM thumbnail of the previewed window in a small
+                // click-through native popup. This shows the full page scaled
+                // down even for minimized windows (DWM keeps the full source
+                // surface) and updates live for visible windows, without ever
+                // restoring a minimized window to capture it.
+                match (&target, desired_visible) {
+                    (Some(current), true) if is_window_alive(current.hwnd) => {
+                        let need_attempt = thumb_source != current.hwnd
+                            && thumb_attempted.is_none_or(|(hwnd, at)| {
+                                hwnd != current.hwnd
+                                    || now.duration_since(at) >= Duration::from_millis(500)
+                            });
+                        if need_attempt {
+                            thumb = None;
+                            thumb_source = 0;
+                            last_thumb_bounds = None;
+                            last_thumb_dest = None;
+                            thumb_shown = false;
+                            thumb_attempted = Some((current.hwnd, now));
+                            if thumb_host == 0 {
+                                match win_sysinfo::dwm_thumb::ensure_preview_thumb_host(
+                                    preview_hwnd,
+                                ) {
+                                    Ok(host) => {
+                                        thumb_host = host;
+                                        preview_log(&format!(
+                                            "dwm_thumb host_deferred host={host}"
+                                        ));
+                                    }
+                                    Err(error) => {
+                                        preview_log(&format!(
+                                            "dwm_thumb host_failed error={error}"
+                                        ));
+                                    }
+                                }
+                            }
+                            if thumb_host != 0 {
+                                match win_sysinfo::dwm_thumb::DwmPreviewThumb::register(
+                                    thumb_host,
+                                    current.hwnd,
+                                ) {
+                                    Ok(registered) => {
+                                        let source_size = registered.source_size();
+                                        preview_log(&format!(
+                                            "dwm_thumb register hwnd={} host={} size={} iconic={} visible={}",
+                                            current.hwnd,
+                                            thumb_host,
+                                            source_size
+                                                .map(|(w, h)| format!("{w}x{h}"))
+                                                .unwrap_or_else(|error| format!("err:{error}")),
+                                            is_window_minimized(current.hwnd),
+                                            is_own_window_visible(preview_hwnd),
+                                        ));
+                                        let minimized = is_window_minimized(current.hwnd);
+                                        if !minimized {
+                                            // Cache the live appearance so a later
+                                            // native-titlebar minimize can still restore
+                                            // with the taskbar-anchored snapshot.
+                                            win_sysinfo::window_anim::remember_window_snapshot(
+                                                current.hwnd,
+                                            );
+                                        }
+                                        thumb = Some(registered);
+                                        thumb_source = current.hwnd;
+                                        let mut state = poll_shared
+                                            .lock()
+                                            .unwrap_or_else(|err| err.into_inner());
+                                        if state
+                                            .target
+                                            .as_ref()
+                                            .is_some_and(|t| t.hwnd == current.hwnd)
+                                        {
+                                            state.error = None;
+                                        }
+                                    }
+                                    Err(error) => {
+                                        preview_log(&format!(
+                                            "dwm_thumb register_failed hwnd={} error={error}",
+                                            current.hwnd
+                                        ));
+                                        if thumb_host != 0 && thumb_shown {
+                                            win_sysinfo::dwm_thumb::hide_thumb_host(thumb_host);
+                                            thumb_shown = false;
+                                        }
+                                        let mut state = poll_shared
+                                            .lock()
+                                            .unwrap_or_else(|err| err.into_inner());
+                                        if state
+                                            .target
+                                            .as_ref()
+                                            .is_some_and(|t| t.hwnd == current.hwnd)
+                                        {
+                                            state.error = Some(error);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(active) = thumb.as_ref() {
+                            let scale = current.scale.max(0.25);
+                            if let Some(client) =
+                                win_sysinfo::dwm_thumb::client_screen_rect(preview_hwnd)
+                            {
+                                let full_left =
+                                    client.left + to_physical(PREVIEW_THUMB_INSET_X, scale);
+                                let full_top =
+                                    client.top + to_physical(PREVIEW_THUMB_INSET_Y, scale);
+                                let full_right =
+                                    full_left + to_physical(THUMB_W as f32, scale).max(1);
+                                let full_bottom =
+                                    full_top + to_physical(THUMB_H as f32, scale).max(1);
+                                // Clip the helper to the preview card's client area so
+                                // the opening/moving card animations never leave the
+                                // thumbnail dangling outside the card.
+                                let left = full_left.max(client.left);
+                                let top = full_top.max(client.top);
+                                let right = full_right.min(client.right);
+                                let bottom = full_bottom.min(client.bottom);
+                                if left < right && top < bottom {
+                                    let bounds = (left, top, right - left, bottom - top);
+                                    if last_thumb_bounds != Some(bounds) {
+                                        match win_sysinfo::dwm_thumb::position_thumb_host(
+                                            thumb_host,
+                                            bounds.0,
+                                            bounds.1,
+                                            bounds.2,
+                                            bounds.3,
+                                        ) {
+                                            Ok(()) => last_thumb_bounds = Some(bounds),
+                                            Err(error) => {
+                                                preview_log(&format!(
+                                                    "dwm_thumb position_failed error={error} bounds={bounds:?}"
+                                                ));
+                                            }
+                                        }
+                                    }
+                                    let dest = windows::Win32::Foundation::RECT {
+                                        left: full_left - left,
+                                        top: full_top - top,
+                                        right: full_right - left,
+                                        bottom: full_bottom - top,
+                                    };
+                                    let dest_key = (dest.left, dest.top, dest.right, dest.bottom);
+                                    if last_thumb_dest != Some(dest_key) || !thumb_shown {
+                                        if let Err(error) = active.show(dest, 255) {
+                                            preview_log(&format!(
+                                                "dwm_thumb update_failed hwnd={} error={error}",
+                                                current.hwnd
+                                            ));
+                                        } else {
+                                            last_thumb_dest = Some(dest_key);
+                                        }
+                                    }
+                                    if !thumb_shown {
+                                        thumb_shown = true;
+                                        preview_log(&format!(
+                                            "dwm_thumb shown hwnd={} bounds={bounds:?} dest=({},{},{},{})",
+                                            current.hwnd, dest.left, dest.top, dest.right, dest.bottom
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        if thumb.is_some() || thumb_source != 0 {
+                            thumb = None;
+                            thumb_source = 0;
+                            thumb_attempted = None;
+                            preview_log("dwm_thumb unregister");
+                        }
+                        if thumb_host != 0 && thumb_shown {
+                            win_sysinfo::dwm_thumb::hide_thumb_host(thumb_host);
+                            thumb_shown = false;
+                            preview_log("dwm_thumb hide");
+                        }
+                        last_thumb_bounds = None;
+                        last_thumb_dest = None;
+                    }
                 }
 
                 let snapshot = {
                     let state = poll_shared.lock().unwrap_or_else(|err| err.into_inner());
-                    (
-                        state.target.clone(),
-                        state.png.clone(),
-                        state.error,
-                        state.png_for,
-                    )
+                    (state.target.clone(), state.error)
                 };
+                let (snap_target, snap_error) = snapshot;
                 let alive = this.update(cx, |this, cx| {
                     let mut changed = false;
-                    if this.target != snapshot.0 {
-                        this.target = snapshot.0;
+                    if this.target != snap_target {
+                        this.target = snap_target;
                         changed = true;
                     }
-                    if this.png != snapshot.1 {
-                        this.png = snapshot.1;
+                    if this.error != snap_error {
+                        this.error = snap_error;
                         changed = true;
                     }
-                    if this.error != snapshot.2 {
-                        this.error = snapshot.2;
+                    // The DWM thumbnail overlays the well; keep the GPUI bitmap
+                    // path empty so no stale PNG flashes under the live frame.
+                    if this.png.is_some() {
+                        this.png = None;
                         changed = true;
                     }
-                    if this.png_for != snapshot.3 {
-                        this.png_for = snapshot.3;
+                    if this.png_for != 0 {
+                        this.png_for = 0;
                         changed = true;
+                    }
+                    if this.image_cache.is_active() {
+                        this.image_cache.clear(cx);
                     }
                     if changed {
                         cx.notify();
                     }
                 });
                 if alive.is_err() {
+                    if thumb_host != 0 && thumb_shown {
+                        win_sysinfo::dwm_thumb::hide_thumb_host(thumb_host);
+                    }
                     break;
                 }
             }
@@ -8495,7 +10538,9 @@ impl TaskPreviewApp {
             target: None,
             png: None,
             png_for: 0,
+            image_cache: PreviewImageCache::default(),
             error: None,
+            dock,
             _poll_task,
         }
     }
@@ -8528,6 +10573,10 @@ impl TaskPreviewApp {
             }
         };
         if changed {
+            self.png = None;
+            self.png_for = hwnd;
+            self.error = None;
+            self.image_cache.clear(cx);
             preview_log(&format!("action=select hwnd={hwnd}"));
             cx.notify();
         }
@@ -8541,9 +10590,18 @@ impl TaskPreviewApp {
         let Some(target) = target else {
             return;
         };
-        let activated = activate_shell_window(target.hwnd).is_ok();
+        let button_rect = preview_target_button_rect(&target, self.dock);
+        let was_minimized = is_window_minimized(target.hwnd);
+        win_sysinfo::dwm_thumb::hide_preview_thumb_host();
+        let activated = if was_minimized {
+            win_sysinfo::window_anim::restore_from_taskbar(target.hwnd, button_rect)
+                .or_else(|_| toggle_shell_window(target.hwnd))
+                .is_ok()
+        } else {
+            activate_shell_window(target.hwnd).is_ok()
+        };
         preview_log(&format!(
-            "action=activate hwnd={} title=\"{}\" ok={activated}",
+            "action=activate hwnd={} title=\"{}\" ok={activated} anchored={was_minimized}",
             target.hwnd,
             sanitize_log_text(&target.title)
         ));
@@ -8555,6 +10613,7 @@ impl TaskPreviewApp {
         self.png = None;
         self.error = None;
         self.png_for = 0;
+        self.image_cache.clear(cx);
         if let Some(hwnd) = find_preview_window()
             && is_own_window_visible(hwnd)
             && set_own_window_visible(hwnd, false).is_ok()
@@ -8589,6 +10648,8 @@ impl TaskPreviewApp {
         self.png = None;
         self.error = None;
         self.png_for = 0;
+        self.image_cache.clear(cx);
+        win_sysinfo::dwm_thumb::hide_preview_thumb_host();
         if let Some(hwnd) = find_preview_window()
             && is_own_window_visible(hwnd)
             && set_own_window_visible(hwnd, false).is_ok()
@@ -8642,6 +10703,8 @@ impl TaskPreviewApp {
         self.png = None;
         self.error = None;
         self.png_for = 0;
+        self.image_cache.clear(cx);
+        win_sysinfo::dwm_thumb::hide_preview_thumb_host();
         if let Some(hwnd) = find_preview_window()
             && is_own_window_visible(hwnd)
             && set_own_window_visible(hwnd, false).is_ok()
@@ -8758,32 +10821,17 @@ impl Render for TaskPreviewApp {
         } else {
             None
         };
-        let image = self
-            .png
-            .as_ref()
-            .filter(|_| {
-                target
-                    .as_ref()
-                    .is_some_and(|target| target.hwnd == self.png_for)
-            })
-            .map(|png| Arc::new(Image::from_bytes(ImageFormat::Png, png.clone())));
-        let thumb: AnyElement = if let Some(image) = image {
-            img(image)
-                .w(px(THUMB_W as f32))
-                .h(px(THUMB_H as f32))
-                .object_fit(ObjectFit::Contain)
-                .into_any_element()
-        } else {
-            let placeholder = if self.error.is_some() {
-                "无法生成窗口预览"
-            } else {
-                "正在生成预览…"
-            };
+        // The live preview frame is painted by the native DWM thumbnail host
+        // layered above this 280×150 dark well. Keep the GPUI child empty so
+        // no stale bitmap can ever flash or fight with the live thumbnail.
+        let thumb: AnyElement = if self.error.is_some() {
             div()
                 .text_size(px(12.))
                 .text_color(themed_rgba(0xffffff99))
-                .child(placeholder)
+                .child("无法生成窗口预览")
                 .into_any_element()
+        } else {
+            div().size_full().into_any_element()
         };
         div()
             .id("task-preview-card")
@@ -9065,7 +11113,11 @@ impl TaskViewApp {
             div()
                 .text_size(px(12.))
                 .text_color(themed_rgba(0xffffff88))
-                .child("正在生成窗口预览…")
+                .child(if window.minimized {
+                    "窗口已最小化"
+                } else {
+                    "正在生成窗口预览…"
+                })
                 .into_any_element()
         };
         let click = cx.listener(
@@ -9265,8 +11317,12 @@ struct TrayOverflowApp {
     icons: Vec<TrayIconEntry>,
     visible: Arc<Mutex<HashSet<String>>>,
     order: Arc<Mutex<Vec<String>>>,
+    monitor_rect: ScreenRect,
+    monitor_scale: f32,
+    dock: DockEdge,
     flash_events: Vec<FlashEvent>,
     flash_phase_on: bool,
+    flash_blink_epoch_ms: u64,
     tray_images: RefCell<HashMap<(usize, u32), TrayImageEntry>>,
     status: Option<String>,
     click_generation: u64,
@@ -9283,7 +11339,12 @@ fn snapshot_hidden_tray_icons(
         .lock()
         .ok()
         .and_then(|slot| slot.clone())
-        .and_then(|store| store.lock().ok().map(|icons| icons.clone()))
+        .and_then(|store| {
+            store.lock().ok().map(|mut icons| {
+                win_sysinfo::tray_icons::prune_stale_icons(&mut icons);
+                icons.clone()
+            })
+        })
         .unwrap_or_default();
     sort_tray_icons_for_area(icons, &visible, &order, false)
 }
@@ -9298,7 +11359,12 @@ fn snapshot_visible_tray_keys(
         .lock()
         .ok()
         .and_then(|slot| slot.clone())
-        .and_then(|store| store.lock().ok().map(|icons| icons.clone()))
+        .and_then(|store| {
+            store.lock().ok().map(|mut icons| {
+                win_sysinfo::tray_icons::prune_stale_icons(&mut icons);
+                icons.clone()
+            })
+        })
         .unwrap_or_default();
     sort_tray_icons_for_area(icons, &visible, &order, true)
         .iter()
@@ -9311,6 +11377,9 @@ impl TrayOverflowApp {
         cx: &mut Context<Self>,
         visible: Arc<Mutex<HashSet<String>>>,
         order: Arc<Mutex<Vec<String>>>,
+        monitor_rect: ScreenRect,
+        monitor_scale: f32,
+        dock: DockEdge,
     ) -> Self {
         let icons = snapshot_hidden_tray_icons(&visible, &order);
         let poll_visible = visible.clone();
@@ -9344,13 +11413,23 @@ impl TrayOverflowApp {
                     }
                     if this.flash_events != flash_events {
                         this.flash_events = flash_events;
+                        changed = true;
                     }
                     let now_ms = unix_ms();
                     let any_flash = this.icons.iter().any(|entry| {
                         tray_entry_attention_active(entry, now_ms)
                             || tray_entry_matches_flash(entry, &this.flash_events)
                     });
-                    let phase_on = any_flash && ((now_ms / 450).is_multiple_of(2));
+                    let phase_on = if any_flash {
+                        if this.flash_blink_epoch_ms == 0 {
+                            this.flash_blink_epoch_ms = now_ms;
+                        }
+                        let elapsed = now_ms.saturating_sub(this.flash_blink_epoch_ms);
+                        (elapsed / 500).is_multiple_of(2)
+                    } else {
+                        this.flash_blink_epoch_ms = 0;
+                        false
+                    };
                     if this.flash_phase_on != phase_on {
                         this.flash_phase_on = phase_on;
                         changed = true;
@@ -9363,9 +11442,8 @@ impl TrayOverflowApp {
                             hide_tray_overflow_window();
                             tray_log("overflow hidden reason=empty");
                         } else {
-                            let rows = this.icons.len().div_ceil(TRAY_OVERFLOW_COLS);
                             if let Some(taskbar_hwnd) = tray_overflow_anchor_taskbar() {
-                                position_tray_overflow_window(taskbar_hwnd, rows);
+                                position_tray_overflow_window(taskbar_hwnd, this.icons.len());
                             }
                         }
                     }
@@ -9396,8 +11474,12 @@ impl TrayOverflowApp {
             icons,
             visible,
             order,
+            monitor_rect,
+            monitor_scale,
+            dock,
             flash_events: Vec::new(),
             flash_phase_on: false,
+            flash_blink_epoch_ms: 0,
             tray_images: RefCell::new(HashMap::new()),
             status: None,
             click_generation: 0,
@@ -9434,11 +11516,13 @@ impl TrayOverflowApp {
                 if tray_drag_should_suppress_click(&key_for_click) {
                     return;
                 }
+                clear_tray_tooltip();
                 clear_flash_for_tray_entry(&entry_for_click, &mut this.flash_events);
                 let clicked_key = tray_icon_key(&entry_for_click);
                 for item in &mut this.icons {
                     if tray_icon_key(item) == clicked_key {
                         item.attention_at_ms = 0;
+                        clear_tray_message_fields(item);
                     }
                 }
                 this.flash_phase_on = false;
@@ -9483,11 +11567,13 @@ impl TrayOverflowApp {
         let entry_for_right = entry.clone();
         let right_click = cx.listener(
             move |this: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
+                clear_tray_tooltip();
                 clear_flash_for_tray_entry(&entry_for_right, &mut this.flash_events);
                 let clicked_key = tray_icon_key(&entry_for_right);
                 for item in &mut this.icons {
                     if tray_icon_key(item) == clicked_key {
                         item.attention_at_ms = 0;
+                        clear_tray_message_fields(item);
                     }
                 }
                 if !post_tray_click(&entry_for_right, TrayClickKind::Right) {
@@ -9503,10 +11589,11 @@ impl TrayOverflowApp {
         let order_prefs = self.order.clone();
         let visible_keys = snapshot_visible_tray_keys(&self.visible, &self.order);
         let hidden_keys: Vec<String> = self.icons.iter().map(tray_icon_key).collect();
+        let key_for_drag = key.clone();
         let drag_down = cx.listener(
             move |_this: &mut Self, _: &MouseDownEvent, _: &mut Window, _: &mut Context<Self>| {
                 spawn_tray_icon_drag_watch(TrayDragContext {
-                    key: key.clone(),
+                    key: key_for_drag.clone(),
                     from_overflow: true,
                     start_index: index,
                     visible_keys: visible_keys.clone(),
@@ -9518,9 +11605,34 @@ impl TrayOverflowApp {
                 });
             },
         );
-        let flash_on = (tray_entry_attention_active(entry, unix_ms())
-            || tray_entry_matches_flash(entry, &self.flash_events))
+        let hover_key = key.clone();
+        let hover_entry = entry.clone();
+        let hover_monitor = self.monitor_rect;
+        let hover_scale = self.monitor_scale;
+        let hover_dock = self.dock;
+        let hover = cx.listener(
+            move |_this: &mut Self, hovered: &bool, _: &mut Window, _: &mut Context<Self>| {
+                if *hovered {
+                    tray_forward_hover_callback(&hover_entry, 0);
+                    let anchor = cursor_point()
+                        .and_then(|point| overflow_tray_anchor_rect(hover_scale, point));
+                    tray_tooltip_show(
+                        hover_key.clone(),
+                        hover_entry.clone(),
+                        hover_monitor,
+                        hover_scale,
+                        hover_dock,
+                        anchor,
+                    );
+                } else {
+                    tray_tooltip_hide(&hover_key);
+                }
+            },
+        );
+        let flash_on = !entry.icon_blank
+            && tray_entry_attention_active(entry, unix_ms())
             && self.flash_phase_on;
+        let move_entry = entry.clone();
         h_flex()
             .id(("tray-overflow-icon", ((owner as u64) << 32) ^ id as u64))
             .w(px(TRAY_OVERFLOW_CELL))
@@ -9530,27 +11642,19 @@ impl TrayOverflowApp {
             .rounded(px(4.))
             .cursor_pointer()
             .hover(|s| s.bg(themed_rgba(0xffffff22)))
-            .when(flash_on, |d| {
-                d.bg(themed_rgba(0xff8a00cc))
-                    .border_1()
-                    .border_color(themed_rgb(0xffb340))
-            })
-            .tooltip({
-                let label = if tip.is_empty() {
-                    "托盘图标".to_string()
-                } else {
-                    tip.clone()
-                };
-                move |window, cx| Tooltip::new(label.clone()).build(window, cx)
+            .when(flash_on, |d| d.bg(themed_rgba(0xf08a2ecc)))
+            .on_hover(hover)
+            .on_mouse_move(move |_: &MouseMoveEvent, _: &mut Window, _: &mut App| {
+                tray_forward_hover_callback(&move_entry, 60);
             })
             .on_click(click)
             .on_mouse_down(MouseButton::Left, drag_down)
             .on_mouse_down(MouseButton::Right, right_click)
-            .child(icon_element(
-                image,
-                if tip.is_empty() { "托" } else { &tip },
-                16,
-            ))
+            .child(if entry.icon_blank {
+                div().w(px(16.)).h(px(16.)).into_any_element()
+            } else {
+                icon_element(image, if tip.is_empty() { "托" } else { &tip }, 16)
+            })
             .into_any_element()
     }
 }
@@ -9583,7 +11687,7 @@ impl Render for TrayOverflowApp {
             .flex()
             .flex_col()
             .p(px(TRAY_OVERFLOW_PAD))
-            .bg(themed_rgb(0x202a33))
+            .bg(themed_rgb(0x222a32))
             .rounded(px(8.))
             .border_1()
             .border_color(themed_rgba(0xffffff1a))
@@ -9609,6 +11713,87 @@ impl Render for TrayOverflowApp {
     }
 }
 
+/// Merges legacy `Shell_NotifyIcon` balloons with toasts read from the Windows
+/// Push Notification Platform database, ordered oldest first so the panel and
+/// bell behave like the native notification center.
+fn all_notifications_snapshot() -> Vec<TrayNotification> {
+    let mut list = notifications_snapshot();
+    if let Ok(mut native) = windows_notifications::windows_notifications_snapshot() {
+        list.append(&mut native);
+    }
+    list.sort_by(|a, b| {
+        a.arrival_ms
+            .cmp(&b.arrival_ms)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    list
+}
+
+fn notification_icon_png(app_id: &str) -> Option<Vec<u8>> {
+    let id = app_id.trim();
+    if id.is_empty() {
+        return None;
+    }
+    if let Ok(bytes) = win_fs::extract_apps_folder_icon_png(id, 48) {
+        return Some(bytes);
+    }
+    if id.to_ascii_lowercase().starts_with("windows.defender") {
+        let root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+        for name in ["SecurityHealthSystray.exe", "SecurityHealthUI.exe"] {
+            let path = PathBuf::from(&root).join("System32").join(name);
+            if path.exists()
+                && let Ok(bytes) = win_fs::extract_icon_png(&path, false, 48)
+            {
+                return Some(bytes);
+            }
+        }
+    }
+    None
+}
+
+fn cached_notification_icon(
+    cache: &RefCell<HashMap<String, Option<Arc<Image>>>>,
+    app_id: &str,
+) -> Option<Arc<Image>> {
+    let key = app_id.trim().to_string();
+    if key.is_empty() {
+        return None;
+    }
+    if let Some(existing) = cache.borrow().get(&key) {
+        return existing.clone();
+    }
+    let image =
+        notification_icon_png(&key).map(|png| Arc::new(Image::from_bytes(ImageFormat::Png, png)));
+    cache.borrow_mut().insert(key, image.clone());
+    image
+}
+
+fn notification_monogram(source: &str, size: f32) -> AnyElement {
+    const COLORS: [u32; 6] = [0x2d6cdf, 0x3a8f5c, 0x9a5cd0, 0xc76b2b, 0x2b8a9b, 0xb54a5a];
+    let initial = source
+        .trim()
+        .chars()
+        .next()
+        .map(|ch| ch.to_uppercase().to_string())
+        .unwrap_or_else(|| "N".to_string());
+    let hash = source
+        .bytes()
+        .fold(0usize, |acc, byte| acc.wrapping_add(byte as usize));
+    let color = COLORS[hash % COLORS.len()];
+    div()
+        .w(px(size))
+        .h(px(size))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(4.))
+        .bg(themed_rgb(color))
+        .text_size(px(size * 0.44))
+        .text_color(themed_rgb(0xffffff))
+        .child(initial)
+        .into_any_element()
+}
+
 struct QuickPanelApp {
     mode: TrayPanelMode,
     focus_handle: FocusHandle,
@@ -9626,6 +11811,8 @@ struct QuickPanelApp {
     radios: Vec<win_sysinfo::radio::RadioInfo>,
     show_devices: bool,
     notifications: Vec<TrayNotification>,
+    notification_icons: RefCell<HashMap<String, Option<Arc<Image>>>>,
+    notification_scroll: ScrollHandle,
     dnd: bool,
     status: Option<(String, Instant)>,
     dry_run_open: bool,
@@ -9652,7 +11839,8 @@ impl QuickPanelApp {
                 b.percent, b.min, b.current, b.max
             ));
         }
-        let notifications = notifications_snapshot();
+        let notifications = all_notifications_snapshot();
+        let dnd = windows_notifications::dnd_enabled();
         let _refresh_task = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
@@ -9670,7 +11858,7 @@ impl QuickPanelApp {
                     )
                     .await;
                 let notifications = cx
-                    .background_spawn(async move { notifications_snapshot() })
+                    .background_spawn(async move { all_notifications_snapshot() })
                     .await;
                 let alive = this.update(cx, |this, cx| {
                     let mut changed = false;
@@ -9750,7 +11938,9 @@ impl QuickPanelApp {
             radios: win_sysinfo::radio::radios().unwrap_or_default(),
             show_devices: false,
             notifications,
-            dnd: false,
+            notification_icons: RefCell::new(HashMap::new()),
+            notification_scroll: ScrollHandle::new(),
+            dnd,
             status: None,
             dry_run_open,
             was_active: false,
@@ -10572,16 +12762,93 @@ impl QuickPanelApp {
             .into_any_element()
     }
 
-    fn notification_row(notification: &TrayNotification) -> AnyElement {
-        h_flex()
+    fn notification_item_clicked(
+        &mut self,
+        notification: TrayNotification,
+        activate: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if notification.is_windows_toast
+            && let Some(id) = notification
+                .id
+                .strip_prefix("win:")
+                .and_then(|value| value.parse::<i64>().ok())
+        {
+            windows_notifications::dismiss_windows_notification(id);
+            if activate {
+                let item = notification.clone();
+                cx.background_spawn(async move {
+                    if let Err(error) = windows_notifications::activate_windows_notification(&item)
+                    {
+                        quick_log(&format!(
+                            "notification activate failed id={} error={error}",
+                            item.id
+                        ));
+                    }
+                })
+                .detach();
+            }
+        }
+        remove_notification(&notification.id);
+        self.notifications.retain(|item| item.id != notification.id);
+        self.set_status(if activate {
+            "已打开通知"
+        } else {
+            "已清除通知"
+        });
+        quick_log(&format!(
+            "notification={} id={} native={}",
+            if activate { "activated" } else { "dismissed" },
+            notification.id,
+            notification.is_windows_toast
+        ));
+        cx.notify();
+    }
+
+    fn notification_row(
+        &self,
+        notification: &TrayNotification,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let icon: AnyElement =
+            match cached_notification_icon(&self.notification_icons, &notification.app_id) {
+                Some(image) => img(image)
+                    .w(px(28.))
+                    .h(px(28.))
+                    .flex_shrink_0()
+                    .rounded(px(4.))
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element(),
+                None => notification_monogram(&notification.source, 28.),
+            };
+        let body = notification.body.clone();
+        let has_body = !body.trim().is_empty();
+        let mut row = h_flex()
+            .id(format!("notif-row-{}", notification.id))
             .w_full()
             .flex_shrink_0()
             .items_start()
             .gap(px(8.))
-            .px(px(10.))
-            .py(px(4.))
+            .px(px(8.))
+            .py(px(5.))
             .rounded(px(6.))
-            .bg(themed_rgba(0xffffff0d))
+            .bg(themed_rgba(0xffffff0d));
+        if notification.is_windows_toast {
+            let clicked_item = notification.clone();
+            row = row
+                .cursor_pointer()
+                .hover(|style| style.bg(themed_rgba(0xffffff1a)))
+                .on_click(cx.listener(
+                    move |this: &mut Self,
+                          _: &ClickEvent,
+                          _: &mut Window,
+                          cx: &mut Context<Self>| {
+                        this.notification_item_clicked(clicked_item.clone(), true, cx);
+                    },
+                ));
+        }
+        let close_item = notification.clone();
+        row.child(icon)
             .child(
                 v_flex()
                     .flex_1()
@@ -10597,9 +12864,9 @@ impl QuickPanelApp {
                                     .flex_1()
                                     .min_w(px(0.))
                                     .truncate()
-                                    .text_size(px(12.))
-                                    .text_color(themed_rgb(0xffffff))
-                                    .child(notification.title.clone()),
+                                    .text_size(px(10.5))
+                                    .text_color(themed_rgba(0xffffff99))
+                                    .child(notification.source.clone()),
                             )
                             .child(
                                 div()
@@ -10612,16 +12879,45 @@ impl QuickPanelApp {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(11.))
-                            .text_color(themed_rgba(0xffffffcc))
-                            .child(notification.body.clone()),
+                            .text_size(px(12.))
+                            .text_color(themed_rgb(0xffffff))
+                            .child(notification.title.clone()),
                     )
+                    .when(has_body, |layout| {
+                        layout.child(
+                            div()
+                                .line_clamp(2)
+                                .text_size(px(11.))
+                                .text_color(themed_rgba(0xffffffcc))
+                                .child(body),
+                        )
+                    }),
+            )
+            .child(
+                h_flex()
+                    .id(format!("notif-close-{}", notification.id))
+                    .w(px(20.))
+                    .h(px(20.))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(themed_rgba(0xffffff26)))
+                    .on_click(cx.listener(
+                        move |this: &mut Self,
+                              _: &ClickEvent,
+                              _: &mut Window,
+                              cx: &mut Context<Self>| {
+                            cx.stop_propagation();
+                            this.notification_item_clicked(close_item.clone(), false, cx);
+                        },
+                    ))
                     .child(
                         div()
-                            .truncate()
-                            .text_size(px(10.))
-                            .text_color(themed_rgba(0xffffff77))
-                            .child(notification.source.clone()),
+                            .text_size(px(13.))
+                            .text_color(themed_rgba(0xffffffaa))
+                            .child("×"),
                     ),
             )
             .into_any_element()
@@ -10751,9 +13047,12 @@ impl Render for QuickPanelApp {
         let clear_click = cx.listener(
             |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
                 clear_notifications();
+                match windows_notifications::clear_windows_notifications() {
+                    Ok(count) => quick_log(&format!("notifications=cleared native={count}")),
+                    Err(error) => quick_log(&format!("notifications=clear-native-failed {error}")),
+                }
                 this.notifications.clear();
                 this.set_status("已清除全部通知");
-                quick_log("notifications=cleared");
                 cx.notify();
             },
         );
@@ -10788,12 +13087,16 @@ impl Render for QuickPanelApp {
         let dnd_click = cx.listener(
             |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
                 this.dnd = !this.dnd;
+                let persisted = windows_notifications::set_dnd_enabled(this.dnd);
                 this.set_status(if this.dnd {
                     "勿扰模式已开启"
                 } else {
                     "勿扰模式已关闭"
                 });
-                quick_log(&format!("dnd={}", if this.dnd { "on" } else { "off" }));
+                quick_log(&format!(
+                    "dnd={} persisted={persisted}",
+                    if this.dnd { "on" } else { "off" }
+                ));
                 cx.notify();
             },
         );
@@ -10843,13 +13146,16 @@ impl Render for QuickPanelApp {
 
         let notification_list: AnyElement = if has_notifications {
             let mut list = v_flex()
+                .id("notification-list")
                 .w_full()
                 .flex_1()
                 .min_h(px(0.))
+                .max_h(px(248.))
                 .gap(px(6.))
-                .overflow_hidden();
-            for notification in self.notifications.iter().rev().take(4) {
-                list = list.child(Self::notification_row(notification));
+                .overflow_y_scroll()
+                .track_scroll(&self.notification_scroll);
+            for notification in self.notifications.iter().rev() {
+                list = list.child(self.notification_row(notification, cx));
             }
             list.into_any_element()
         } else {
@@ -10967,6 +13273,458 @@ impl Render for QuickPanelApp {
     }
 }
 
+struct ActiveToast {
+    notification: TrayNotification,
+    deadline: Option<Instant>,
+    generation: u64,
+}
+
+/// Transient bottom-right toast card (native Windows notification banner
+/// equivalent). Polls the WPN store for newly arrived toasts, queues them one
+/// at a time, suppresses banners during fullscreen apps / Do Not Disturb, and
+/// dismisses or activates via the documented toast XML activation data.
+struct ToastBannerApp {
+    active: Option<ActiveToast>,
+    queue: VecDeque<TrayNotification>,
+    seen_ids: HashSet<i64>,
+    baseline_ready: bool,
+    visible_cached: bool,
+    generation: u64,
+    slide_started: Option<Instant>,
+    monitor_rect: ScreenRect,
+    monitor_scale: f32,
+    dock: DockEdge,
+    icon_cache: RefCell<HashMap<String, Option<Arc<Image>>>>,
+    _refresh_task: Task<()>,
+}
+
+fn notification_wpn_id(notification: &TrayNotification) -> Option<i64> {
+    notification
+        .id
+        .strip_prefix("win:")
+        .and_then(|value| value.parse::<i64>().ok())
+}
+
+fn toast_log(message: &str) {
+    if let Ok(path) = std::env::var("WIN_SHELL_NOTIFICATION_LOG")
+        && let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(path)
+    {
+        let _ = writeln!(file, "[banner] {message}");
+    }
+}
+
+impl ToastBannerApp {
+    fn new(
+        cx: &mut Context<Self>,
+        monitor_rect: ScreenRect,
+        monitor_scale: f32,
+        dock: DockEdge,
+    ) -> Self {
+        let _refresh_task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+                let (snapshot, fullscreen) = cx
+                    .background_spawn(async move {
+                        (
+                            windows_notifications::windows_notifications_snapshot(),
+                            foreground_fullscreen_window().is_some(),
+                        )
+                    })
+                    .await;
+                let alive = this.update(cx, |this, cx| {
+                    this.apply_snapshot(snapshot, fullscreen, cx);
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            active: None,
+            queue: VecDeque::new(),
+            seen_ids: HashSet::new(),
+            baseline_ready: false,
+            visible_cached: false,
+            generation: 0,
+            slide_started: None,
+            monitor_rect,
+            monitor_scale,
+            dock,
+            icon_cache: RefCell::new(HashMap::new()),
+            _refresh_task,
+        }
+    }
+
+    fn apply_snapshot(
+        &mut self,
+        snapshot: Result<Vec<TrayNotification>, String>,
+        fullscreen: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(list) = snapshot else {
+            return;
+        };
+        let first_snapshot = !self.baseline_ready;
+        let dnd = windows_notifications::dnd_enabled();
+        let system_disabled = !windows_notifications::system_notifications_enabled();
+        let current_ids: HashSet<i64> = list.iter().filter_map(notification_wpn_id).collect();
+        let mut fresh = Vec::new();
+        for notification in list {
+            let Some(id) = notification_wpn_id(&notification) else {
+                continue;
+            };
+            if self.seen_ids.insert(id) && !first_snapshot {
+                fresh.push(notification);
+            }
+        }
+        self.baseline_ready = true;
+        if let Some(max_id) = current_ids.iter().max().copied()
+            && self.seen_ids.len() > 2000
+        {
+            self.seen_ids
+                .retain(|id| *id >= max_id.saturating_sub(1500));
+        }
+
+        let mut changed = false;
+        let suppress = fullscreen || dnd || system_disabled;
+        if suppress {
+            if self.active.take().is_some() {
+                changed = true;
+            }
+            self.slide_started = None;
+            if !self.queue.is_empty() {
+                self.queue.clear();
+                changed = true;
+            }
+        } else {
+            if let Some(active) = self.active.as_ref() {
+                let vanished = notification_wpn_id(&active.notification)
+                    .is_none_or(|id| !current_ids.contains(&id));
+                let expired = active
+                    .deadline
+                    .is_some_and(|deadline| Instant::now() >= deadline);
+                if vanished || expired {
+                    self.active = None;
+                    self.slide_started = None;
+                    changed = true;
+                }
+            }
+            self.queue.retain(|notification| {
+                notification_wpn_id(notification).is_some_and(|id| current_ids.contains(&id))
+            });
+            if !first_snapshot {
+                for notification in fresh {
+                    if notification.allow_banner {
+                        self.queue.push_back(notification);
+                    }
+                }
+            }
+            while self.queue.len() > 6 {
+                self.queue.pop_front();
+            }
+            if self.active.is_none()
+                && let Some(notification) = self.queue.pop_front()
+            {
+                self.generation += 1;
+                let deadline = if notification.banner_timeout_ms > 0 {
+                    Some(
+                        Instant::now()
+                            + Duration::from_millis(notification.banner_timeout_ms as u64),
+                    )
+                } else {
+                    None
+                };
+                toast_log(&format!(
+                    "show id={} source={} title={:?} timeout_ms={}",
+                    notification.id,
+                    notification.source,
+                    notification.title,
+                    notification.banner_timeout_ms
+                ));
+                self.active = Some(ActiveToast {
+                    notification,
+                    deadline,
+                    generation: self.generation,
+                });
+                self.slide_started = None;
+                changed = true;
+            }
+        }
+        self.sync_visibility(self.active.is_some());
+        if changed {
+            cx.notify();
+        }
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.generation == self.generation)
+            && self.slide_started.is_none()
+            && self.visible_cached
+        {
+            self.start_slide_animation(cx);
+        }
+    }
+
+    /// Drives the toast slide/fade with explicit timer ticks. GPUI's built-in
+    /// animation frames pause for windows that were created hidden and then
+    /// surfaced via Win32 `ShowWindow`, so the first frame would otherwise
+    /// stay frozen mid-slide (leaving the close button clipped).
+    fn start_slide_animation(&mut self, cx: &mut Context<Self>) {
+        let generation = self.generation;
+        self.slide_started = Some(Instant::now());
+        cx.spawn(async move |this, cx| {
+            for _ in 0..18 {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+                let keep_going = this.update(cx, |this, cx| {
+                    if this.generation == generation && this.active.is_some() {
+                        cx.notify();
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if !matches!(keep_going, Ok(true)) {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn sync_visibility(&mut self, visible: bool) {
+        if self.visible_cached == visible {
+            return;
+        }
+        let Some(hwnd) =
+            win_sysinfo::shell_windows::find_own_window_by_title("WinShellToastBanner")
+        else {
+            return;
+        };
+        if !visible {
+            match set_own_window_visible(hwnd, false) {
+                Ok(()) => {
+                    self.visible_cached = false;
+                    toast_log(&format!("visible=false hwnd={hwnd}"));
+                }
+                Err(error) => toast_log(&format!("visible=false failed hwnd={hwnd} error={error}")),
+            }
+            return;
+        }
+        // GPUI defers a show:false window's initial placement until its
+        // `activate()` path runs. WinShell shows toasts without stealing focus
+        // via Win32, so Size/Move the popup explicitly against its live frame
+        // metrics first (same pattern as the quick/calendar flyouts).
+        let Some(metrics) = own_window_metrics(hwnd) else {
+            toast_log("visible=true failed: own_window_metrics unavailable");
+            return;
+        };
+        let scale = self.monitor_scale.max(0.25);
+        let toast_w_phys = to_physical(TOAST_W, scale);
+        let toast_h_phys = to_physical(TOAST_H, scale);
+        let gap_phys = to_physical(12.0, scale);
+        let bar_phys = to_physical(taskbar_h(), scale);
+        let monitor = self.monitor_rect;
+        let left = match self.dock {
+            DockEdge::Left => monitor.left + bar_phys + gap_phys,
+            DockEdge::Right => {
+                (monitor.right - bar_phys - gap_phys - toast_w_phys).max(monitor.left)
+            }
+            _ => (monitor.right - toast_w_phys - gap_phys).max(monitor.left),
+        };
+        let top = match self.dock {
+            DockEdge::Top => monitor.top + bar_phys + gap_phys,
+            DockEdge::Bottom => {
+                (monitor.bottom - bar_phys - toast_h_phys - gap_phys).max(monitor.top)
+            }
+            DockEdge::Left | DockEdge::Right => {
+                (monitor.bottom - toast_h_phys - gap_phys).max(monitor.top)
+            }
+        };
+        let outer_w = toast_w_phys + metrics.frame_w;
+        let outer_h = toast_h_phys + metrics.frame_h;
+        let target_x = left - metrics.left_offset;
+        let target_y = top - metrics.top_offset;
+        let size_changed = metrics.client_w != toast_w_phys || metrics.client_h != toast_h_phys;
+        let positioned = if size_changed {
+            resize_own_window(hwnd, outer_w, outer_h)
+                .and_then(|_| move_own_window_position(hwnd, target_x, target_y))
+        } else {
+            move_own_window_position(hwnd, target_x, target_y)
+        };
+        if let Err(error) = positioned {
+            toast_log(&format!(
+                "position failed hwnd={hwnd} error={error} target={target_x},{target_y} size={outer_w}x{outer_h}"
+            ));
+        }
+        match show_own_window_no_activate_topmost(hwnd) {
+            Ok(()) => {
+                self.visible_cached = true;
+                toast_log(&format!(
+                    "visible=true hwnd={hwnd} rect={target_x},{target_y} outer={outer_w}x{outer_h} client={}x{}",
+                    toast_w_phys, toast_h_phys
+                ));
+            }
+            Err(error) => toast_log(&format!("visible=true failed hwnd={hwnd} error={error}")),
+        }
+    }
+
+    fn dismiss_active(&mut self, activate: bool, cx: &mut Context<Self>) {
+        let Some(active) = self.active.take() else {
+            return;
+        };
+        let notification = active.notification;
+        if let Some(id) = notification_wpn_id(&notification) {
+            windows_notifications::dismiss_windows_notification(id);
+        }
+        if activate {
+            let item = notification.clone();
+            cx.background_spawn(async move {
+                if let Err(error) = windows_notifications::activate_windows_notification(&item) {
+                    toast_log(&format!("activate failed id={} error={error}", item.id));
+                }
+            })
+            .detach();
+        }
+        toast_log(&format!(
+            "dismiss id={} activate={activate}",
+            notification.id
+        ));
+        self.queue.retain(|item| item.id != notification.id);
+        self.slide_started = None;
+        self.sync_visibility(false);
+        cx.notify();
+    }
+}
+
+impl Render for ToastBannerApp {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(active) = self.active.as_ref() else {
+            return div().size_full().into_any_element();
+        };
+        let notification = &active.notification;
+        let icon: AnyElement =
+            match cached_notification_icon(&self.icon_cache, &notification.app_id) {
+                Some(image) => img(image)
+                    .w(px(40.))
+                    .h(px(40.))
+                    .flex_shrink_0()
+                    .rounded(px(5.))
+                    .object_fit(ObjectFit::Contain)
+                    .into_any_element(),
+                None => notification_monogram(&notification.source, 40.),
+            };
+        let has_body = !notification.body.trim().is_empty();
+        let generation = active.generation;
+        let card = h_flex()
+            .id(format!("toast-card-{generation}"))
+            .size_full()
+            .items_start()
+            .gap(px(12.))
+            .px(px(14.))
+            .py(px(12.))
+            .rounded(px(10.))
+            .bg(themed_rgb(0x20252e))
+            .border_1()
+            .border_color(themed_rgba(0xffffff24))
+            .cursor_pointer()
+            .hover(|style| style.bg(themed_rgb(0x262c36)))
+            .on_click(cx.listener(
+                |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
+                    this.dismiss_active(true, cx);
+                },
+            ))
+            .child(icon)
+            .child(
+                v_flex()
+                    .w(px(260.))
+                    .flex_none()
+                    .min_w(px(0.))
+                    .gap(px(3.))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .gap(px(8.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .text_size(px(11.5))
+                                    .text_color(themed_rgba(0xffffffd0))
+                                    .child(notification.source.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_shrink_0()
+                                    .text_size(px(10.5))
+                                    .text_color(themed_rgba(0xffffff88))
+                                    .child(notification.time_label.clone()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(14.))
+                            .text_color(themed_rgb(0xffffff))
+                            .child(notification.title.clone()),
+                    )
+                    .when(has_body, |layout| {
+                        layout.child(
+                            div()
+                                .line_clamp(2)
+                                .text_size(px(12.))
+                                .text_color(themed_rgba(0xffffffe0))
+                                .child(notification.body.clone()),
+                        )
+                    }),
+            )
+            .child(
+                h_flex()
+                    .id(format!("toast-close-{generation}"))
+                    .w(px(22.))
+                    .h(px(22.))
+                    .flex_shrink_0()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(themed_rgba(0xffffff26)))
+                    .on_click(cx.listener(
+                        move |this: &mut Self,
+                              _: &ClickEvent,
+                              _: &mut Window,
+                              cx: &mut Context<Self>| {
+                            cx.stop_propagation();
+                            this.dismiss_active(false, cx);
+                        },
+                    ))
+                    .child(
+                        div()
+                            .text_size(px(14.))
+                            .text_color(themed_rgba(0xffffffbb))
+                            .child("×"),
+                    ),
+            );
+        let slide = self
+            .slide_started
+            .map(|started| (started.elapsed().as_secs_f32() / 0.22).clamp(0.0, 1.0))
+            .unwrap_or(1.0);
+        let eased = 1.0 - (1.0 - slide).powi(3);
+        card.opacity(0.25 + 0.75 * eased)
+            .relative()
+            .left(px((1.0 - eased) * 28.0))
+            .into_any_element()
+    }
+}
+
 fn parse_args() -> Result<HostOptions, String> {
     let mut options = HostOptions {
         dock: win_sysinfo::desktop_style::taskbar_dock_edge(),
@@ -10996,12 +13754,9 @@ fn parse_args() -> Result<HostOptions, String> {
                 }
             }
             "--help" | "-h" => {
-                println!("win-shell-host — Rust 外壳宿主（P4 预览）");
+                println!("win-shell-host — 桌面与任务栏外壳");
                 println!(
-                    "用法: win-shell-host [--dry-run-open] [--dock bottom|top|left|right] [--reserve-work-area]"
-                );
-                println!(
-                    "  --dry-run-open       桌面图标双击只显示状态，不调用 ShellExecute（自动化测试用）"
+                    "用法: win-shell-host [--dock bottom|top|left|right] [--reserve-work-area]"
                 );
                 println!(
                     "  --dock bottom|top|left|right  覆盖任务栏停靠边缘（默认读取任务栏位置设置）"
@@ -11009,25 +13764,7 @@ fn parse_args() -> Result<HostOptions, String> {
                 println!(
                     "  --reserve-work-area  通过 SHAppBarMessage 预留工作区（无 Shell 桌面自动降级）"
                 );
-                println!("环境变量:");
-                println!("  WIN_SHELL_DESKTOP_DIRS=<dir1;dir2>  覆盖桌面图标目录（自动化测试用）");
-                println!(
-                    "  WIN_SHELL_DESKTOP_POS_FILE=<path>   覆盖桌面图标位置持久化文件（自动化测试用）"
-                );
-                println!("  WIN_SHELL_DESKTOP_LOG=<path>        桌面交互日志（自动化测试用）");
-                println!(
-                    "  WIN_SHELL_APPBAR_LOG=<path>         AppBar 注册/移除日志（自动化测试用）"
-                );
-                println!(
-                    "  WIN_SHELL_TRAY_LOG=<path>           托盘协议/通知捕获日志（自动化测试用）"
-                );
-                println!(
-                    "  WIN_SHELL_QUICK_LOG=<path>          快速设置/通知面板交互日志（自动化测试用）"
-                );
-                println!(
-                    "  WIN_SHELL_PREVIEW_LOG=<path>        任务栏缩略图预览交互日志（自动化测试用）"
-                );
-                println!("说明: 本版本为独立预览窗口，不修改系统 Shell/注册表。");
+                println!("说明: 未接管 Shell 时以独立窗口运行桌面与任务栏，不修改系统设置。");
                 return Ok(HostOptions::default());
             }
             other => return Err(format!("未知参数：{other}（使用 --help 查看用法）")),
@@ -11485,6 +14222,9 @@ fn main() {
     let dock_from_cli = options.dock_from_cli;
     let launch_login_startup = should_launch_login_startup_apps(dry_run_open, relayout_handoff);
     spawn_auto_watchdog(dry_run_open);
+    // Snapshot windows when Windows itself starts a minimize (title-bar button,
+    // system menu) so taskbar restores still animate from the clicked button.
+    win_sysinfo::window_anim::install_minimize_snapshot_hook();
     let reserve_work_area = options.reserve_work_area;
     let taskbar_translucent = win_sysinfo::desktop_style::enable_transparency();
 
@@ -11784,19 +14524,61 @@ fn main() {
             )
             .detach_and_log_err(cx);
 
-            let overflow_w = TRAY_OVERFLOW_W;
+            let toast_left = match dock {
+                DockEdge::Left => screen_logical.left as f32 + taskbar_h() + 12.0,
+                DockEdge::Right => screen_logical.right as f32 - taskbar_h() - TOAST_W - 12.0,
+                _ => screen_logical.right as f32 - TOAST_W - 12.0,
+            }
+            .max(screen_logical.left as f32);
+            let toast_top = match dock {
+                DockEdge::Top => screen_logical.top as f32 + taskbar_h() + 12.0,
+                DockEdge::Bottom => screen_logical.bottom as f32 - taskbar_h() - TOAST_H - 12.0,
+                DockEdge::Left | DockEdge::Right => screen_logical.bottom as f32 - TOAST_H - 12.0,
+            }
+            .max(screen_logical.top as f32);
+            let toast_bounds = Bounds {
+                origin: point(px(toast_left), px(toast_top)),
+                size: size(px(TOAST_W), px(TOAST_H)),
+            };
+            let toast_monitor_rect = screen;
+            let toast_scale = screen_scale;
+            let toast_dock = dock;
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(toast_bounds)),
+                    window_background: WindowBackgroundAppearance::Opaque,
+                    kind: WindowKind::PopUp,
+                    is_resizable: false,
+                    is_minimizable: false,
+                    is_movable: false,
+                    titlebar: None,
+                    focus: false,
+                    show: false,
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| {
+                    window.set_window_title("WinShellToastBanner");
+                    cx.new(move |cx| {
+                        ToastBannerApp::new(cx, toast_monitor_rect, toast_scale, toast_dock)
+                    })
+                },
+            )
+            .detach_and_log_err(cx);
+
+            let overflow_w = tray_overflow_width(TRAY_OVERFLOW_COLS);
             let overflow_h = tray_overflow_height(3);
             let overflow_left = match dock {
-                DockEdge::Left => screen_logical.left as f32 + taskbar_h() + 12.0,
-                DockEdge::Right => (screen_logical.right as f32 - taskbar_h() - 12.0 - overflow_w)
+                DockEdge::Left => screen_logical.left as f32 + taskbar_h(),
+                DockEdge::Right => (screen_logical.right as f32 - taskbar_h() - overflow_w)
                     .max(screen_logical.left as f32),
                 _ => (screen_logical.right as f32 - overflow_w - 12.0)
                     .max(screen_logical.left as f32),
             };
             let overflow_top = match dock {
-                DockEdge::Top => screen_logical.top as f32 + taskbar_h() + 12.0,
+                DockEdge::Top => screen_logical.top as f32 + taskbar_h(),
                 DockEdge::Bottom => {
-                    (screen_logical.bottom as f32 - taskbar_h() - overflow_h - 12.0)
+                    (screen_logical.bottom as f32 - taskbar_h() - overflow_h)
                         .max(screen_logical.top as f32)
                 }
                 DockEdge::Left | DockEdge::Right => {
@@ -11827,8 +14609,40 @@ fn main() {
                 move |window, cx| {
                     window.set_window_title("WinShellTrayOverflow");
                     cx.new(|cx| {
-                        TrayOverflowApp::new(cx, overflow_prefs.clone(), overflow_order.clone())
+                        TrayOverflowApp::new(
+                            cx,
+                            overflow_prefs.clone(),
+                            overflow_order.clone(),
+                            screen,
+                            screen_scale,
+                            dock,
+                        )
                     })
+                },
+            )
+            .detach_and_log_err(cx);
+
+            let tooltip_bounds = Bounds {
+                origin: point(px(overflow_left), px(overflow_top)),
+                size: size(px(TRAY_TOOLTIP_WINDOW_W), px(64.)),
+            };
+            gpui_kit::open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(tooltip_bounds)),
+                    window_background: WindowBackgroundAppearance::Opaque,
+                    kind: WindowKind::PopUp,
+                    is_resizable: false,
+                    is_minimizable: false,
+                    is_movable: false,
+                    titlebar: None,
+                    focus: false,
+                    show: false,
+                    ..Default::default()
+                },
+                cx,
+                move |window, cx| {
+                    window.set_window_title("WinShellTrayTooltip");
+                    cx.new(TrayTooltipApp::new)
                 },
             )
             .detach_and_log_err(cx);
@@ -11928,12 +14742,21 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        PREVIEW_H, PREVIEW_LEAVE_GRACE, PREVIEW_POPUP_LEAVE_GRACE, PreviewShared, PreviewTarget,
-        ScreenRect, monitor_topology_signature, preview_card_height,
-        should_wait_as_shell_placeholder, tray_overflow_should_hide,
+        DockEdge, PREVIEW_H, PREVIEW_LEAVE_GRACE, PREVIEW_POPUP_LEAVE_GRACE, PreviewImageCache,
+        PreviewShared, PreviewTarget, ScreenRect, clear_tray_message_fields,
+        estimate_wrapped_lines, monitor_topology_signature, place_tray_tooltip,
+        place_tray_tooltip_with_anchor,
+        preview_card_height, should_wait_as_shell_placeholder, taskbar_h,
+        taskbar_label_tooltip_width, taskbar_physical_rect, to_physical,
+        tray_entry_attention_active, tray_notification_matches_entry, tray_overflow_should_hide,
+        tray_tooltip_height, tray_tooltip_width_for,
+        tray_tooltip_snapshot, tray_tooltip_snapshot_with_notifications, TrayTooltipClickTracker,
     };
+    use gpui_kit::{Image, ImageFormat};
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
     use win_sysinfo::shell_windows::MonitorInfo;
+    use win_sysinfo::tray_icons::{TrayIconEntry, TrayNotification};
 
     fn monitor(
         device: &str,
@@ -11961,6 +14784,45 @@ mod tests {
             device: device.to_string(),
             display_id,
         }
+    }
+
+    #[test]
+    fn taskbar_physical_rect_flushes_to_each_monitor_edge_including_high_dpi() {
+        let monitor = ScreenRect {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1440,
+        };
+        let bar = to_physical(taskbar_h(), 1.0).max(1);
+        assert_eq!(
+            taskbar_physical_rect(monitor, DockEdge::Top, 1.0),
+            (0, 0, 2560, bar)
+        );
+        assert_eq!(
+            taskbar_physical_rect(monitor, DockEdge::Bottom, 1.0),
+            (0, 1440 - bar, 2560, bar)
+        );
+        assert_eq!(
+            taskbar_physical_rect(monitor, DockEdge::Left, 1.0),
+            (0, 0, bar, 1440)
+        );
+        assert_eq!(
+            taskbar_physical_rect(monitor, DockEdge::Right, 1.0),
+            (2560 - bar, 0, bar, 1440)
+        );
+
+        let secondary = ScreenRect {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+        };
+        let bar_150 = to_physical(taskbar_h(), 1.5).max(1);
+        assert_eq!(
+            taskbar_physical_rect(secondary, DockEdge::Bottom, 1.5),
+            (-1920, 1080 - bar_150, 1920, bar_150)
+        );
     }
 
     #[test]
@@ -12074,6 +14936,17 @@ mod tests {
     }
 
     #[test]
+    fn preview_leave_grace_is_short_enough_to_feel_responsive() {
+        // Hiding waits for leave grace plus one tight 4 ms poll tick; keep both
+        // well below the previous 150 ms / 90 ms (and original 400 / 250 ms).
+        assert!(PREVIEW_LEAVE_GRACE <= Duration::from_millis(100));
+        assert!(PREVIEW_POPUP_LEAVE_GRACE <= Duration::from_millis(50));
+        assert!(PREVIEW_LEAVE_GRACE > PREVIEW_POPUP_LEAVE_GRACE);
+        // Still long enough for a normal cursor move across the taskbar gap.
+        assert!(PREVIEW_LEAVE_GRACE >= Duration::from_millis(80));
+    }
+
+    #[test]
     fn taskbar_leave_uses_travel_grace_before_hiding_preview() {
         let now = Instant::now();
         let mut state = PreviewShared {
@@ -12096,12 +14969,9 @@ mod tests {
             ..Default::default()
         };
         state.hover_leave_taskbar(now, PREVIEW_LEAVE_GRACE);
+        let entered_at = now + Duration::from_millis(60);
         assert_eq!(
-            state.hover_popup(
-                now + Duration::from_millis(120),
-                true,
-                PREVIEW_POPUP_LEAVE_GRACE
-            ),
+            state.hover_popup(entered_at, true, PREVIEW_POPUP_LEAVE_GRACE),
             Some(true)
         );
         assert!(state.popup_hovered);
@@ -12110,7 +14980,6 @@ mod tests {
         // Even past the original 400 ms taskbar grace, the preview stays.
         assert!(!state.should_expire(now + PREVIEW_LEAVE_GRACE + Duration::from_secs(5)));
 
-        let entered_at = now + Duration::from_millis(120);
         assert_eq!(
             state.hover_popup(entered_at, false, PREVIEW_POPUP_LEAVE_GRACE),
             Some(true)
@@ -12164,5 +15033,318 @@ mod tests {
         assert_eq!(preview_card_height(&preview_target(1)), PREVIEW_H);
         assert!(preview_card_height(&preview_target(2)) > PREVIEW_H);
         assert!(preview_card_height(&preview_target(4)) > preview_card_height(&preview_target(2)));
+    }
+
+    #[test]
+    fn preview_image_cache_keeps_three_generations_while_refreshing() {
+        let image = |byte: u8| Arc::new(Image::from_bytes(ImageFormat::Png, vec![byte; 8]));
+        let mut cache = PreviewImageCache {
+            hwnd: 42,
+            ..Default::default()
+        };
+        let first = image(1);
+        assert!(cache.rotate(Some(first.clone())).is_none());
+        let second = image(2);
+        assert!(cache.rotate(Some(second.clone())).is_none());
+        let third = image(3);
+        assert!(cache.rotate(Some(third.clone())).is_none());
+        let layers = cache.layers(42);
+        assert!(layers.iter().all(Option::is_some));
+        assert!(Arc::ptr_eq(layers[0].as_ref().unwrap(), &first));
+        assert!(Arc::ptr_eq(layers[1].as_ref().unwrap(), &second));
+        assert!(Arc::ptr_eq(layers[2].as_ref().unwrap(), &third));
+
+        // The next refresh retires the oldest generation only after two newer
+        // frames are already stacked underneath/above it, so at least two
+        // decoded layers always remain during GPUI's async decode window.
+        let fourth = image(4);
+        let expired = cache.rotate(Some(fourth.clone())).expect("retired layer");
+        assert!(Arc::ptr_eq(&expired, &first));
+        let layers = cache.layers(42);
+        assert!(Arc::ptr_eq(layers[0].as_ref().unwrap(), &second));
+        assert!(Arc::ptr_eq(layers[1].as_ref().unwrap(), &third));
+        assert!(Arc::ptr_eq(layers[2].as_ref().unwrap(), &fourth));
+        assert!(cache.layers(7).iter().all(Option::is_none));
+    }
+
+    fn tray_entry_with_message(tip: &str, info_title: &str, info: &str) -> TrayIconEntry {
+        TrayIconEntry {
+            owner_hwnd: 0x1234,
+            id: 7,
+            callback_message: 0x8001,
+            tip: tip.to_string(),
+            png: None,
+            icon_blank: false,
+            hidden: true,
+            state: 0,
+            version: 4,
+            guid: None,
+            info_title: info_title.to_string(),
+            info: info.to_string(),
+            info_flags: 1,
+            owner_exe: r"C:\Tools\demo.exe".to_string(),
+            attention_at_ms: 42,
+        }
+    }
+
+    #[test]
+    fn tray_tooltip_snapshot_includes_latest_balloon_message() {
+        let entry = tray_entry_with_message("  微信  ", "  张三  ", "  今晚开会吗？  ");
+        let snapshot = tray_tooltip_snapshot(&entry);
+        assert_eq!(snapshot.label, "微信");
+        assert_eq!(snapshot.title, "张三");
+        assert_eq!(snapshot.body, "今晚开会吗？");
+        assert!(snapshot.clickable);
+        assert_eq!(snapshot.extra_count, 0);
+    }
+
+    fn windows_toast(
+        id: &str,
+        source: &str,
+        app_id: &str,
+        title: &str,
+        body: &str,
+        arrival_ms: i64,
+    ) -> TrayNotification {
+        TrayNotification {
+            id: format!("win:{id}"),
+            title: title.to_string(),
+            body: body.to_string(),
+            source: source.to_string(),
+            time_label: "12:30".to_string(),
+            owner_exe: String::new(),
+            app_id: app_id.to_string(),
+            launch: String::new(),
+            activation_type: "foreground".to_string(),
+            actions: Vec::new(),
+            arrival_ms,
+            allow_banner: true,
+            banner_timeout_ms: 6000,
+            is_windows_toast: true,
+        }
+    }
+
+    #[test]
+    fn tray_tooltip_snapshot_shows_latest_matching_windows_toast() {
+        let mut entry = tray_entry_with_message("微信", "", "");
+        entry.owner_exe = r"C:\Program Files\WeChat\WeChat.exe".to_string();
+        let first = windows_toast("1", "微信", "Tencent.WeChat", "张三", "第一条消息", 100);
+        let second = windows_toast("2", "微信", "Tencent.WeChat", "李四", "第二条消息", 300);
+        let snapshot = tray_tooltip_snapshot_with_notifications(&entry, &[first, second]);
+        assert_eq!(snapshot.label, "微信");
+        assert_eq!(snapshot.title, "李四");
+        assert_eq!(snapshot.body, "第二条消息");
+        assert!(snapshot.clickable);
+        assert_eq!(snapshot.extra_count, 1);
+        assert_eq!(
+            snapshot.notification.as_ref().map(|item| item.id.as_str()),
+            Some("win:2")
+        );
+    }
+
+    #[test]
+    fn tray_tooltip_snapshot_handles_title_only_toast_and_duplicate_title() {
+        let entry = tray_entry_with_message("WorkBuddy", "", "");
+        let title_only = windows_toast("3", "WorkBuddy", "WorkBuddy", "任务已完成", "", 100);
+        let snapshot = tray_tooltip_snapshot_with_notifications(&entry, &[title_only]);
+        assert_eq!(snapshot.label, "WorkBuddy");
+        assert_eq!(snapshot.title, "");
+        assert_eq!(snapshot.body, "任务已完成");
+        assert!(snapshot.clickable);
+
+        let duplicate_title = windows_toast("4", "微信", "WeChat", "微信", "新消息", 100);
+        let duplicate =
+            tray_tooltip_snapshot_with_notifications(&tray_entry_with_message("微信", "", ""), &[duplicate_title]);
+        assert_eq!(duplicate.title, "");
+        assert_eq!(duplicate.body, "新消息");
+    }
+
+    #[test]
+    fn tray_tooltip_snapshot_keeps_newer_balloon_over_older_toast() {
+        let mut entry = tray_entry_with_message("微信", "张三", "托盘气泡消息");
+        entry.attention_at_ms = 500;
+        let toast = windows_toast("5", "微信", "WeChat", "李四", "较早的通知", 200);
+        let snapshot = tray_tooltip_snapshot_with_notifications(&entry, &[toast]);
+        assert_eq!(snapshot.title, "张三");
+        assert_eq!(snapshot.body, "托盘气泡消息");
+        assert!(snapshot.notification.is_none());
+    }
+
+    #[test]
+    fn tray_tooltip_matches_windows_toast_by_app_id_or_source() {
+        let entry = tray_entry_with_message("企业微信", "", "");
+        let exe_entry = TrayIconEntry {
+            owner_exe: r"C:\Program Files\WXWork\WXWork.exe".to_string(),
+            ..entry.clone()
+        };
+        let by_app_id = windows_toast("6", "某应用", "WXWork", "标题", "正文", 100);
+        assert!(tray_notification_matches_entry(&exe_entry, &by_app_id));
+        let unrelated = windows_toast("7", "其他应用", "OtherApp", "标题", "正文", 100);
+        assert!(!tray_notification_matches_entry(&exe_entry, &unrelated));
+        let by_source = windows_toast("8", "企业微信", "Vendor.Unrelated", "标题", "正文", 100);
+        assert!(tray_notification_matches_entry(&entry, &by_source));
+    }
+
+    #[test]
+    fn taskbar_label_tooltip_width_is_compact_and_bounded() {
+        let start = taskbar_label_tooltip_width("开始");
+        assert!((48.0..=80.0).contains(&start));
+        let long = taskbar_label_tooltip_width(&"很长的应用名称".repeat(20));
+        assert_eq!(long, 360.0);
+    }
+
+    #[test]
+    fn tray_tooltip_snapshot_without_message_keeps_plain_label() {
+        let entry = tray_entry_with_message("  ", "", "   ");
+        let snapshot = tray_tooltip_snapshot(&entry);
+        assert_eq!(snapshot.label, "托盘图标");
+        assert!(snapshot.title.is_empty());
+        assert!(snapshot.body.is_empty());
+        assert!(!snapshot.clickable);
+    }
+
+    #[test]
+    fn tray_tooltip_snapshot_allows_untitled_message() {
+        let entry = tray_entry_with_message("同步盘", "", "同步完成");
+        let snapshot = tray_tooltip_snapshot(&entry);
+        assert_eq!(snapshot.title, "");
+        assert_eq!(snapshot.body, "同步完成");
+    }
+
+    #[test]
+    fn clearing_tray_message_keeps_identity_and_attention() {
+        let mut entry = tray_entry_with_message("微信", "张三", "你好");
+        clear_tray_message_fields(&mut entry);
+        assert!(entry.info_title.is_empty());
+        assert!(entry.info.is_empty());
+        assert_eq!(entry.info_flags, 0);
+        assert_eq!(entry.tip, "微信");
+        assert_eq!(entry.owner_hwnd, 0x1234);
+        assert_eq!(entry.id, 7);
+        assert_eq!(entry.attention_at_ms, 42);
+    }
+
+    #[test]
+    fn tooltip_height_expands_for_message_payload_and_is_bounded() {
+        let plain = tray_tooltip_snapshot(&tray_entry_with_message("微信", "", ""));
+        let message = tray_tooltip_snapshot(&tray_entry_with_message(
+            "微信",
+            "张三",
+            "今晚八点开会，请确认会议材料已上传。",
+        ));
+        let huge = tray_tooltip_snapshot(&tray_entry_with_message(
+            "微信",
+            "张三",
+            &"很长的消息内容".repeat(80),
+        ));
+        assert!(tray_tooltip_height(&message, false) > tray_tooltip_height(&plain, false));
+        assert!(tray_tooltip_height(&huge, false) > tray_tooltip_height(&message, false));
+        assert!(tray_tooltip_height(&huge, false) <= 230.0);
+        let wechat = tray_tooltip_snapshot(&tray_entry_with_message("微信", "", ""));
+        assert!(tray_tooltip_width_for(&wechat, false) - 22.0 >= 36.0);
+        assert_eq!(tray_tooltip_height(&wechat, false), 29.0);
+    }
+
+    #[test]
+    fn tray_tooltip_width_is_compact_and_content_driven() {
+        let plain = tray_tooltip_snapshot(&tray_entry_with_message("WorkBuddy", "", ""));
+        let plain_w = tray_tooltip_width_for(&plain, false);
+        assert!((80.0..=110.0).contains(&plain_w), "plain_w={plain_w}");
+        let short_msg = tray_tooltip_snapshot(&tray_entry_with_message("同步盘", "", "完成"));
+        let short_w = tray_tooltip_width_for(&short_msg, false);
+        assert!((180.0..240.0).contains(&short_w), "short_w={short_w}");
+        let long_msg = tray_tooltip_snapshot(&tray_entry_with_message(
+            "微信",
+            "张三",
+            "今晚八点开会，请提前确认会议材料已经上传到共享目录",
+        ));
+        let long_w = tray_tooltip_width_for(&long_msg, false);
+        assert!(long_w <= 304.0 && long_w > short_w);
+        let huge_msg = tray_tooltip_snapshot(&tray_entry_with_message(
+            "微信",
+            "张三",
+            &"很长的消息内容".repeat(80),
+        ));
+        assert_eq!(tray_tooltip_width_for(&huge_msg, false), 304.0);
+        let mut attention_entry = tray_entry_with_message("微信", "", "");
+        attention_entry.attention_at_ms = 10;
+        assert!(tray_entry_attention_active(&attention_entry, u64::MAX));
+        attention_entry.attention_at_ms = 0;
+        assert!(!tray_entry_attention_active(&attention_entry, 0));
+    }
+
+    #[test]
+    fn tooltip_anchor_rect_places_card_above_icon_cell_without_overlap() {
+        let monitor = ScreenRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        // Taskbar top is 1032: tooltip bottom must sit above 1032 (gap 6).
+        let (x, y) = place_tray_tooltip_with_anchor(
+            1700,
+            1056,
+            monitor,
+            1.0,
+            DockEdge::Bottom,
+            (90, 30),
+            Some((1660, 1036, 1692, 1076)),
+        );
+        assert_eq!(x + 45, 1676);
+        assert_eq!(y + 30, 1036 - 6);
+        assert!(y + 30 < 1032);
+    }
+
+    #[test]
+    fn wrapped_line_estimate_counts_explicit_newlines() {
+        assert_eq!(estimate_wrapped_lines("一行\n两行", 288.0, 12.0, 8), 2);
+        assert_eq!(estimate_wrapped_lines("", 288.0, 12.0, 8), 1);
+    }
+
+    #[test]
+    fn tooltip_placement_follows_taskbar_dock_and_clamps_to_monitor() {
+        let monitor = ScreenRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let (x, y) = place_tray_tooltip(1800, 1000, monitor, 1.0, DockEdge::Bottom, 304, 80);
+        assert_eq!((x, y), (1608, 908));
+        let (x, y) = place_tray_tooltip(1600, 20, monitor, 1.0, DockEdge::Top, 304, 80);
+        assert_eq!((x, y), (1448, 32));
+        let (x, y) = place_tray_tooltip(30, 500, monitor, 1.0, DockEdge::Left, 304, 80);
+        assert_eq!((x, y), (42, 460));
+        let (x, y) = place_tray_tooltip(1890, 500, monitor, 1.0, DockEdge::Right, 304, 80);
+        assert_eq!((x, y), (1574, 460));
+        let (x, y) = place_tray_tooltip(20, 20, monitor, 1.0, DockEdge::Top, 304, 80);
+        assert_eq!((x, y), (8, 32));
+    }
+
+    #[test]
+    fn tray_tooltip_click_tracker_fires_once_on_release_inside_card() {
+        let mut tracker = TrayTooltipClickTracker::default();
+        assert!(!tracker.update(true, false));
+        assert!(!tracker.update(true, true));
+        assert!(!tracker.update(true, true));
+        assert!(tracker.update(true, false));
+        assert!(!tracker.update(true, false));
+    }
+
+    #[test]
+    fn tray_tooltip_click_tracker_ignores_drag_in_and_release_outside() {
+        let mut tracker = TrayTooltipClickTracker::default();
+        assert!(!tracker.update(false, true));
+        // Dragging into the card while the button is already held must not arm it.
+        assert!(!tracker.update(true, true));
+        assert!(!tracker.update(true, false));
+        // Releasing outside after a press inside must not activate either.
+        assert!(!tracker.update(true, true));
+        assert!(!tracker.update(false, true));
+        assert!(!tracker.update(false, false));
+        // A fresh press and release inside still works afterwards.
+        assert!(!tracker.update(true, true));
+        assert!(tracker.update(true, false));
     }
 }
