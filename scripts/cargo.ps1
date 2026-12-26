@@ -61,21 +61,49 @@ if ($env:PATH -notlike "*$shimDir*") {
 # from the gpui_renderer_d3d11 source in the cargo registry cache.
 $shadersDir = Join-Path $repoRoot 'target\gpui-shaders'
 if (-not (Test-Path -LiteralPath (Join-Path $shadersDir 'quad_vs.cso')) -and -not $env:GPUI_SHADERS_DIR) {
-    $registrySrc = Join-Path $env:USERPROFILE '.cargo\registry\src'
-    $rendererDir = $null
+    $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+    $hlsl = $null
+
+    # 1) Prefer sources already unpacked by cargo.
+    $registrySrc = Join-Path $cargoHome 'registry\src'
     if (Test-Path -LiteralPath $registrySrc) {
         $rendererDir = Get-ChildItem -LiteralPath $registrySrc -Recurse -Directory -Filter 'gpui_renderer_d3d11-*' -ErrorAction SilentlyContinue |
             Sort-Object Name -Descending | Select-Object -First 1
-    }
-    if ($rendererDir) {
-        $hlsl = Join-Path $rendererDir.FullName 'src\shaders.hlsl'
-        if (Test-Path -LiteralPath $hlsl) {
-            & cargo run -p shader-precompile --quiet -- $hlsl $shadersDir
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        if ($rendererDir) {
+            $candidate = Join-Path $rendererDir.FullName 'src\shaders.hlsl'
+            if (Test-Path -LiteralPath $candidate) { $hlsl = $candidate }
         }
     }
+
+    # 2) Fresh CI runs (restored cargo cache, nothing unpacked yet) only have the
+    #    .crate archive; read shaders.hlsl straight out of it.
+    if (-not $hlsl) {
+        $registryCache = Join-Path $cargoHome 'registry\cache'
+        $crate = $null
+        if (Test-Path -LiteralPath $registryCache) {
+            $crate = Get-ChildItem -LiteralPath $registryCache -Recurse -Filter 'gpui_renderer_d3d11-*.crate' -ErrorAction SilentlyContinue |
+                Sort-Object Name -Descending | Select-Object -First 1
+        }
+        if ($crate) {
+            $extractDir = Join-Path $repoRoot 'target\gpui-shaders-src'
+            New-Item -ItemType Directory -Path $extractDir -Force | Out-Null
+            $stem = [IO.Path]::GetFileNameWithoutExtension($crate.Name)
+            & tar.exe -xzf $crate.FullName -C $extractDir "$stem/src/shaders.hlsl"
+            if ($LASTEXITCODE -eq 0) {
+                $candidate = Join-Path $extractDir (Join-Path $stem 'src\shaders.hlsl')
+                if (Test-Path -LiteralPath $candidate) { $hlsl = $candidate }
+            }
+        }
+    }
+
+    if ($hlsl) {
+        & cargo run -p shader-precompile --quiet -- $hlsl $shadersDir
+        if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+    } else {
+        Write-Warning 'gpui_renderer_d3d11 shaders.hlsl not found; run cargo fetch once and rebuild'
+    }
 }
-if ((Test-Path -LiteralPath $shadersDir) -and -not $env:GPUI_SHADERS_DIR) {
+if ((Test-Path -LiteralPath (Join-Path $shadersDir 'quad_vs.cso')) -and -not $env:GPUI_SHADERS_DIR) {
     $env:GPUI_SHADERS_DIR = $shadersDir
 }
 
