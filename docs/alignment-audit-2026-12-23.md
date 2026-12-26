@@ -125,7 +125,7 @@
 
 ### 8.1 远程环境
 
-- 远程 `mirrorEditor-BG` 实为 **Windows Server 2022 Standard，NT 10.0.20348.5761**（非 Win10 19045，但同属 Build < 22000 的旧版 Shell 路径，用于验证 Win10 兼容分支）；1920×982、96 DPI；实测 `AppsUseLightTheme=1`、`SystemUsesLightTheme=0`；系统无 `SegoeIcons.ttf`、无 `rstrui.exe` / `srclient.dll`。
+- 远程 `TEST-VM` 实为 **Windows Server 2022 Standard，NT 10.0.20348.5761**（非 Win10 19045，但同属 Build < 22000 的旧版 Shell 路径，用于验证 Win10 兼容分支）；1920×982、96 DPI；实测 `AppsUseLightTheme=1`、`SystemUsesLightTheme=0`；系统无 `SegoeIcons.ttf`、无 `rstrui.exe` / `srclient.dll`。
 - 通过控制电脑技能（`omni_device_use`）在远程实际启动并目视核对第一批修复版宿主、开始菜单、资源管理器、快速设置、日历、托盘菜单、设置窗口；首批便携目录 `<test-root>\test-win10-fixes`。
 
 ### 8.2 第一批 Win10 兼容修复（已完成并打包验证）
@@ -155,7 +155,7 @@
 
 ### 8.6 远程最终包验收与 #160 其他系统托盘图标设置（2026-12-23 续）
 
-- **远程最终包部署**：远程 `mirrorEditor-BG` 重新上线后，`Invoke-WebRequest` 遇 transport EOF，改用 `curl.exe -L --retry 3` 下载 `WinShell-Installer-win10-split.exe`（99,714,041 字节，SHA-256 `D88F640B6A02CEB49AC566157BA6E8892167651F0CD92FA506A9FE1862991F33`，与主机一致）；静默安装 `--silent --components files,taskmgr,start,host,tools --dir <test-root>\test-win10-final --takeover none --disable-services none`，`EXIT=0`、12/12 文件，日志明确提示无系统还原组件已跳过创建。
+- **远程最终包部署**：远程 `TEST-VM` 重新上线后，`Invoke-WebRequest` 遇 transport EOF，改用 `curl.exe -L --retry 3` 下载 `WinShell-Installer-win10-split.exe`（99,714,041 字节，SHA-256 `D88F640B6A02CEB49AC566157BA6E8892167651F0CD92FA506A9FE1862991F33`，与主机一致）；静默安装 `--silent --components files,taskmgr,start,host,tools --dir <test-root>\test-win10-final --takeover none --disable-services none`，`EXIT=0`、12/12 文件，日志明确提示无系统还原组件已跳过创建。
 - **远程 GCU 实测**：启动 `win-shell-host.exe` 深色任务栏正常；启动 `--settings home` 点击“个性化”显示“选择颜色模式”卡内独立两行 `Windows 模式 深色` / `应用模式 浅色`，无单一“切换到深/浅色模式”按钮；点击 Windows 模式行后注册表变 `APPS=1 SYSTEM=1`，界面两行均浅色并弹出 Toast“Windows 模式已切换到浅色”；再点应用模式行后 `APPS=0 SYSTEM=1`，设置页 palette 变深色、页头“Windows（深色）”、Toast“应用模式已切换到深色”；随后恢复原始 `APPS=1 SYSTEM=0`。启动 `win-start.exe --no-tray-icon` 深色首页正常，`Windows Media Player` 显示两行 `Windows` / `Media Player`；点击底栏本地账户弹层窗口向外扩且整窗深色无白色 gutter，显示“本地账户 / Administrator / 更改账户设置 / 注销”。测试后停止 1164/6188/2468，explorer pid 6668 保持，注册表恢复 `APPS=1 SYSTEM=0`。
 - **#160 其他系统托盘图标**：`apps/win-shell-host/src/library.rs` 新增 `TrayIconSnapshotEntry`、`tray_snapshot_path()`（`WIN_SHELL_TRAY_SNAPSHOT_FILE`，默认 exe 同目录 `tray-icons.tsv`）、序列化/解析/持久化（内容未变不写盘）及单测；`main.rs` 在主任务栏每秒写出第三方托盘图标快照（标题空回退 exe 文件名），并每 4 个 250ms tick 后台重载 `tray-visible.txt`/`tray-order.txt` 写入共享 Arc 与 UI 状态，使设置页开关约 1 秒内热生效；`settings_ui.rs` 新增 `SettingsPage::OtherTrayIcons`（`othertrayicons`）、任务栏“其他系统托盘图标”入口、页面每秒读取快照与可见性、点击开关直接写 `tray-visible.txt` 并 Toast + 日志 `toggle=tray-icon key=... visible=... saved=...`，补齐 `page_keywords`、设置搜索 `other_pages`/快捷入口及单测断言。
 - **#160 验证**：`verification\probe-other-tray-icons.ps1` 在隐藏桌面用两项第三方托盘 fixture（微信/云盘同步，初始仅微信开）打开 `--settings othertrayicons`，页头与两行图标/开关正常（`target\recycle-hidden-other-tray-icons-before.png`）；点击云盘同步开关后 `tray-visible.txt` 变 `exe:cloudsync.exe|2;exe:wechat.exe|1`、界面开关变“开”（`...-after-enable.png`）；再关微信后文件仅剩 `exe:cloudsync.exe|2`（`...-after-disable.png`），日志两条 `saved=true`。`verification\probe-host-tray-snapshot.ps1` 确认隐藏桌面宿主启动后创建快照文件（隐藏桌面无真实托盘图标故 0 行，路径/写盘链路正常）。全工作区 `cargo test --workspace --no-fail-fast` 全部通过（`target\test-tray-workspace.log`）；`cargo clippy --workspace --all-targets` 0 源码警告（`target\clippy-tray-workspace.log`）。
@@ -183,7 +183,7 @@
 ### 8.10 新批安装包发布与 TEST-PC 远端实测（#166/#160/#165，2026-12-23）
 
 - 发布包 `dist\WinShell-Installer.exe`：99,795,403 字节，SHA-256 `13B44F48765D65B88EBCA209065A417261AD4E9CB429F98C3C6B9005D83FF0F3`，上传 `<已移除的下载链接>`；全工作区 313 passed + 1 ignored / 0 failed，Clippy 无源码警告（`target\test-release-481-workspace.log`、`target\clippy-release-481-workspace.log`）。
-- 远端 `TEST-PC`（当前系统 Build 26300；原 Win10 mirrorEditor-BG 未出现在在线环境列表）下载校验一致，静默安装到 `<test-root>\test-r481`（EXIT=0，12 文件）。直接启动 `win-shell-host.exe --settings privacy` 实测：隐私三开关由关→开均生效，注册表 `ad=0→1`、`lang=1→0`、`track=0→1`，Toast“已允许 Windows 跟踪应用启动”，截图 `<test-root>\test-r481\remote-privacy-after.png`；游戏捕获 `AppCaptureEnabled=0→1`，Toast“游戏捕获已开启”，截图 `remote-gaming.png`；设置搜索“共享任何窗口”命中任务栏页，胶囊显示“所有应用”，点击后 `TaskbarSn=2`，截图 `remote-taskbar-share.png`/`-after.png`。
+- 远端 `TEST-PC`（当前系统 Build 26300；原 Win10 TEST-VM 未出现在在线环境列表）下载校验一致，静默安装到 `<test-root>\test-r481`（EXIT=0，12 文件）。直接启动 `win-shell-host.exe --settings privacy` 实测：隐私三开关由关→开均生效，注册表 `ad=0→1`、`lang=1→0`、`track=0→1`，Toast“已允许 Windows 跟踪应用启动”，截图 `<test-root>\test-r481\remote-privacy-after.png`；游戏捕获 `AppCaptureEnabled=0→1`，Toast“游戏捕获已开启”，截图 `remote-gaming.png`；设置搜索“共享任何窗口”命中任务栏页，胶囊显示“所有应用”，点击后 `TaskbarSn=2`，截图 `remote-taskbar-share.png`/`-after.png`。
 - 测后已停止测试 host 并恢复远端注册表：`ad=0 lang=1 track=0 capture=0 taskbarSn=missing`。
 
 ### 8.11 任务栏托盘图标拖回隐藏区修复与差异复查（#175，2026-12-23 续）
@@ -288,7 +288,73 @@
 
 ### 8.24 远端 Win10 实测与 WSL 企鹅图标修复（#195，2026-12-24）
 
-- **远端实测**：`mirrorEditor-BG`（Windows Server 2022 Standard build 20348.5761）静默安装 #195 至 `<test-root>\test-win10-195`，退出码 0；隐藏桌面 `win10-195-probe.ps1` 验证 #192 中文拼音分组按 `#/A/B/C/D` 分栏，以及 #193 在真实 Win10 隐藏主文件夹/图库、无 Lxss 时隐藏 Linux，左栏仅快速访问/此电脑/网络。
+- **远端实测**：`TEST-VM`（Windows Server 2022 Standard build 20348.5761）静默安装 #195 至 `<test-root>\test-win10-195`，退出码 0；隐藏桌面 `win10-195-probe.ps1` 验证 #192 中文拼音分组按 `#/A/B/C/D` 分栏，以及 #193 在真实 Win10 隐藏主文件夹/图库、无 Lxss 时隐藏 Linux，左栏仅快速访问/此电脑/网络。
 - **发现**：Win10/Server 2022 未注册 Linux Shell 命名空间 CLSID 时，`special_icon_for("shell:::{B2B4A4D1-...}")` 返回通用空白页图标，导致 `Linux` 根行呈空白页而非企鹅；夹具发行版路径不存在时子项也退化为通用文件夹图标。
 - **修复**：`win-files` 新增 `wsl_executable_path`（按 `SystemRoot` 定位 `System32\wsl.exe`）、`is_wsl_unc_path`（匹配 `\\wsl$\` 与 `\\wsl.localhost\`）与 `wsl_icon`（优先提取 `wsl.exe` 企鹅图标，缺失才回退 Shell 命名空间）；Linux 根行与 WSL UNC 子项统一用 `wsl_icon`。新增 `wsl_unc_detection_handles_both_namespace_roots` 单测。
 - **验证与产物**：全工作区 **347 passed + 1 ignored / 0 failed**（`target/test-195.log`），`win-files` 7 passed；本地与远端隐藏桌面截图中 Linux/Ubuntu 子项均为企鹅图标；`dist/WinShell-Installer.exe` **123,200,852 字节** / SHA-256 `41C4C86E67E3F67EC1FC3F4CCE38098AEAB9DAD84343F1E326D2150F854BD1B7`（13/13），版本副本 `dist/WinShell-Installer-195.exe`（`<已移除的下载链接>`）；隔离 tools 安装/卸载退出码 0。边界：远端无真实 Lxss 发行版，真实发行版路径打开待有 WSL 的机器复核；中文拼音分组用 `.lnk` 夹具实测；Clippy 本轮未重跑（修复后的 1.100.1 为 minimal 组件）；`#94` 保留。
+
+### 8.25 接入 Windows 原生通知中心（#196，2026-12-24）
+
+- **根因**：WinShell 之前仅读取 `Shell_NotifyIcon` 的 `NIM_MODIFY + NIF_INFO` 托盘气泡；WinRT / Windows App SDK / `ToastNotificationManager` 发出的 Toast 写入 WPN 的 `%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db`（`Notification.Type='toast'`），WinShell 未监听因此完全收不到。
+- **实现**：新增 `crates/win-sysinfo/src/windows_notifications.rs`，动态加载 `winsqlite3.dll` 只读轮询 WPN SQLite，`roxmltree` 解析 `ToastGeneric`/`ToastText*` XML、`launch`/`activationType`、`duration`、`<header title>`、`<action>`，读取 `HandlerSettings` 的 `s:toast`/`s:banner`，解析 AppsFolder 应用名与图标（Defender/Explorer 特判，失败首字母 monogram）；勿扰状态持久化到 `HKCU\Software\WinShell-RS\Notifications\DoNotDisturb`，读取系统全局开关与策略，WinShell 自管 dismissed ID 文件。`win-shell-host` 扩展 `TrayNotification` 并与托盘气泡合并；新增 `WinShellToastBanner`（382×118 右下角横幅，停靠/DPI 感知，显式 Win32 resize/move 绕过 GPUI `show:false` 延迟 bounds；16ms 定时 `cx.notify` 驱动滑入/淡入绕过隐藏窗口动画帧冻结；正文列固定 260px 修复关闭按钮被挤出）；通知与日历面板新增带图标通知行、单条关闭、清除全部、勿扰开关与可滚动列表。
+- **验证与产物**：夹具隐藏探针 `RESULT_NOTIFICATIONS_196_OK=True`（基线隐藏/横幅显示/尺寸 382×118/正文激活/`×` 仅 dismiss/persisted/勿扰抑制）；真实 WinRT Toast 隐藏探针 `RESULT_NOTIFICATIONS_196_REAL_OK=True`（真实 WPN `Id=1131`，横幅与面板可见，`dismiss id=win:1131 activate=false`），测试行已从真实数据库清理；截图 `target\notifications-196\{banner-settled,panel-with-native,panel-dnd,real-banner,real-panel}.png`；`win-sysinfo` 新增 6 单测；全工作区 **353 passed + 1 ignored / 0 failed**（`target/test-196-workspace.log`）；安装包 **123,409,361 字节** / SHA-256 `811F45F4A5C1177254711D8A9F77022BB19DFCCE19B9D47E540075AB4F841CE8`（13/13），隔离 tools 安装/卸载退出码 0。边界：远端 `TEST-VM` 离线未复测；Toast action 按钮未渲染；清除全部只写本地 dismissed 状态；Clippy 未重跑；`#94` 保留。
+
+### 8.26 发布前完整复核与 0.1.96 版本重建（#197，2026-12-24）
+
+- **复核范围**：版本号/构建脚本/安装器元数据；全工作区测试、全目标检查与 Clippy；安装包嵌入完整性与隔离安装/卸载；通知模块与卸载/接管路径的安全边界；通知夹具隐藏桌面回归。
+- **发现与修复**：Clippy `-D warnings` 发现 `apps\win-shell-host\src\main.rs` 的 `toast_log` 存在 `collapsible_if`，已合并为 `if let ... && let ...` 并重跑全部门禁通过；其余 353 项测试保持通过。
+- **安全结论**：原生通知读取使用 `SQLITE_OPEN_READONLY`，不写系统 WPN 数据库，仅持久化自身 `HKCU\Software\WinShell-RS\Notifications\DoNotDisturb` 与本地 dismissed 文件；生产 Rust 源码无 HTTP/下载/自更新（`examples\net_probe.rs` 不打包）；安装器清单按固定组件与文件名白名单解析，卸载仅删清单记录且 SHA-256 匹配的文件，旧版/已接管升级路径已有备份恢复与回归测试覆盖；未发现对外连接或任意路径删除入口。
+- **版本化**：`Cargo.toml`、`tools/rc-pp`、`tools/shader-precompile`、`Cargo.lock` 统一 `0.1.96`；`installer.manifest` 为 `0.1.96.0`；`win-taskmgr` 关于页读取 `CARGO_PKG_VERSION`；安装器标题 `WinShell-RS 安装器 v0.1.96`；`build-installer.ps1` 校验三段式版本与 manifest 一致性并生成 `WinShell-Installer-0.1.96.exe`、`WinShell-0.1.96.exe` 与别名 `WinShell-Installer.exe`。
+- **证据与产物**：全工作区 353 passed + 1 ignored / 0 failed（`target\test-0.1.96-workspace.log`）；Clippy 0 警告（`target\clippy-0.1.96-workspace.log`）；通知夹具隐藏探针 `RESULT_NOTIFICATIONS_196_OK=True`（`target\notifications-0.1.96\probe.log`）；`--list` 13/13、隔离 tools 静默安装/卸载退出码 0（`target\installer-0.1.96-*.log`）；安装包 123,411,474 字节 / SHA-256 `4D0B9C5B13AD52F181776F31EFFAF4F8D4A67840CE6E7B880FAA1A986BB74094`。
+- **边界**：当前环境无在线远端 Win10，未做远端实机复测；PE 未嵌入 Win32 `VERSIONINFO`；历史边界（Toast action 按钮、#94 等）保持不变。
+
+### 8.27 发布前原创应用图标与界面清理（#198，2026-12-24）
+
+- **图标覆盖**：`win-files`、`win-taskmgr`、`win-start`、`win-island`、`win-shell-host`、`win-shell-install`、`win-shell-launcher`、`win-shell-watchdog`、`win-taskmgr-install` 九个程序分别新增独立主题的原创图标；`win-installer` 使用既有原创图标。图标经透明母版归一化后输出 9 尺寸 ICO 与 256px PNG，由各程序 `build.rs` 通过 `embed-resource` 以资源 ID 1 编入 PE。所有图案均为独立生成，不含 Windows 四格徽标、文件资源管理器原版文件夹、Edge 旋涡、PowerShell 终端等第三方标识。
+- **运行时图标链路**：`shell_host.rs::create_tray_window` 使用 `LoadImageW(Some(hinstance), ID 1, IMAGE_ICON, …, LR_DEFAULTSIZE | LR_SHARED)` 加载托盘图标，失败回退 `IDI_APPLICATION`；任务栏与任务管理器从 exe 路径提取图标，因此图标随安装文件生效。
+- **任务管理器精简**：删除侧栏 `Rust · Win11 26H2 基线`；设置页“外观”仅留窗口外观/高对比度，“行为”仅留用户可读的结束任务确认/默认排序/进程分组/应用历史记录/全局热键，“关于”仅留版本 `0.1.96`；删除调试提示、材质判定、DWM/ETW/SRUM/IFEO/采样间隔/历史长度等实现细节以及各页技术术语。
+- **残留审计**：全工作区非测试源码扫描 `26H2/基线/P1/P2/P3/自动化测试/调试用/测试模式/TODO/FIXME/mock/stub` 等可见字符串；修正 `win-start`、`win-shell-watchdog` 帮助文本；保留的测试钩子均需显式内部环境变量触发，正常界面/CLI 不显示。
+- **验证证据**：`target\verify-198-final-icons.log`（`ICON_CHECK=PASS`，10 exe × 256/48/16）；`target\verify-198-final\taskmgr\taskmgr-settings-clean.png`（1236x819，设置页已精简）；`target\test-198-workspace.log`（353 passed + 1 ignored / 0 failed）；`target\clippy-198-workspace.log`（0 警告）；`target\installer-198-verify-*.log`（`--list` 13/13，隔离 tools 安装/卸载退出码 0，目录清理）。
+- **最终产物**：`dist\WinShell-Installer-0.1.96.exe` / `WinShell-0.1.96.exe` / `WinShell-Installer.exe` 同哈希，**124,641,753 字节** / SHA-256 `F97FF6090810ED5EE6EC8116CC04E0F24C84F1C685629F5AEBA5CAECCE1796C9`；该构建为 0.1.96 最终交付版，替代 #197 预清理二进制。
+
+### 8.28 任务栏预览防闪烁与最小化预览（#200，2026-12-24）
+
+- **闪烁根因**：GPUI `img()` 对每次 `Image::from_bytes` 做异步解码；每 180ms 替换新图时，解码完成前旧图已移除，出现周期性空窗闪烁。修复为三代 `PreviewImageCache` 叠放：旧帧留在下层直到新帧解码，第三代到来后才淘汰最老资产。
+- **最小化根因**：`PrintWindow` 对最小化窗口返回空面。实现无激活临时恢复（原位置）→立即 `SetWindowPos` 移出虚拟桌面→`RedrawWindow` 失效→轮询 `PrintWindow(PW_RENDERFULLCONTENT)`→`RestoreMinimizedGuard` 恢复原最小化 placement；host 冻结该帧并每 150ms 探测恢复，恢复后 `live_resume` 切回实时刷新。
+- **半绘制帧**：最小化抓取测试发现 70ms 首帧可能只有标题栏和空白客户区；改为至少 170ms 且连续两帧一致才接受（首等 90ms，重试 45ms，上限 560ms/10 次），修复后连续 3 次 `diff_px=0`。
+- **验证**：普通预览 `RESULT_PREVIEW_HOVER_CLOSE_END=True`；新增最小化测试连续 3 次 `RESULT_MINIMIZED_PREVIEW=True`（`minimized=true`、34005/35604 亮点、保持最小化/位置/前台不变、`live_resume`）；全工作区 356 passed + 1 ignored / 0 failed；Clippy 0 警告；安装器 `--list` 13/13、隔离安装/卸载退出码 0；`dist\WinShell-Installer-0.1.97.exe` **124,639,693 字节** / SHA-256 `B2CE1E01C54C317C88F9CA8D063198615A260599517872B5EA3EB1901FB4B125`。
+- **边界**：当前环境无在线 Win10 远端（`TEST-VM` 不在线），未做 Win10 实机复测；隐藏桌面无屏幕捕获，抓帧经测试环境变量落盘核对；同应用预览 4 窗口上限未改；PE 无 `VERSIONINFO`。
+
+### 8.29 任务栏底部 1px 彩色细线与无边框窗口客户区对齐（#201，2026-12-24）
+
+- **现象与证据**：2560×1440、100% 缩放桌面上任务栏最底部 y=1439 露出壁纸彩色细线。实测旧版任务栏 outer `(-3,1391)-(2563,1442)` / client `(0,1391)+2560×48`，桌面 outer `(-3,-1)-(2563,1442)` / client `(0,-1)+2560×1440`，二者客户区底边均为 1439，屏幕末行无窗口覆盖。根因：GPUI Windows 平台将无标题栏 popup 的垂直不可见边框按 `height_offset/2` 对称拆成上 1px/下 2px，而实际 `WM_NCCALCSIZE` 顶边 0px、不可见边框 3px 全在底部；项目 `own_window_metrics` 的 `top_offset=frame_h/2` 同样偏上 1px。
+- **修复**：`win-sysinfo::shell_windows` 的 `own_window_metrics` 改用 `ClientToScreen` 实测偏移；新增 `align_own_window_client`。`win-shell-host` 新增 `taskbar_physical_rect`，任务栏/桌面窗口创建后按四向停靠条与显示器物理矩形对齐客户区；新增高 DPI/四向单测。
+- **验证证据**：`verification\hidden-edge-coverage-test.ps1` 在隐藏桌面对 debug 与 release 宿主验证 bottom/top/left/right 四向：`DESKTOP_OK=True TASKBAR_OK=True`、`RESULT_EDGE_COVERAGE=True`，bottom 任务栏 client `(0,1392)+2560×48`（底边 1440）、desktop client `(0,0)+2560×1440`（`target\edge-201\edge-coverage.log`、`edge-coverage-release.log`）；全工作区 357 passed + 1 ignored / 0 failed；Clippy 0 警告；安装器 `--list` 13/13、隔离 tools 安装/卸载退出码 0 且空目录清理。
+- **产物**：`dist\WinShell-Installer-0.1.98.exe` / `WinShell-0.1.98.exe` / `WinShell-Installer.exe` 同哈希，**124,642,241 字节** / SHA-256 `ECA51CEF580B8A0EF1F828BE6B0982A9315928FED5B6B10FEAC7B67E0CC9AF68`。
+- **边界**：隐藏桌面无法屏幕捕获，以客户区实测边界为直接证据；未覆盖当前运行中的旧版桌面进程；远端 Win10 本轮不在线；PE 无 `VERSIONINFO`；历史边界不变。
+
+### 8.30 右键连点、回收站空态图标与最小化动画锚点（#202–#204，2026-12-25）
+
+- **根因**：① 原生 `TrackPopupMenuEx` 模态期间外部右键被系统消费用于关闭菜单，底层窗口收不到第二次右键；② `recycle_bin_is_empty` 生产分支把只有孤立 `$R*` 的目录当非空，而 Shell 只认 `$I*` 项记录；③ minimize/restore 立即恢复 `DWMWA_TRANSITIONS_FORCEDISABLED`，DWM 异步组合时原生过渡仍按左下角执行并留下暗框。
+- **修复**：新增 `track_popup_menu_following_right_click`（两个 crate 各一份）与 `PopupMenuOwner` 取消标记；新增 `dir_has_recycle_items`/`recycle_bin_has_item_records` 并改 `recycle_bin_is_empty`；新增 `TransitionGuard` 全程持有 DWM 过渡禁用并 flush，覆盖任务栏与通用 minimize/activate 路径；分组最小化前台窗口使用任务栏锚点动画。host 回收站轮询/清空完成清理图标缓存并记录 `recycle-state`。
+- **验证**：workspace 358 passed + 1 ignored / 0 failed；check 通过；Clippy 0 源码警告；隐藏桌面 release 探针 `ANIM_PROBE_OK`（最小化/还原成功、位置不变、无残留 overlay）；安装器 `--list` 13/13，tools 隔离安装退出码 0，默认目录重新全组件全接管安装 0.1.99（系统还原点 #53）。
+- **产物**：`dist\WinShell-Installer-0.1.99.exe` / `WinShell-0.1.99.exe` / `WinShell-Installer.exe` 同哈希，**124,672,884 字节** / SHA-256 `7DC50BCC9C4A43F44E9943247E3176F322F5B3102376E2269D904857E29C3F11`。
+- **边界**：真实桌面 DWM 动画与物理右键连点无法在隐藏桌面复现，需人工复核；Win10 远端本轮未在线；PE 无 `VERSIONINFO`；历史边界不变。
+
+### 8.31 桌面右键“显示设置/个性化”ms-settings 路由修复（#204，2026-12-25）
+
+- **根因**：原生桌面背景 `IContextMenu` 的“显示设置/个性化”命令仍由 Shell 执行 `ms-settings:` 激活；WinShell 接管 Shell 后没有 Explorer 协议关联，`ShellExecuteEx` 阻塞约 45 秒后报“该文件没有与之关联的应用来执行该操作”。自定义桌面回退菜单的 `open_uri` 路由正常，缺口仅在原生 Shell 菜单。
+- **修复**：`win-fs\lib.rs` 新增 `desktop_background_host_command`（标签规范化后匹配简/繁中与英文）与宿主命令 ID `0x7D41`/`0x7D42`；`prepare_background_menu` 仅对桌面背景顶层非子菜单项用 `SetMenuItemInfoW(MIIM_ID)` 改写 ID，第三方 ID 与文件夹背景不变；`ShellBackgroundAction` 新增 `DisplaySettings`/`Personalize`，host 走 `open_uri("ms-settings:display"/"ms-settings:personalization")` → `settings_launcher::open_settings_uri`，`win-files` 同步支持。
+- **验证证据**：`verification\hidden-desktop-settings-menu-probe.ps1` 对 release 0.1.100 宿主实测：桌面菜单树显示设置 id=32065、个性化 id=32066；选中后 484ms/261ms 记录目标设置日志，`D204_PROBE_OK`（`verification\hidden-desktop-settings-probe.log`）；全工作区 360 passed + 1 ignored / 0 failed；`check` 通过；Clippy 0 源码警告；`--list` 13/13，隔离 tools 安装/卸载退出码 0（还原点 #54）；默认目录升级至 0.1.100（还原点 #55，宿主 PID 30948）。
+- **产物**：`dist\WinShell-Installer-0.1.100.exe` / `WinShell-0.1.100.exe` / `WinShell-Installer.exe` 同哈希，**124,682,672 字节** / SHA-256 `602A7C5B16F91B20F6BBC5F4CF018EB7C4BC8C0665E2FBAEE5D39E06E8A8DAEC`。
+- **边界**：隐藏探针为 dry-run 路由验证，未额外创建真实设置窗口；英文/繁体标签仅单测；未改写“显示管理”；PE 无 `VERSIONINFO`；远端 Win10 本轮不在线；`#94` 保持。
+
+### 8.32 托盘残影/重复图标清理与剪贴板访问加固（#205，2026-12-25）
+
+- **托盘残影/重复根因**：`win-sysinfo\tray_icons.rs` 全局图标表只在收到 `NIM_DELETE` 时删除；应用被强制结束/崩溃后窗口销毁却未发送删除事件，旧条目留在表中成为不可点击幽灵图标；重开应用后新 HWND 再 `NIM_ADD` 追加第二条 → 两个托盘图标。
+- **修复**：新增 `prune_stale_icons_with` / `prune_stale_icons`，保留 `owner_hwnd==0` 条目，其余以 `IsWindow` 判活并剔除；接入 `handle_payload` 应用前、`TrayIconServer::snapshot`、host 三处托盘快照（250ms 轮询与 hidden/visible key 快照）；新增 `prune_stale_icons_drops_dead_owner_windows` 单测。
+- **剪贴板卡死取证**：`GetOpenClipboardWindow()` 在用户复制图片场景返回 `0x404FA`，属 `GameViewer.exe` PID 25240（网易 UU 远程，`UURemoteClipboard`），连续持有约 150 秒（10:22:55–10:25:21，序列号停在 90），期间粘贴阻塞；WinShell 源码与运行时无持续剪贴板轮询/监听，`win-island` 未运行，host 仅在桌面粘贴/剪切时读文件剪贴板。持有锁的外部进程无法由 WinShell 从外部强制释放，需用户关闭 UU 远程剪贴板同步或退出该软件。
+- **WinShell 侧加固**：`win-island` 新增 `clipboard_has_text()` 与 `clipboard_sequence_number()`，`read_clipboard_text` 先检 `CF_UNICODETEXT`；`IslandApp` 增加 `last_clipboard_seq`，仅序列号变化且为文本时读取，读取成功才消费序列号（被占用则下 tick 重试），点击复制/重新开启开关时同步或重置序列，设置文案更新为“仅当剪贴板内容变化时读取文本”。后台监控对主动设置位图记录 `open=0`，未复现持锁。
+- **验证证据**：全工作区 361 passed + 1 ignored / 0 failed；`check --workspace --all-targets` 通过；Clippy 0 源码警告；隐藏桌面 release 探针 `verification\hidden-tray-prune-probe.ps1` 三条不同已销毁 owner HWND 的 `NIM_ADD` 后每次 `icons=1`（计数 `1,1,1`），`D205_TRAY_PRUNE_PROBE_OK`（`target\tray-prune-probe\probe.log`）。
+- **安装与产物**：`--list` 13/13；隔离 tools 安装/卸载退出码 0 且空目录清理（还原点 #56）；默认目录在线升级至 0.1.101 全组件全接管（还原点 #57，宿主 PID 31332，安装主程序 hash 与 release 相同 5E858B00…39ACB）；产物 `dist\WinShell-Installer-0.1.101.exe` / `WinShell-0.1.101.exe` / `WinShell-Installer.exe` 同哈希，**124,690,939 字节** / SHA-256 `D3A6D99ADA992C76900C45E24DD866369D0120AD5EBF8B1ABE017023805F8269`。
+- **边界**：剪贴板卡死根因在外部 UU 远程进程，WinShell 无法强制关闭其它进程锁；需用户侧关闭其剪贴板同步或退出 UU 远程；灵动岛完整窗口未在隐藏桌面启动验证；PE 无 `VERSIONINFO`；远端 Win10 本轮未复测；`#94` 保持。
