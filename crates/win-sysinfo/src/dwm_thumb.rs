@@ -41,10 +41,11 @@ use crate::shell_windows::ScreenRect;
 pub const PREVIEW_THUMB_TITLE: &str = "WinShellTaskbarPreviewThumb";
 const PREVIEW_THUMB_CLASS: &str = "WinShellDwmThumbHost";
 const THUMB_BG_RGB: u32 = 0x0d1016;
+const MAX_PREVIEW_THUMB_SLOTS: usize = 8;
 
-fn host_slot() -> &'static Mutex<isize> {
-    static HOST: OnceLock<Mutex<isize>> = OnceLock::new();
-    HOST.get_or_init(|| Mutex::new(0))
+fn host_slots() -> &'static Mutex<Vec<isize>> {
+    static HOSTS: OnceLock<Mutex<Vec<isize>>> = OnceLock::new();
+    HOSTS.get_or_init(|| Mutex::new(Vec::new()))
 }
 
 fn wide(s: &str) -> Vec<u16> {
@@ -158,18 +159,25 @@ pub fn client_screen_rect(hwnd: isize) -> Option<ScreenRect> {
     })
 }
 
-fn ensure_live_host(owner_hwnd: isize) -> Result<isize, u32> {
-    let mut slot = host_slot().lock().unwrap_or_else(|err| err.into_inner());
-    if *slot != 0 && unsafe { IsWindow(Some(hwnd_from(*slot))).as_bool() } {
+fn ensure_live_host(owner_hwnd: isize, slot: usize) -> Result<isize, u32> {
+    if slot >= MAX_PREVIEW_THUMB_SLOTS {
+        return Err(87);
+    }
+    let mut slots = host_slots().lock().unwrap_or_else(|err| err.into_inner());
+    if slots.len() <= slot {
+        slots.resize(slot + 1, 0);
+    }
+    let existing = slots[slot];
+    if existing != 0 && unsafe { IsWindow(Some(hwnd_from(existing))).as_bool() } {
         if owner_hwnd != 0 {
-            let current_owner = unsafe { GetWindowLongPtrW(hwnd_from(*slot), GWLP_HWNDPARENT) };
+            let current_owner = unsafe { GetWindowLongPtrW(hwnd_from(existing), GWLP_HWNDPARENT) };
             if current_owner != owner_hwnd {
                 unsafe {
-                    SetWindowLongPtrW(hwnd_from(*slot), GWLP_HWNDPARENT, owner_hwnd);
+                    SetWindowLongPtrW(hwnd_from(existing), GWLP_HWNDPARENT, owner_hwnd);
                 }
             }
         }
-        return Ok(*slot);
+        return Ok(existing);
     }
     let hinstance = unsafe { GetModuleHandleW(None) }.map_err(|error| error.code().0 as u32)?;
     let ex_style = WINDOW_EX_STYLE(WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TOPMOST.0);
@@ -195,18 +203,24 @@ fn ensure_live_host(owner_hwnd: isize) -> Result<isize, u32> {
         )
     }
     .map_err(|error| error.code().0 as u32)?;
-    *slot = hwnd.0 as isize;
-    Ok(*slot)
+    slots[slot] = hwnd.0 as isize;
+    Ok(slots[slot])
 }
 
-/// Returns the native thumbnail host window owned by `owner_hwnd` (the GPUI
-/// preview card). The host is created once per process and kept hidden until
-/// a thumbnail is positioned into it.
+/// Returns the slot-0 native thumbnail host owned by `owner_hwnd` (the GPUI
+/// preview card), kept for single-window preview callers.
 pub fn ensure_preview_thumb_host(owner_hwnd: isize) -> Result<isize, u32> {
-    if owner_hwnd == 0 {
+    ensure_preview_thumb_host_for(owner_hwnd, 0)
+}
+
+/// Returns the native thumbnail host for `slot`. One host window per preview
+/// card allows all same-app windows to show live DWM thumbnails side by side.
+/// Hosts are pooled and kept hidden until positioned into a preview card.
+pub fn ensure_preview_thumb_host_for(owner_hwnd: isize, slot: usize) -> Result<isize, u32> {
+    if owner_hwnd == 0 || slot >= MAX_PREVIEW_THUMB_SLOTS {
         return Err(87);
     }
-    ensure_live_host(owner_hwnd)
+    ensure_live_host(owner_hwnd, slot)
 }
 
 /// Shows and positions the native thumbnail host at physical screen bounds.
@@ -245,12 +259,14 @@ pub fn hide_thumb_host(host_hwnd: isize) {
     }
 }
 
-/// Hides whichever preview thumbnail host this process created.
+/// Hides every pooled preview thumbnail host (all preview slots).
 pub fn hide_preview_thumb_host() {
-    let slot = host_slot().lock().unwrap_or_else(|err| err.into_inner());
-    if *slot != 0 && unsafe { IsWindow(Some(hwnd_from(*slot))).as_bool() } {
-        unsafe {
-            let _ = ShowWindow(hwnd_from(*slot), SW_HIDE);
+    let slots = host_slots().lock().unwrap_or_else(|err| err.into_inner());
+    for &hwnd in slots.iter() {
+        if hwnd != 0 && unsafe { IsWindow(Some(hwnd_from(hwnd))).as_bool() } {
+            unsafe {
+                let _ = ShowWindow(hwnd_from(hwnd), SW_HIDE);
+            }
         }
     }
 }

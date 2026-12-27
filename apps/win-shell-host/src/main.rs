@@ -162,20 +162,101 @@ impl PreviewRectAnim {
     }
 }
 
-fn preview_card_height(target: &PreviewTarget) -> f32 {
-    let rows = target.siblings.len().min(4);
-    if rows <= 1 {
-        return PREVIEW_H;
-    }
-    // Base card (218) + gap before list (6) + rows (25 each, 1px gap) + slack.
-    PREVIEW_H + 6.0 + (rows as f32 * 25.0) + (rows as f32 - 1.0) + 2.0
-}
 const THUMB_W: u32 = 280;
 const THUMB_H: u32 = 150;
 /// Top-left of the thumbnail well inside the 300-logical-px preview card:
 /// 1px border + 10px padding, then the 22px title row and 6px gap.
 const PREVIEW_THUMB_INSET_X: f32 = 11.0;
 const PREVIEW_THUMB_INSET_Y: f32 = 39.0;
+const PREVIEW_THUMB_RIGHT_INSET: f32 = 9.0;
+const PREVIEW_COLUMN_GAP: f32 = 8.0;
+const PREVIEW_ROW_GAP: f32 = 8.0;
+const PREVIEW_HEADER_H: f32 = 22.0;
+const PREVIEW_HEADER_GAP: f32 = 6.0;
+const PREVIEW_MIN_THUMB_W: f32 = 180.0;
+const PREVIEW_SCREEN_MARGIN: f32 = 24.0;
+/// One card per window in the hovered taskbar group. Matches the native DWM
+/// thumbnail host pool so a busy group can expand without a click-to-switch
+/// list.
+const MAX_PREVIEW_CARDS: usize = 8;
+
+/// Gallery layout for the taskbar hover preview. A single window keeps the
+/// original 300×220 card; multiple windows are laid out in one row when the
+/// monitor is wide enough, shrinking cards to stay inside the work area and
+/// wrapping onto extra rows only on very narrow logical displays.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct PreviewLayout {
+    cards: usize,
+    columns: usize,
+    rows: usize,
+    thumb_w: f32,
+    thumb_h: f32,
+    panel_w: f32,
+    panel_h: f32,
+}
+
+impl PreviewLayout {
+    fn thumb_x(&self, index: usize) -> f32 {
+        PREVIEW_THUMB_INSET_X
+            + (index % self.columns) as f32 * (self.thumb_w + PREVIEW_COLUMN_GAP)
+    }
+
+    fn thumb_y(&self, index: usize) -> f32 {
+        PREVIEW_THUMB_INSET_Y
+            + (index / self.columns) as f32
+                * (PREVIEW_HEADER_H + PREVIEW_HEADER_GAP + self.thumb_h + PREVIEW_ROW_GAP)
+    }
+
+    fn row_height(&self) -> f32 {
+        PREVIEW_HEADER_H + PREVIEW_HEADER_GAP + self.thumb_h
+    }
+}
+
+fn preview_layout(target: &PreviewTarget) -> PreviewLayout {
+    let cards = target.siblings.len().clamp(1, MAX_PREVIEW_CARDS);
+    let scale = target.scale.max(0.25);
+    let screen_w = target.monitor_rect.width() as f32 / scale;
+    let horizontal_overhead = PREVIEW_THUMB_INSET_X + PREVIEW_THUMB_RIGHT_INSET;
+    let min_panel_w = horizontal_overhead + PREVIEW_MIN_THUMB_W;
+    let avail_w = (screen_w - PREVIEW_SCREEN_MARGIN).max(min_panel_w);
+    let gap = PREVIEW_COLUMN_GAP;
+
+    let single_row_w =
+        ((avail_w - horizontal_overhead - gap * (cards as f32 - 1.0)) / cards as f32).floor();
+    let columns = if single_row_w >= PREVIEW_MIN_THUMB_W {
+        cards
+    } else {
+        let fit = ((avail_w - horizontal_overhead + gap) / (PREVIEW_MIN_THUMB_W + gap)).floor();
+        (fit as usize).clamp(1, cards)
+    };
+    let rows = cards.div_ceil(columns);
+    let max_thumb_w =
+        ((avail_w - horizontal_overhead - gap * (columns as f32 - 1.0)) / columns as f32).floor();
+    let thumb_w = max_thumb_w.clamp(PREVIEW_MIN_THUMB_W, THUMB_W as f32);
+    let thumb_h = if (thumb_w - THUMB_W as f32).abs() <= 0.5 {
+        THUMB_H as f32
+    } else {
+        (THUMB_H as f32 * thumb_w / THUMB_W as f32)
+            .round()
+            .max(64.0)
+    };
+    let panel_w = horizontal_overhead
+        + columns as f32 * thumb_w
+        + (columns as f32 - 1.0) * gap;
+    let row_height = PREVIEW_HEADER_H + PREVIEW_HEADER_GAP + thumb_h;
+    let panel_h = PREVIEW_H - (PREVIEW_HEADER_H + PREVIEW_HEADER_GAP + THUMB_H as f32)
+        + rows as f32 * row_height
+        + (rows as f32 - 1.0) * PREVIEW_ROW_GAP;
+    PreviewLayout {
+        cards,
+        columns,
+        rows,
+        thumb_w,
+        thumb_h,
+        panel_w,
+        panel_h,
+    }
+}
 /// Windows 11 dark taskbar tint over Desktop Acrylic (#1c1c1c at ~84%).
 const TASKBAR_TINT_TRANSLUCENT: u32 = 0x1c1c1cd6;
 /// Solid fallback when "Transparency effects" is disabled (native Win11 uses
@@ -321,17 +402,22 @@ struct PreviewTarget {
     /// DPI scale factor of the monitor the taskbar belongs to, used to convert
     /// logical anchor coordinates/sizes into physical HWND placement.
     scale: f32,
-    /// All matching windows of the hovered taskbar group (max 4), including
-    /// the currently active `hwnd`. The preview card lists them for switching.
+    /// All matching windows of the hovered taskbar group (up to 8), including
+    /// the currently active `hwnd`. The preview gallery shows every entry at
+    /// once in this order so no click-to-switch step is required.
     siblings: Vec<(isize, String)>,
 }
 
 #[derive(Default)]
 struct PreviewShared {
     target: Option<PreviewTarget>,
+    /// HWND of the taskbar window that opened the current preview. Every
+    /// monitor has its own TaskbarApp window sharing this state; only that
+    /// taskbar is allowed to arm the leave timer when its pointer leaves.
+    owner_taskbar: isize,
     png: Option<Vec<u8>>,
     png_for: isize,
-    error: Option<u32>,
+    errors: HashMap<isize, u32>,
     taskbar_hovered: bool,
     popup_hovered: bool,
     hide_deadline: Option<Instant>,
@@ -463,9 +549,10 @@ impl PreviewShared {
     fn clear_target(&mut self) -> bool {
         let changed = self.target.is_some();
         self.target = None;
+        self.owner_taskbar = 0;
         self.png = None;
         self.png_for = 0;
-        self.error = None;
+        self.errors.clear();
         self.taskbar_hovered = false;
         self.popup_hovered = false;
         self.hide_deadline = None;
@@ -5411,7 +5498,7 @@ impl PinnedTaskbarApp {
     }
 
     /// All matching windows of this pinned app, foreground first. Used by the
-    /// hover preview card to list same-app windows (max 4).
+    /// hover preview card to list same-app windows (up to 8).
     fn matching_windows<'a>(&self, windows: &'a [ShellWindow]) -> Vec<&'a ShellWindow> {
         let mut matched: Vec<&ShellWindow> = windows
             .iter()
@@ -5685,6 +5772,21 @@ fn cursor_point() -> Option<(i32, i32)> {
     let mut point = windows::Win32::Foundation::POINT::default();
     unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut point).ok()? };
     Some((point.x, point.y))
+}
+
+/// Whether the real pointer is currently over `hwnd`'s physical window rect.
+/// `Window::is_window_hovered()` can stay false after a topmost flyout briefly
+/// animates over the cursor without a synthetic WM_MOUSEMOVE when it moves
+/// away again; checking the actual cursor position avoids arming the preview
+/// hide timer while the user is still resting on the taskbar button.
+fn cursor_over_window(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    let Some((left, top, right, bottom)) = win32_window_rect(hwnd) else {
+        return false;
+    };
+    cursor_point().is_some_and(|(x, y)| x >= left && x < right && y >= top && y < bottom)
 }
 
 /// Cursor position used by the taskbar auto-hide hover policy. In production
@@ -7666,7 +7768,7 @@ impl TaskbarApp {
         let group: Vec<&ShellWindow> = windows
             .iter()
             .filter(|window| is_window_alive(window.hwnd))
-            .take(4)
+            .take(MAX_PREVIEW_CARDS)
             .collect();
         let Some(first) = group.first().copied() else {
             self.hide_preview_now("window_gone");
@@ -7676,6 +7778,7 @@ impl TaskbarApp {
             .iter()
             .map(|window| (window.hwnd, window.title.clone()))
             .collect();
+        let owner_taskbar = self.ensure_taskbar_hwnd().unwrap_or(0);
         let mut state = self.preview.lock().unwrap_or_else(|err| err.into_inner());
         if let Some(existing) = state.target.as_mut()
             && let Some(active) = group.iter().find(|window| window.hwnd == existing.hwnd)
@@ -7686,6 +7789,7 @@ impl TaskbarApp {
             existing.title = active.title.clone();
             existing.exe_path = active.exe_path.clone();
             existing.siblings = siblings;
+            state.owner_taskbar = owner_taskbar;
             state.mark_taskbar_hover();
             return;
         }
@@ -7706,6 +7810,7 @@ impl TaskbarApp {
         );
         *state = PreviewShared {
             target: Some(target),
+            owner_taskbar,
             png_for: first.hwnd,
             taskbar_hovered: true,
             ..Default::default()
@@ -7737,10 +7842,16 @@ impl TaskbarApp {
 
     fn clear_preview_if_gone(&self, windows: &[ShellWindow]) {
         let mut state = self.preview.lock().unwrap_or_else(|err| err.into_inner());
-        let gone = state
-            .target
-            .as_ref()
-            .is_some_and(|target| !windows.iter().any(|window| window.hwnd == target.hwnd));
+        let gone = state.target.as_ref().is_some_and(|target| {
+            let group: Vec<isize> = if target.siblings.is_empty() {
+                vec![target.hwnd]
+            } else {
+                target.siblings.iter().map(|(hwnd, _)| *hwnd).collect()
+            };
+            !group
+                .iter()
+                .any(|hwnd| windows.iter().any(|window| window.hwnd == *hwnd))
+        });
         if gone {
             state.clear_target();
             drop(state);
@@ -9598,11 +9709,14 @@ impl Render for TaskbarApp {
         // GPUI updates its window-level hover flag on WM_MOUSELEAVE without
         // synthesizing a per-hitbox MouseExitEvent when the pointer leaves the
         // window entirely, so start the hide grace timer here.
-        if !window.is_window_hovered() {
+        let own_taskbar = self.ensure_taskbar_hwnd();
+        if !window.is_window_hovered() && !own_taskbar.is_some_and(cursor_over_window) {
             clear_taskbar_label_tooltip();
             let button_hovered = {
                 let state = self.preview.lock().unwrap_or_else(|err| err.into_inner());
-                state.target.is_some() && state.taskbar_hovered
+                let owns_preview = own_taskbar
+                    .is_some_and(|bar| state.owner_taskbar == 0 || state.owner_taskbar == bar);
+                owns_preview && state.target.is_some() && state.taskbar_hovered
             };
             if button_hovered {
                 self.schedule_hide_preview("leave_taskbar");
@@ -10335,6 +10449,18 @@ fn set_popup_hover(shared: &PreviewState, hovered: bool) {
     }
 }
 
+struct PreviewThumbSlot {
+    hwnd: isize,
+    host: isize,
+    thumb: Option<win_sysinfo::dwm_thumb::DwmPreviewThumb>,
+    attempted: Option<Instant>,
+    error: Option<u32>,
+    last_bounds: Option<(i32, i32, i32, i32)>,
+    last_dest: Option<(i32, i32, i32, i32)>,
+    shown: bool,
+    snapshot_saved: bool,
+}
+
 struct TaskPreviewApp {
     shared: PreviewState,
     icon_cache: IconCache,
@@ -10342,13 +10468,13 @@ struct TaskPreviewApp {
     png: Option<Vec<u8>>,
     png_for: isize,
     image_cache: PreviewImageCache,
-    error: Option<u32>,
+    errors: HashMap<isize, u32>,
     dock: DockEdge,
     _poll_task: Task<()>,
 }
 
 /// Physical taskbar-button rectangle for the currently previewed app, used
-/// when clicking the preview card to restore a minimized window with the same
+/// when clicking a preview card to restore a minimized window with the same
 /// taskbar-anchored expand animation as clicking its taskbar button.
 fn preview_target_button_rect(target: &PreviewTarget, dock: DockEdge) -> ScreenRect {
     let scale = target.scale.max(0.25);
@@ -10402,34 +10528,14 @@ impl TaskPreviewApp {
         shared: PreviewState,
         dock: DockEdge,
     ) -> Self {
-        // Create the DWM thumbnail host on the UI thread that owns the GPUI
-        // preview window. `WM_NCHITTEST=HTTRANSPARENT` only forwards clicks to
-        // windows of the same GUI thread, so a host created on a background
-        // poll thread would swallow hover/click events aimed at the card.
-        let initial_thumb_host = find_preview_window()
-            .and_then(|owner| {
-                win_sysinfo::dwm_thumb::ensure_preview_thumb_host(owner)
-                    .map(|host| (owner, host))
-                    .ok()
-            })
-            .map(|(owner, host)| {
-                preview_log(&format!("dwm_thumb host_ready owner={owner} host={host}"));
-                host
-            })
-            .unwrap_or(0);
         let poll_shared = shared.clone();
         let _poll_task = cx.spawn(async move |this, cx| {
             let mut last_applied: Option<(i32, i32, i32, i32)> = None;
             let mut last_title_sync = Instant::now() - PREVIEW_TITLE_INTERVAL;
             let mut anim: Option<PreviewRectAnim> = None;
             let mut no_activate_ready = false;
-            let mut thumb: Option<win_sysinfo::dwm_thumb::DwmPreviewThumb> = None;
-            let mut thumb_source: isize = 0;
-            let mut thumb_attempted: Option<(isize, Instant)> = None;
-            let mut thumb_host: isize = initial_thumb_host;
-            let mut thumb_shown = false;
-            let mut last_thumb_bounds: Option<(i32, i32, i32, i32)> = None;
-            let mut last_thumb_dest: Option<(i32, i32, i32, i32)> = None;
+            let mut thumb_slots: Vec<PreviewThumbSlot> = Vec::new();
+            let mut thumbs_visible = false;
             loop {
                 let poll_delay = {
                     let state = poll_shared.lock().unwrap_or_else(|err| err.into_inner());
@@ -10453,20 +10559,28 @@ impl TaskPreviewApp {
                     preview_log("hover_end reason=leave");
                 }
 
-                // Keep both the card title and sibling row labels synchronized
-                // with the live window captions while the preview is open.
+                // Keep every gallery card title synchronized with its live
+                // window caption and prune windows that disappeared while the
+                // preview stayed open.
                 if now.duration_since(last_title_sync) >= PREVIEW_TITLE_INTERVAL {
                     last_title_sync = now;
                     let mut state = poll_shared.lock().unwrap_or_else(|err| err.into_inner());
                     if let Some(current) = state.target.as_mut() {
+                        current.siblings.retain(|(hwnd, _)| is_window_alive(*hwnd));
+                        if !current.siblings.iter().any(|(hwnd, _)| *hwnd == current.hwnd)
+                            && let Some((hwnd, title)) = current.siblings.first().cloned()
+                        {
+                            current.hwnd = hwnd;
+                            current.title = title;
+                        }
                         if let Some(title) =
                             win_sysinfo::shell_windows::live_window_title(current.hwnd)
                         {
-                            if current.title != title {
-                                current.title = title.clone();
-                            }
-                            if let Some(active) =
-                                current.siblings.iter_mut().find(|(h, _)| *h == current.hwnd)
+                            current.title = title.clone();
+                            if let Some(active) = current
+                                .siblings
+                                .iter_mut()
+                                .find(|(hwnd, _)| *hwnd == current.hwnd)
                             {
                                 active.1 = title;
                             }
@@ -10477,6 +10591,9 @@ impl TaskPreviewApp {
                             {
                                 *sibling_title = title;
                             }
+                        }
+                        if current.siblings.is_empty() {
+                            state.clear_target();
                         }
                     }
                 }
@@ -10502,11 +10619,11 @@ impl TaskPreviewApp {
                 let visible = is_own_window_visible(preview_hwnd);
                 let mut desired_visible = false;
                 if let Some(current) = &target {
+                    let layout = preview_layout(current);
                     let screen = current.monitor_rect;
                     let scale = current.scale.max(0.25);
-                    let card_height = preview_card_height(current);
-                    let preview_w_phys = to_physical(PREVIEW_W, scale).max(1);
-                    let card_h_phys = to_physical(card_height, scale).max(1);
+                    let preview_w_phys = to_physical(layout.panel_w, scale).max(1);
+                    let card_h_phys = to_physical(layout.panel_h, scale).max(1);
                     let bar_phys = to_physical(taskbar_h(), scale).max(1);
                     let gap_phys = to_physical(6.0, scale).max(1);
                     let max_x = (screen.right - preview_w_phys).max(screen.left);
@@ -10531,7 +10648,7 @@ impl TaskPreviewApp {
                     let to = (x, y, preview_w_phys, card_h_phys);
                     if !visible {
                         // Open animation: start slightly smaller and closer to
-                        // the taskbar edge, then ease out to the final card.
+                        // the taskbar edge, then ease out to the final gallery.
                         let factor = 0.86f32;
                         let from_w = ((preview_w_phys as f32) * factor).round().max(1.0) as i32;
                         let from_h = ((card_h_phys as f32) * factor).round().max(1.0) as i32;
@@ -10571,9 +10688,10 @@ impl TaskPreviewApp {
                                     duration: PREVIEW_SHOW_ANIM,
                                 });
                                 preview_log(&format!(
-                                    "shown target={} x={x} y={y} title=\"{}\"",
+                                    "shown target={} x={x} y={y} title=\"{}\" windows={}",
                                     current.hwnd,
-                                    sanitize_log_text(&current.title)
+                                    sanitize_log_text(&current.title),
+                                    layout.cards
                                 ));
                             }
                             Err(error) => {
@@ -10627,7 +10745,10 @@ impl TaskPreviewApp {
                                 last_applied = Some(to);
                             }
                             anim = None;
-                            preview_log(&format!("move target={} x={x} y={y}", current.hwnd));
+                            preview_log(&format!(
+                                "move target={} x={x} y={y} windows={}",
+                                current.hwnd, layout.cards
+                            ));
                         }
                     }
                     desired_visible = true;
@@ -10639,204 +10760,240 @@ impl TaskPreviewApp {
                     anim = None;
                 }
 
-                // Keep a live DWM thumbnail of the previewed window in a small
-                // click-through native popup. This shows the full page scaled
-                // down even for minimized windows (DWM keeps the full source
-                // surface) and updates live for visible windows, without ever
-                // restoring a minimized window to capture it.
-                match (&target, desired_visible) {
-                    (Some(current), true) if is_window_alive(current.hwnd) => {
-                        let need_attempt = thumb_source != current.hwnd
-                            && thumb_attempted.is_none_or(|(hwnd, at)| {
-                                hwnd != current.hwnd
-                                    || now.duration_since(at) >= Duration::from_millis(500)
+                // Register and show one live DWM thumbnail per card in the
+                // gallery simultaneously. Each card gets its own pooled
+                // click-through native host so all same-app windows render
+                // side by side without requiring a click to switch targets.
+                let desired_list: Vec<isize> = target
+                    .as_ref()
+                    .map(|current| {
+                        let source: Vec<isize> = if current.siblings.is_empty() {
+                            vec![current.hwnd]
+                        } else {
+                            current.siblings.iter().map(|(hwnd, _)| *hwnd).collect()
+                        };
+                        source
+                            .into_iter()
+                            .filter(|hwnd| is_window_alive(*hwnd))
+                            .take(MAX_PREVIEW_CARDS)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let show_thumbs = desired_visible && target.is_some() && !desired_list.is_empty();
+                if !show_thumbs {
+                    let had_slots = !thumb_slots.is_empty();
+                    let was_visible = thumbs_visible;
+                    thumb_slots.clear();
+                    if was_visible {
+                        win_sysinfo::dwm_thumb::hide_preview_thumb_host();
+                        thumbs_visible = false;
+                    }
+                    if had_slots {
+                        preview_log("dwm_thumb unregister");
+                    }
+                    if was_visible {
+                        preview_log("dwm_thumb hide");
+                    }
+                    let mut state = poll_shared.lock().unwrap_or_else(|err| err.into_inner());
+                    if !state.errors.is_empty() {
+                        state.errors.clear();
+                    }
+                } else if let Some(current) = &target {
+                    let layout = preview_layout(current);
+                    let scale = current.scale.max(0.25);
+                    let same_group = thumb_slots.len() == desired_list.len()
+                        && thumb_slots
+                            .iter()
+                            .zip(desired_list.iter())
+                            .all(|(slot, hwnd)| slot.hwnd == *hwnd);
+                    if !same_group {
+                        if !thumb_slots.is_empty() || thumbs_visible {
+                            win_sysinfo::dwm_thumb::hide_preview_thumb_host();
+                            thumbs_visible = false;
+                            preview_log("dwm_thumb reset");
+                        }
+                        thumb_slots.clear();
+                        thumb_slots.extend(desired_list.iter().map(|&hwnd| PreviewThumbSlot {
+                            hwnd,
+                            host: 0,
+                            thumb: None,
+                            attempted: None,
+                            error: None,
+                            last_bounds: None,
+                            last_dest: None,
+                            shown: false,
+                            snapshot_saved: false,
+                        }));
+                    }
+                    let mut slot_errors: HashMap<isize, u32> = HashMap::new();
+                    for (index, slot) in thumb_slots.iter_mut().enumerate() {
+                        if slot.thumb.is_none() {
+                            let retry = slot.attempted.is_none_or(|at| {
+                                now.duration_since(at) >= Duration::from_millis(500)
                             });
-                        if need_attempt {
-                            thumb = None;
-                            thumb_source = 0;
-                            last_thumb_bounds = None;
-                            last_thumb_dest = None;
-                            thumb_shown = false;
-                            thumb_attempted = Some((current.hwnd, now));
-                            if thumb_host == 0 {
-                                match win_sysinfo::dwm_thumb::ensure_preview_thumb_host(
-                                    preview_hwnd,
+                            if retry {
+                                slot.attempted = Some(now);
+                                match win_sysinfo::dwm_thumb::ensure_preview_thumb_host_for(
+                                    preview_hwnd, index,
                                 ) {
                                     Ok(host) => {
-                                        thumb_host = host;
-                                        preview_log(&format!(
-                                            "dwm_thumb host_deferred host={host}"
-                                        ));
-                                    }
-                                    Err(error) => {
-                                        preview_log(&format!(
-                                            "dwm_thumb host_failed error={error}"
-                                        ));
-                                    }
-                                }
-                            }
-                            if thumb_host != 0 {
-                                match win_sysinfo::dwm_thumb::DwmPreviewThumb::register(
-                                    thumb_host,
-                                    current.hwnd,
-                                ) {
-                                    Ok(registered) => {
-                                        let source_size = registered.source_size();
-                                        preview_log(&format!(
-                                            "dwm_thumb register hwnd={} host={} size={} iconic={} visible={}",
-                                            current.hwnd,
-                                            thumb_host,
-                                            source_size
-                                                .map(|(w, h)| format!("{w}x{h}"))
-                                                .unwrap_or_else(|error| format!("err:{error}")),
-                                            is_window_minimized(current.hwnd),
-                                            is_own_window_visible(preview_hwnd),
-                                        ));
-                                        let minimized = is_window_minimized(current.hwnd);
-                                        if !minimized {
-                                            // Cache the live appearance so a later
-                                            // native-titlebar minimize can still restore
-                                            // with the taskbar-anchored snapshot.
-                                            win_sysinfo::window_anim::remember_window_snapshot(
-                                                current.hwnd,
-                                            );
-                                        }
-                                        thumb = Some(registered);
-                                        thumb_source = current.hwnd;
-                                        let mut state = poll_shared
-                                            .lock()
-                                            .unwrap_or_else(|err| err.into_inner());
-                                        if state
-                                            .target
-                                            .as_ref()
-                                            .is_some_and(|t| t.hwnd == current.hwnd)
-                                        {
-                                            state.error = None;
-                                        }
-                                    }
-                                    Err(error) => {
-                                        preview_log(&format!(
-                                            "dwm_thumb register_failed hwnd={} error={error}",
-                                            current.hwnd
-                                        ));
-                                        if thumb_host != 0 && thumb_shown {
-                                            win_sysinfo::dwm_thumb::hide_thumb_host(thumb_host);
-                                            thumb_shown = false;
-                                        }
-                                        let mut state = poll_shared
-                                            .lock()
-                                            .unwrap_or_else(|err| err.into_inner());
-                                        if state
-                                            .target
-                                            .as_ref()
-                                            .is_some_and(|t| t.hwnd == current.hwnd)
-                                        {
-                                            state.error = Some(error);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if let Some(active) = thumb.as_ref() {
-                            let scale = current.scale.max(0.25);
-                            if let Some(client) =
-                                win_sysinfo::dwm_thumb::client_screen_rect(preview_hwnd)
-                            {
-                                let full_left =
-                                    client.left + to_physical(PREVIEW_THUMB_INSET_X, scale);
-                                let full_top =
-                                    client.top + to_physical(PREVIEW_THUMB_INSET_Y, scale);
-                                let full_right =
-                                    full_left + to_physical(THUMB_W as f32, scale).max(1);
-                                let full_bottom =
-                                    full_top + to_physical(THUMB_H as f32, scale).max(1);
-                                // Clip the helper to the preview card's client area so
-                                // the opening/moving card animations never leave the
-                                // thumbnail dangling outside the card.
-                                let left = full_left.max(client.left);
-                                let top = full_top.max(client.top);
-                                let right = full_right.min(client.right);
-                                let bottom = full_bottom.min(client.bottom);
-                                if left < right && top < bottom {
-                                    let bounds = (left, top, right - left, bottom - top);
-                                    if last_thumb_bounds != Some(bounds) {
-                                        match win_sysinfo::dwm_thumb::position_thumb_host(
-                                            thumb_host,
-                                            bounds.0,
-                                            bounds.1,
-                                            bounds.2,
-                                            bounds.3,
+                                        slot.host = host;
+                                        match win_sysinfo::dwm_thumb::DwmPreviewThumb::register(
+                                            host, slot.hwnd,
                                         ) {
-                                            Ok(()) => last_thumb_bounds = Some(bounds),
+                                            Ok(registered) => {
+                                                let source_size = registered.source_size();
+                                                preview_log(&format!(
+                                                    "dwm_thumb register hwnd={} host={} size={} iconic={} visible={}",
+                                                    slot.hwnd,
+                                                    host,
+                                                    source_size
+                                                        .map(|(w, h)| format!("{w}x{h}"))
+                                                        .unwrap_or_else(|error| format!("err:{error}")),
+                                                    is_window_minimized(slot.hwnd),
+                                                    is_own_window_visible(preview_hwnd),
+                                                ));
+                                                if !is_window_minimized(slot.hwnd)
+                                                    && !slot.snapshot_saved
+                                                {
+                                                    win_sysinfo::window_anim::remember_window_snapshot(
+                                                        slot.hwnd,
+                                                    );
+                                                    slot.snapshot_saved = true;
+                                                }
+                                                slot.thumb = Some(registered);
+                                                slot.error = None;
+                                            }
                                             Err(error) => {
                                                 preview_log(&format!(
-                                                    "dwm_thumb position_failed error={error} bounds={bounds:?}"
+                                                    "dwm_thumb register_failed hwnd={} error={error}",
+                                                    slot.hwnd
                                                 ));
+                                                win_sysinfo::dwm_thumb::hide_thumb_host(host);
+                                                slot.shown = false;
+                                                slot.last_bounds = None;
+                                                slot.last_dest = None;
+                                                slot.error = Some(error);
                                             }
                                         }
                                     }
-                                    let dest = windows::Win32::Foundation::RECT {
-                                        left: full_left - left,
-                                        top: full_top - top,
-                                        right: full_right - left,
-                                        bottom: full_bottom - top,
-                                    };
-                                    let dest_key = (dest.left, dest.top, dest.right, dest.bottom);
-                                    if last_thumb_dest != Some(dest_key) || !thumb_shown {
-                                        if let Err(error) = active.show(dest, 255) {
-                                            preview_log(&format!(
-                                                "dwm_thumb update_failed hwnd={} error={error}",
-                                                current.hwnd
-                                            ));
-                                        } else {
-                                            last_thumb_dest = Some(dest_key);
-                                        }
-                                    }
-                                    if !thumb_shown {
-                                        thumb_shown = true;
+                                    Err(error) => {
                                         preview_log(&format!(
-                                            "dwm_thumb shown hwnd={} bounds={bounds:?} dest=({},{},{},{})",
-                                            current.hwnd, dest.left, dest.top, dest.right, dest.bottom
+                                            "dwm_thumb host_failed hwnd={} error={error}",
+                                            slot.hwnd
                                         ));
+                                        slot.error = Some(error);
                                     }
                                 }
                             }
                         }
+                        if let Some(error) = slot.error {
+                            slot_errors.insert(slot.hwnd, error);
+                        }
                     }
-                    _ => {
-                        if thumb.is_some() || thumb_source != 0 {
-                            thumb = None;
-                            thumb_source = 0;
-                            thumb_attempted = None;
-                            preview_log("dwm_thumb unregister");
+                    if let Some(client) =
+                        win_sysinfo::dwm_thumb::client_screen_rect(preview_hwnd)
+                    {
+                        for (index, slot) in thumb_slots.iter_mut().enumerate() {
+                            let PreviewThumbSlot {
+                                hwnd,
+                                host,
+                                thumb,
+                                last_bounds,
+                                last_dest,
+                                shown,
+                                ..
+                            } = slot;
+                            let Some(thumb) = thumb.as_ref() else {
+                                continue;
+                            };
+                            let full_left =
+                                client.left + to_physical(layout.thumb_x(index), scale);
+                            let full_top =
+                                client.top + to_physical(layout.thumb_y(index), scale);
+                            let full_right =
+                                full_left + to_physical(layout.thumb_w, scale).max(1);
+                            let full_bottom =
+                                full_top + to_physical(layout.thumb_h, scale).max(1);
+                            // Clip each helper to the preview window client area
+                            // so opening/moving animations never leave a
+                            // thumbnail dangling outside the gallery.
+                            let left = full_left.max(client.left);
+                            let top = full_top.max(client.top);
+                            let right = full_right.min(client.right);
+                            let bottom = full_bottom.min(client.bottom);
+                            if left < right && top < bottom {
+                                let bounds = (left, top, right - left, bottom - top);
+                                if *last_bounds != Some(bounds) {
+                                    match win_sysinfo::dwm_thumb::position_thumb_host(
+                                        *host, bounds.0, bounds.1, bounds.2, bounds.3,
+                                    ) {
+                                        Ok(()) => *last_bounds = Some(bounds),
+                                        Err(error) => {
+                                            preview_log(&format!(
+                                                "dwm_thumb position_failed hwnd={} error={error} bounds={bounds:?}",
+                                                *hwnd
+                                            ));
+                                        }
+                                    }
+                                }
+                                let dest = windows::Win32::Foundation::RECT {
+                                    left: full_left - left,
+                                    top: full_top - top,
+                                    right: full_right - left,
+                                    bottom: full_bottom - top,
+                                };
+                                let dest_key = (dest.left, dest.top, dest.right, dest.bottom);
+                                if *last_dest != Some(dest_key) || !*shown {
+                                    if let Err(error) = thumb.show(dest, 255) {
+                                        preview_log(&format!(
+                                            "dwm_thumb update_failed hwnd={} error={error}",
+                                            *hwnd
+                                        ));
+                                    } else {
+                                        *last_dest = Some(dest_key);
+                                    }
+                                }
+                                if !*shown && *last_dest == Some(dest_key) {
+                                    *shown = true;
+                                    preview_log(&format!(
+                                        "dwm_thumb shown hwnd={} bounds={bounds:?} dest=({},{},{},{})",
+                                        *hwnd, dest.left, dest.top, dest.right, dest.bottom
+                                    ));
+                                }
+                                if *shown {
+                                    thumbs_visible = true;
+                                }
+                            } else {
+                                win_sysinfo::dwm_thumb::hide_thumb_host(*host);
+                                *shown = false;
+                                *last_bounds = None;
+                                *last_dest = None;
+                            }
                         }
-                        if thumb_host != 0 && thumb_shown {
-                            win_sysinfo::dwm_thumb::hide_thumb_host(thumb_host);
-                            thumb_shown = false;
-                            preview_log("dwm_thumb hide");
-                        }
-                        last_thumb_bounds = None;
-                        last_thumb_dest = None;
+                    }
+                    let mut state = poll_shared.lock().unwrap_or_else(|err| err.into_inner());
+                    if state.errors != slot_errors {
+                        state.errors = slot_errors;
                     }
                 }
 
-                let snapshot = {
+                let (snap_target, snap_errors) = {
                     let state = poll_shared.lock().unwrap_or_else(|err| err.into_inner());
-                    (state.target.clone(), state.error)
+                    (state.target.clone(), state.errors.clone())
                 };
-                let (snap_target, snap_error) = snapshot;
                 let alive = this.update(cx, |this, cx| {
                     let mut changed = false;
                     if this.target != snap_target {
                         this.target = snap_target;
                         changed = true;
                     }
-                    if this.error != snap_error {
-                        this.error = snap_error;
+                    if this.errors != snap_errors {
+                        this.errors = snap_errors;
                         changed = true;
                     }
-                    // The DWM thumbnail overlays the well; keep the GPUI bitmap
-                    // path empty so no stale PNG flashes under the live frame.
+                    // The DWM thumbnails overlay the wells; keep the GPUI
+                    // bitmap path empty so no stale PNG flashes underneath.
                     if this.png.is_some() {
                         this.png = None;
                         changed = true;
@@ -10853,8 +11010,8 @@ impl TaskPreviewApp {
                     }
                 });
                 if alive.is_err() {
-                    if thumb_host != 0 && thumb_shown {
-                        win_sysinfo::dwm_thumb::hide_thumb_host(thumb_host);
+                    if thumbs_visible {
+                        win_sysinfo::dwm_thumb::hide_preview_thumb_host();
                     }
                     break;
                 }
@@ -10883,179 +11040,120 @@ impl TaskPreviewApp {
             png: None,
             png_for: 0,
             image_cache: PreviewImageCache::default(),
-            error: None,
+            errors: HashMap::new(),
             dock,
             _poll_task,
         }
     }
 
-    fn select_sibling(&mut self, hwnd: isize, cx: &mut Context<Self>) {
-        let changed = {
-            let mut state = self.shared.lock().unwrap_or_else(|err| err.into_inner());
-            if let Some(target) = state.target.as_mut() {
-                if target.hwnd == hwnd {
-                    false
-                } else if let Some((_, title)) = target
-                    .siblings
-                    .iter()
-                    .find(|(sibling, _)| *sibling == hwnd)
-                    .cloned()
-                {
-                    target.hwnd = hwnd;
-                    target.title = title;
-                    state.png = None;
-                    state.png_for = hwnd;
-                    state.error = None;
-                    state.popup_hovered = true;
-                    state.hide_deadline = None;
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
-        };
-        if changed {
-            self.png = None;
-            self.png_for = hwnd;
-            self.error = None;
-            self.image_cache.clear(cx);
-            preview_log(&format!("action=select hwnd={hwnd}"));
-            cx.notify();
-        }
-    }
-
-    fn activate_target(&mut self, cx: &mut Context<Self>) {
-        let target = self.target.clone().or_else(|| {
+    fn current_target(&self) -> Option<PreviewTarget> {
+        self.target.clone().or_else(|| {
             let state = self.shared.lock().unwrap_or_else(|err| err.into_inner());
             state.target.clone()
-        });
-        let Some(target) = target else {
+        })
+    }
+
+    fn title_for_hwnd(target: &PreviewTarget, hwnd: isize) -> String {
+        target
+            .siblings
+            .iter()
+            .find(|(sibling, _)| *sibling == hwnd)
+            .map(|(_, title)| title.clone())
+            .unwrap_or_else(|| target.title.clone())
+    }
+
+    fn dismiss_preview(&mut self, reason: &str, cx: &mut Context<Self>) {
+        {
+            let mut state = self.shared.lock().unwrap_or_else(|err| err.into_inner());
+            state.clear_target();
+        }
+        self.target = None;
+        self.png = None;
+        self.errors.clear();
+        self.png_for = 0;
+        self.image_cache.clear(cx);
+        win_sysinfo::dwm_thumb::hide_preview_thumb_host();
+        if let Some(hwnd) = find_preview_window()
+            && is_own_window_visible(hwnd)
+            && set_own_window_visible(hwnd, false).is_ok()
+        {
+            preview_log(&format!("hidden reason={reason}"));
+        }
+        cx.notify();
+    }
+
+    fn activate_window(&mut self, hwnd: isize, cx: &mut Context<Self>) {
+        let Some(target) = self.current_target() else {
             return;
         };
+        let title = Self::title_for_hwnd(&target, hwnd);
         let button_rect = preview_target_button_rect(&target, self.dock);
-        let was_minimized = is_window_minimized(target.hwnd);
+        let was_minimized = is_window_minimized(hwnd);
         win_sysinfo::dwm_thumb::hide_preview_thumb_host();
         let activated = if was_minimized {
-            win_sysinfo::window_anim::restore_from_taskbar(target.hwnd, button_rect)
-                .or_else(|_| toggle_shell_window(target.hwnd))
+            win_sysinfo::window_anim::restore_from_taskbar(hwnd, button_rect)
+                .or_else(|_| toggle_shell_window(hwnd))
                 .is_ok()
         } else {
-            activate_shell_window(target.hwnd).is_ok()
+            activate_shell_window(hwnd).is_ok()
         };
         preview_log(&format!(
             "action=activate hwnd={} title=\"{}\" ok={activated} anchored={was_minimized}",
-            target.hwnd,
-            sanitize_log_text(&target.title)
+            hwnd,
+            sanitize_log_text(&title)
         ));
-        {
-            let mut state = self.shared.lock().unwrap_or_else(|err| err.into_inner());
-            state.clear_target();
-        }
-        self.target = None;
-        self.png = None;
-        self.error = None;
-        self.png_for = 0;
-        self.image_cache.clear(cx);
-        if let Some(hwnd) = find_preview_window()
-            && is_own_window_visible(hwnd)
-            && set_own_window_visible(hwnd, false).is_ok()
-        {
-            preview_log("hidden reason=click");
-        }
-        cx.notify();
+        self.dismiss_preview("click", cx);
     }
 
-    /// Top-right close button on the preview card: posts WM_CLOSE to the
-    /// previewed window (native taskbar preview behavior) and dismisses the
-    /// preview immediately.
-    fn close_target(&mut self, cx: &mut Context<Self>) {
-        let target = self.target.clone().or_else(|| {
-            let state = self.shared.lock().unwrap_or_else(|err| err.into_inner());
-            state.target.clone()
-        });
-        let Some(target) = target else {
+    /// Top-right close button on a preview card: posts WM_CLOSE to that card's
+    /// window (native taskbar preview behavior) and dismisses the preview.
+    fn close_window(&mut self, hwnd: isize, cx: &mut Context<Self>) {
+        let Some(target) = self.current_target() else {
             return;
         };
-        let closed = close_shell_window(target.hwnd).is_ok();
+        let title = Self::title_for_hwnd(&target, hwnd);
+        let closed = close_shell_window(hwnd).is_ok();
         preview_log(&format!(
             "action=close hwnd={} title=\"{}\" ok={closed}",
-            target.hwnd,
-            sanitize_log_text(&target.title)
+            hwnd,
+            sanitize_log_text(&title)
         ));
-        {
-            let mut state = self.shared.lock().unwrap_or_else(|err| err.into_inner());
-            state.clear_target();
-        }
-        self.target = None;
-        self.png = None;
-        self.error = None;
-        self.png_for = 0;
-        self.image_cache.clear(cx);
-        win_sysinfo::dwm_thumb::hide_preview_thumb_host();
-        if let Some(hwnd) = find_preview_window()
-            && is_own_window_visible(hwnd)
-            && set_own_window_visible(hwnd, false).is_ok()
-        {
-            preview_log("hidden reason=close");
-        }
-        cx.notify();
+        self.dismiss_preview("close", cx);
     }
 
-    /// "结束应用" on the preview card: terminates the process that owns the
-    /// previewed window, falling back to a normal window close for protected
-    /// system/UWP frame-host processes or when termination is denied. The
-    /// preview is dismissed immediately afterwards.
-    fn end_app_target(&mut self, cx: &mut Context<Self>) {
-        let target = self.target.clone().or_else(|| {
-            let state = self.shared.lock().unwrap_or_else(|err| err.into_inner());
-            state.target.clone()
-        });
-        let Some(target) = target else {
+    /// "结束应用" on a preview card: terminates the process that owns the
+    /// card's window, falling back to a normal window close for protected
+    /// system/UWP frame-host processes or when termination is denied.
+    fn end_app_window(&mut self, hwnd: isize, cx: &mut Context<Self>) {
+        let Some(target) = self.current_target() else {
             return;
         };
-        match end_task_for_window(target.hwnd) {
+        let title = Self::title_for_hwnd(&target, hwnd);
+        match end_task_for_window(hwnd) {
             Ok(image) => {
                 preview_log(&format!(
                     "action=end_task hwnd={} title=\"{}\" ok=true image=\"{}\"",
-                    target.hwnd,
-                    sanitize_log_text(&target.title),
+                    hwnd,
+                    sanitize_log_text(&title),
                     sanitize_log_text(&image)
                 ));
             }
             Err(error) => {
                 preview_log(&format!(
                     "action=end_task hwnd={} title=\"{}\" ok=false error=\"{}\"",
-                    target.hwnd,
-                    sanitize_log_text(&target.title),
+                    hwnd,
+                    sanitize_log_text(&title),
                     sanitize_log_text(&error)
                 ));
-                let closed = close_shell_window(target.hwnd).is_ok();
+                let closed = close_shell_window(hwnd).is_ok();
                 preview_log(&format!(
                     "action=close_fallback hwnd={} title=\"{}\" ok={closed}",
-                    target.hwnd,
-                    sanitize_log_text(&target.title)
+                    hwnd,
+                    sanitize_log_text(&title)
                 ));
             }
         }
-        {
-            let mut state = self.shared.lock().unwrap_or_else(|err| err.into_inner());
-            state.clear_target();
-        }
-        self.target = None;
-        self.png = None;
-        self.error = None;
-        self.png_for = 0;
-        self.image_cache.clear(cx);
-        win_sysinfo::dwm_thumb::hide_preview_thumb_host();
-        if let Some(hwnd) = find_preview_window()
-            && is_own_window_visible(hwnd)
-            && set_own_window_visible(hwnd, false).is_ok()
-        {
-            preview_log("hidden reason=end_task");
-        }
-        cx.notify();
+        self.dismiss_preview("end_task", cx);
     }
 }
 
@@ -11082,100 +11180,181 @@ impl Render for TaskPreviewApp {
                 set_popup_hover(&shared_out, false);
             },
         );
-        let click = cx.listener(
-            |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
-                this.activate_target(cx);
-            },
-        );
-        let close_click = cx.listener(
-            |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
-                cx.stop_propagation();
-                this.close_target(cx);
-            },
-        );
-        let end_click = cx.listener(
-            |this: &mut Self, _: &ClickEvent, _: &mut Window, cx: &mut Context<Self>| {
-                cx.stop_propagation();
-                this.end_app_target(cx);
-            },
-        );
         let target = self.target.clone();
-        let title = target
+        let cards: Vec<(isize, String)> = target
             .as_ref()
-            .map(|target| target.title.clone())
-            .unwrap_or_else(|| "窗口预览".to_string());
+            .map(|target| {
+                if target.siblings.is_empty() {
+                    vec![(target.hwnd, target.title.clone())]
+                } else {
+                    target.siblings.clone()
+                }
+            })
+            .unwrap_or_default();
+        let layout = target.as_ref().map(preview_layout).unwrap_or(PreviewLayout {
+            cards: 1,
+            columns: 1,
+            rows: 1,
+            thumb_w: THUMB_W as f32,
+            thumb_h: THUMB_H as f32,
+            panel_w: PREVIEW_W,
+            panel_h: PREVIEW_H,
+        });
         let icon = target
             .as_ref()
             .and_then(|target| target.exe_path.as_deref())
             .and_then(|path| icon_for(&self.icon_cache, path, false, 16));
-        let siblings = target
-            .as_ref()
-            .map(|target| target.siblings.clone())
-            .unwrap_or_default();
-        let active_hwnd = target.as_ref().map(|target| target.hwnd).unwrap_or(0);
-        let sibling_rows = if siblings.len() > 1 {
-            let mut list = div().flex().flex_col().gap(px(1.));
-            for (hwnd, title) in siblings.iter().take(4) {
-                let hwnd = *hwnd;
-                let title = title.clone();
-                let active = hwnd == active_hwnd;
-                let row_click = cx.listener(
+
+        let mut rows = v_flex()
+            .w_full()
+            .flex_none()
+            .gap(px(PREVIEW_ROW_GAP));
+        for row_index in 0..layout.rows {
+            let mut row = h_flex()
+                .w_full()
+                .flex_none()
+                .items_start()
+                .gap(px(PREVIEW_COLUMN_GAP));
+            let mut has_card = false;
+            for column_index in 0..layout.columns {
+                let index = row_index * layout.columns + column_index;
+                let Some((hwnd, title)) = cards.get(index).cloned() else {
+                    continue;
+                };
+                has_card = true;
+                let activate_click = cx.listener(
+                    move |this: &mut Self,
+                          _: &ClickEvent,
+                          _: &mut Window,
+                          cx: &mut Context<Self>| {
+                        this.activate_window(hwnd, cx);
+                    },
+                );
+                let close_click = cx.listener(
                     move |this: &mut Self,
                           _: &ClickEvent,
                           _: &mut Window,
                           cx: &mut Context<Self>| {
                         cx.stop_propagation();
-                        this.select_sibling(hwnd, cx);
+                        this.close_window(hwnd, cx);
                     },
                 );
-                list = list.child(
-                    h_flex()
-                        .id(format!("preview-sibling-{hwnd}"))
-                        .w_full()
-                        .h(px(25.))
-                        .px(px(4.))
-                        .rounded(px(4.))
-                        .items_center()
-                        .gap(px(6.))
-                        .cursor_pointer()
-                        .when(active, |d| d.bg(themed_rgba(0xffffff1f)))
-                        .hover(|s| s.bg(themed_rgba(0xffffff14)))
-                        .on_click(row_click)
-                        .child(div().w(px(6.)).h(px(6.)).rounded(px(3.)).bg(if active {
-                            themed_rgb(0x60cdff)
-                        } else {
-                            themed_rgba(0xffffff33)
-                        }))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(11.))
-                                .text_color(if active {
-                                    themed_rgb(0xf4f7fb)
-                                } else {
-                                    themed_rgba(0xffffffcc)
-                                })
-                                .child(truncate_chars(&title, 28)),
-                        ),
+                let end_click = cx.listener(
+                    move |this: &mut Self,
+                          _: &ClickEvent,
+                          _: &mut Window,
+                          cx: &mut Context<Self>| {
+                        cx.stop_propagation();
+                        this.end_app_window(hwnd, cx);
+                    },
                 );
+                let thumb_error = self.errors.contains_key(&hwnd);
+                let thumb: AnyElement = if thumb_error {
+                    div()
+                        .text_size(px(12.))
+                        .text_color(themed_rgba(0xffffff99))
+                        .child("无法生成窗口预览")
+                        .into_any_element()
+                } else {
+                    div().size_full().into_any_element()
+                };
+                let card = v_flex()
+                    .id(format!("preview-card-{hwnd}"))
+                    .w(px(layout.thumb_w))
+                    .h(px(layout.row_height()))
+                    .flex_none()
+                    .gap(px(PREVIEW_HEADER_GAP))
+                    .rounded(px(4.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(themed_rgba(0xffffff0a)))
+                    .on_click(activate_click)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .h(px(PREVIEW_HEADER_H))
+                            .items_center()
+                            .gap(px(6.))
+                            .child(icon_element(icon.clone(), &title, 16))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(12.))
+                                    .text_color(themed_rgb(0xf4f7fb))
+                                    .child(truncate_chars(&title, 20)),
+                            )
+                            .child(
+                                div()
+                                    .id(format!("task-preview-end-app-{hwnd}"))
+                                    .h(px(20.))
+                                    .px(px(7.))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .border_color(themed_rgba(0xffffff1f))
+                                    .bg(themed_rgba(0xffffff12))
+                                    .cursor_pointer()
+                                    .hover(|s| {
+                                        s.bg(themed_rgba(0xe81123cc))
+                                            .border_color(themed_rgba(0xff9a9acc))
+                                    })
+                                    .on_click(end_click)
+                                    .child(
+                                        div()
+                                            .text_size(px(10.))
+                                            .text_color(themed_rgba(0xffffffe6))
+                                            .child("结束应用"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id(format!("task-preview-close-{hwnd}"))
+                                    .w(px(22.))
+                                    .h(px(22.))
+                                    .flex_shrink_0()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(4.))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(themed_rgba(0xe81123cc)))
+                                    .on_click(close_click)
+                                    .child(
+                                        div()
+                                            .text_size(px(15.))
+                                            .text_color(themed_rgba(0xffffffe6))
+                                            .child("×"),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .id(format!("task-preview-thumb-{hwnd}"))
+                            .w(px(layout.thumb_w))
+                            .h(px(layout.thumb_h))
+                            .flex_none()
+                            .items_center()
+                            .justify_center()
+                            .overflow_hidden()
+                            .rounded(px(4.))
+                            .bg(themed_rgba(0x0d1016))
+                            .child(thumb),
+                    );
+                row = row.child(card);
             }
-            Some(list.into_any_element())
+            if has_card {
+                rows = rows.child(row);
+            }
+        }
+
+        let footer = if cards.len() > 1 {
+            "全部窗口已展开 · 单击任意预览切换 · 右上角关闭窗口 / 结束应用"
         } else {
-            None
-        };
-        // The live preview frame is painted by the native DWM thumbnail host
-        // layered above this 280×150 dark well. Keep the GPUI child empty so
-        // no stale bitmap can ever flash or fight with the live thumbnail.
-        let thumb: AnyElement = if self.error.is_some() {
-            div()
-                .text_size(px(12.))
-                .text_color(themed_rgba(0xffffff99))
-                .child("无法生成窗口预览")
-                .into_any_element()
-        } else {
-            div().size_full().into_any_element()
+            "单击切换 · 右上角 × 关闭窗口，也可结束应用"
         };
         div()
             .id("task-preview-card")
@@ -11188,94 +11367,15 @@ impl Render for TaskPreviewApp {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .cursor_pointer()
             .on_mouse_move(hover_in)
             .on_mouse_exit(hover_out)
-            .on_click(click)
-            .child(
-                h_flex()
-                    .h(px(22.))
-                    .items_center()
-                    .gap(px(6.))
-                    .child(icon_element(icon, &title, 16))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(themed_rgb(0xf4f7fb))
-                            .child(truncate_chars(&title, 20)),
-                    )
-                    .child(
-                        div()
-                            .id("task-preview-end-app")
-                            .h(px(20.))
-                            .px(px(7.))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.))
-                            .border_1()
-                            .border_color(themed_rgba(0xffffff1f))
-                            .bg(themed_rgba(0xffffff12))
-                            .cursor_pointer()
-                            .hover(|s| {
-                                s.bg(themed_rgba(0xe81123cc))
-                                    .border_color(themed_rgba(0xff9a9acc))
-                            })
-                            .on_click(end_click)
-                            .child(
-                                div()
-                                    .text_size(px(10.))
-                                    .text_color(themed_rgba(0xffffffe6))
-                                    .child("结束应用"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("task-preview-close")
-                            .w(px(22.))
-                            .h(px(22.))
-                            .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .hover(|s| s.bg(themed_rgba(0xe81123cc)))
-                            .on_click(close_click)
-                            .child(
-                                div()
-                                    .text_size(px(15.))
-                                    .text_color(themed_rgba(0xffffffe6))
-                                    .child("×"),
-                            ),
-                    ),
-            )
-            .child(
-                h_flex()
-                    .id("task-preview-thumb")
-                    .w(px(THUMB_W as f32))
-                    .h(px(THUMB_H as f32))
-                    .items_center()
-                    .justify_center()
-                    .overflow_hidden()
-                    .rounded(px(4.))
-                    .bg(themed_rgba(0x0d1016))
-                    .child(thumb),
-            )
-            .when_some(sibling_rows, |d, rows| d.child(rows))
+            .child(rows)
             .child(
                 div()
+                    .flex_none()
                     .text_size(px(10.5))
                     .text_color(themed_rgba(0xffffff88))
-                    .child(if siblings.len() > 1 {
-                        "单击切换 · 右上角关闭窗口 / 结束应用 · 列表切换窗口"
-                    } else {
-                        "单击切换 · 右上角 × 关闭窗口，也可结束应用"
-                    }),
+                    .child(footer),
             )
     }
 }
@@ -15120,11 +15220,13 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::{
-        DockEdge, PREVIEW_H, PREVIEW_LEAVE_GRACE, PREVIEW_POPUP_LEAVE_GRACE, PreviewImageCache,
-        PreviewShared, PreviewTarget, ScreenRect, clear_tray_message_fields,
-        estimate_wrapped_lines, monitor_topology_signature, place_tray_tooltip,
-        place_tray_tooltip_with_anchor,
-        preview_card_height, should_wait_as_shell_placeholder, taskbar_h,
+        DockEdge, MAX_PREVIEW_CARDS, PREVIEW_COLUMN_GAP, PREVIEW_H, PREVIEW_LEAVE_GRACE,
+        PREVIEW_MIN_THUMB_W, PREVIEW_POPUP_LEAVE_GRACE, PREVIEW_ROW_GAP, PREVIEW_SCREEN_MARGIN,
+        PREVIEW_W,
+        PreviewImageCache, PreviewShared, PreviewTarget, ScreenRect, THUMB_H, THUMB_W,
+        clear_tray_message_fields, estimate_wrapped_lines, monitor_topology_signature,
+        place_tray_tooltip, place_tray_tooltip_with_anchor, preview_layout,
+        should_wait_as_shell_placeholder, taskbar_h,
         taskbar_label_tooltip_width, taskbar_physical_rect, to_physical,
         tray_entry_attention_active, tray_notification_matches_entry, tray_overflow_should_hide,
         tray_tooltip_height, tray_tooltip_width_for,
@@ -15288,7 +15390,12 @@ mod tests {
             title: "Demo".to_string(),
             exe_path: None,
             anchor_x: 300.0,
-            monitor_rect: ScreenRect::default(),
+            monitor_rect: ScreenRect {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            },
             scale: 1.0,
             siblings: (0..siblings)
                 .map(|i| (42 + i as isize, "Demo".to_string()))
@@ -15407,10 +15514,89 @@ mod tests {
     }
 
     #[test]
-    fn preview_card_height_grows_for_sibling_list() {
-        assert_eq!(preview_card_height(&preview_target(1)), PREVIEW_H);
-        assert!(preview_card_height(&preview_target(2)) > PREVIEW_H);
-        assert!(preview_card_height(&preview_target(4)) > preview_card_height(&preview_target(2)));
+    fn preview_layout_keeps_single_card_geometry() {
+        let layout = preview_layout(&preview_target(1));
+        assert_eq!(layout.cards, 1);
+        assert_eq!(layout.columns, 1);
+        assert_eq!(layout.rows, 1);
+        assert_eq!(layout.panel_w, PREVIEW_W);
+        assert_eq!(layout.panel_h, PREVIEW_H);
+        assert_eq!(layout.thumb_w, THUMB_W as f32);
+        assert_eq!(layout.thumb_h, THUMB_H as f32);
+        assert_eq!(layout.thumb_x(0), 11.0);
+        assert_eq!(layout.thumb_y(0), 39.0);
+    }
+
+    #[test]
+    fn preview_layout_shows_all_siblings_in_one_row_on_wide_monitor() {
+        let layout = preview_layout(&preview_target(4));
+        assert_eq!(layout.cards, 4);
+        assert_eq!(layout.columns, 4);
+        assert_eq!(layout.rows, 1);
+        assert_eq!(layout.thumb_w, THUMB_W as f32);
+        assert_eq!(layout.thumb_h, THUMB_H as f32);
+        assert_eq!(layout.panel_h, PREVIEW_H);
+        assert_eq!(
+            layout.panel_w,
+            PREVIEW_W + 3.0 * (THUMB_W as f32 + PREVIEW_COLUMN_GAP)
+        );
+        assert_eq!(
+            layout.thumb_x(1) - layout.thumb_x(0),
+            THUMB_W as f32 + PREVIEW_COLUMN_GAP
+        );
+        assert_eq!(layout.thumb_y(0), layout.thumb_y(3));
+    }
+
+    #[test]
+    fn preview_layout_expands_busy_groups_up_to_cards_cap() {
+        let layout = preview_layout(&preview_target(MAX_PREVIEW_CARDS));
+        assert_eq!(layout.cards, MAX_PREVIEW_CARDS);
+        assert_eq!(layout.columns, MAX_PREVIEW_CARDS);
+        assert_eq!(layout.rows, 1);
+        assert!(layout.thumb_w < THUMB_W as f32);
+        assert!(layout.thumb_w >= PREVIEW_MIN_THUMB_W);
+        assert!(layout.thumb_h < THUMB_H as f32);
+        assert!(layout.panel_w <= 1920.0 - PREVIEW_SCREEN_MARGIN + 0.01);
+        assert!(layout.thumb_x(MAX_PREVIEW_CARDS - 1) > layout.thumb_x(0));
+        assert_eq!(layout.thumb_y(0), layout.thumb_y(MAX_PREVIEW_CARDS - 1));
+
+        let clamped = preview_layout(&preview_target(MAX_PREVIEW_CARDS + 3));
+        assert_eq!(clamped.cards, MAX_PREVIEW_CARDS);
+        assert_eq!(clamped, layout);
+    }
+
+    #[test]
+    fn preview_layout_fits_narrow_monitors_by_shrinking_then_wrapping() {
+        let mut narrow = preview_target(4);
+        narrow.monitor_rect = ScreenRect {
+            left: 0,
+            top: 0,
+            right: 911,
+            bottom: 768,
+        };
+        let layout = preview_layout(&narrow);
+        assert_eq!(layout.columns, 4);
+        assert_eq!(layout.rows, 1);
+        assert!(layout.thumb_w < THUMB_W as f32);
+        assert!(layout.thumb_w >= PREVIEW_MIN_THUMB_W);
+        assert!(layout.panel_w <= 911.0 - PREVIEW_SCREEN_MARGIN + 0.01);
+
+        let mut tiny = preview_target(4);
+        tiny.monitor_rect = ScreenRect {
+            left: 0,
+            top: 0,
+            right: 700,
+            bottom: 768,
+        };
+        let wrapped = preview_layout(&tiny);
+        assert_eq!(wrapped.columns, 3);
+        assert_eq!(wrapped.rows, 2);
+        assert!(wrapped.thumb_w >= PREVIEW_MIN_THUMB_W);
+        assert!(wrapped.panel_w <= 700.0 - PREVIEW_SCREEN_MARGIN + 0.01);
+        assert_eq!(
+            wrapped.thumb_y(3) - wrapped.thumb_y(0),
+            wrapped.row_height() + PREVIEW_ROW_GAP
+        );
     }
 
     #[test]
