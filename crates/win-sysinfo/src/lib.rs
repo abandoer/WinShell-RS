@@ -19,15 +19,16 @@ pub mod brightness;
 pub mod calendar;
 pub mod desktop_menu;
 pub mod desktop_style;
+pub mod dwm_thumb;
 pub mod hotkey;
 pub mod net;
+mod open_with;
 pub mod perf;
 pub(crate) mod popup_owner;
 pub mod quick_settings;
 pub mod radio;
 pub mod settings_launcher;
 pub mod shell_host;
-pub mod dwm_thumb;
 pub mod shell_windows;
 mod startup;
 pub mod tray_icons;
@@ -963,11 +964,47 @@ pub fn open_path(path: &std::path::Path) -> Result<(), u32> {
     if path_str.trim().is_empty() {
         return Err(87);
     }
+    // Match Explorer: pass our foreground window as the shell owner so the
+    // system OpenWith chooser knows which monitor/modal owner to center on
+    // (previously hwnd was 0, which could leave the dialog off-screen or
+    // hidden on multi-monitor / custom-shell setups).
+    let owner = open_with::local_foreground_owner();
+    let path_owned = path.to_path_buf();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new()
+        .name("open-path-launch".into())
+        .spawn(move || {
+            let existing_open_with = open_with::snapshot_for_launch();
+            // Start the guard before ShellExecuteExW: the shell call can block
+            // for seconds while OpenWith.exe starts (or until the chooser is
+            // dismissed), and the guard must already be watching by then.
+            open_with::watch_new_open_with(existing_open_with, owner);
+            let result = shell_execute_open(&path_owned, owner);
+            let _ = tx.send(result);
+        });
+    if spawned.is_err() {
+        let existing_open_with = open_with::snapshot_for_launch();
+        open_with::watch_new_open_with(existing_open_with, owner);
+        return shell_execute_open(path, owner);
+    }
+    // Preserve immediate error reporting for fast launches without ever
+    // freezing the caller while the system shell waits on OpenWith.exe.
+    match rx.recv_timeout(std::time::Duration::from_millis(250)) {
+        Ok(result) => result,
+        Err(_) => Ok(()),
+    }
+}
+
+fn shell_execute_open(path: &std::path::Path, owner: Option<isize>) -> Result<(), u32> {
+    let path_str = path.to_string_lossy();
     let verb = wide_str("open");
     let file = wide_str(&path_str);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_DDEWAIT | SEE_MASK_FLAG_NO_UI,
+        hwnd: owner
+            .map(|h| windows::Win32::Foundation::HWND(h as *mut std::ffi::c_void))
+            .unwrap_or_default(),
         lpVerb: windows::core::PCWSTR(verb.as_ptr()),
         lpFile: windows::core::PCWSTR(file.as_ptr()),
         nShow: SW_SHOWNORMAL.0,
