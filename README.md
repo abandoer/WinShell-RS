@@ -15,6 +15,10 @@ WinShell-RS 是一个使用 Rust 编写的 Windows 原生外壳（Shell）组件
 
 适用于 Windows 11，部分组件兼容 Windows 10。
 
+## 下载安装
+
+最新安装包与校验文件见 [Releases](https://github.com/abandoer/WinShell-RS/releases/latest)。
+
 ## 使用语言
 
 - 开发语言：Rust（通过 windows-rs 调用 Win32/COM，使用 GPUI 绘制界面），包含少量 C 与 PowerShell 脚本。
