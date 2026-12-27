@@ -114,8 +114,8 @@ fn is_open_with_window(hwnd: HWND) -> bool {
 /// The foreground window when it belongs to this process; otherwise `None`.
 ///
 /// Only our own window is passed as the shell owner so we never reparent or
-/// center the system dialog relative to an unrelated application.
-pub(crate) fn local_foreground_owner() -> Option<isize> {
+/// center dialogs relative to an unrelated application.
+pub fn local_foreground_owner() -> Option<isize> {
     let fg = unsafe { GetForegroundWindow() };
     if fg.0.is_null() || !unsafe { IsWindow(Some(fg)).as_bool() } {
         return None;
@@ -541,6 +541,72 @@ pub struct AppChoice {
 pub enum AppChoiceKind {
     AssocHandler,
     Executable,
+}
+
+/// Builds an executable chooser entry for a user-selected `.exe` path.
+///
+/// Used by the picker's “选择其他应用…” action so users are not limited to
+/// applications already registered for the file extension.
+pub fn choice_from_executable(path: &std::path::Path) -> Option<AppChoice> {
+    if !path.is_file() {
+        return None;
+    }
+    let handler_id = path.to_string_lossy().trim().to_string();
+    if handler_id.is_empty() {
+        return None;
+    }
+    let ui_name = crate::file_description(&handler_id)
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| {
+            path.file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(str::trim)
+                .filter(|stem| !stem.is_empty())
+                .map(str::to_string)
+                .unwrap_or_else(|| friendly_fallback_name(&handler_id))
+        });
+    Some(AppChoice {
+        ui_name,
+        handler_id: handler_id.clone(),
+        icon_source: handler_id,
+        icon_index: 0,
+        kind: AppChoiceKind::Executable,
+    })
+}
+
+/// Opens the standard Windows file picker owned by `owner` to let the user
+/// choose an arbitrary executable. Returns `None` when cancelled or when the
+/// selected path is not a usable file.
+pub fn pick_executable_choice(owner: isize) -> Option<AppChoice> {
+    use windows::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
+        OPENFILENAMEW,
+    };
+    let mut buffer = vec![0u16; 32768];
+    let filter: Vec<u16> = "应用程序 (*.exe)\0*.exe\0所有文件 (*.*)\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let title: Vec<u16> = "选择其他应用\0".encode_utf16().collect();
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: HWND(owner as *mut c_void),
+        lpstrFilter: windows::core::PCWSTR(filter.as_ptr()),
+        lpstrFile: windows::core::PWSTR(buffer.as_mut_ptr()),
+        nMaxFile: buffer.len() as u32,
+        lpstrTitle: windows::core::PCWSTR(title.as_ptr()),
+        Flags: OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+    if !unsafe { GetOpenFileNameW(&mut ofn).as_bool() } {
+        return None;
+    }
+    let len = buffer.iter().position(|unit| *unit == 0).unwrap_or(0);
+    if len == 0 {
+        return None;
+    }
+    let path = std::path::PathBuf::from(String::from_utf16_lossy(&buffer[..len]));
+    choice_from_executable(&path)
 }
 
 fn extension_key(path: &std::path::Path) -> String {
@@ -1083,5 +1149,19 @@ mod tests {
         let (x, y) = centered_on_monitor(taller, &m);
         assert_eq!(x, 660);
         assert_eq!(y, 0);
+    }
+
+    #[test]
+    fn builds_custom_executable_choice_from_selected_file() {
+        let dir = std::env::temp_dir();
+        let exe = dir.join(format!("winshell-custom-app-{}.exe", std::process::id()));
+        std::fs::write(&exe, b"not a real executable").unwrap();
+        let choice = choice_from_executable(&exe).expect("existing file becomes a choice");
+        assert_eq!(choice.kind, AppChoiceKind::Executable);
+        assert_eq!(choice.handler_id, exe.to_string_lossy());
+        assert_eq!(choice.icon_source, exe.to_string_lossy());
+        assert!(!choice.ui_name.trim().is_empty());
+        let _ = std::fs::remove_file(&exe);
+        assert!(choice_from_executable(&exe).is_none());
     }
 }

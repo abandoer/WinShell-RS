@@ -140,6 +140,28 @@ impl OpenWithPicker {
         }
     }
 
+    fn browse_other_app(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.error = None;
+        self.notice = None;
+        let owner = win_sysinfo::open_with::local_foreground_owner().unwrap_or(0);
+        if let Some(choice) = win_sysinfo::open_with::pick_executable_choice(owner) {
+            if let Some(index) = self
+                .choices
+                .iter()
+                .position(|existing| existing.handler_id.eq_ignore_ascii_case(&choice.handler_id))
+            {
+                self.choices.remove(index);
+                self.icons.remove(index);
+            }
+            let icon = load_choice_icon(&choice);
+            self.choices.insert(0, choice);
+            self.icons.insert(0, icon);
+            self.selected = Some(0);
+            window.focus(&self.focus_handle, cx);
+        }
+        cx.notify();
+    }
+
     fn handle_key_down(
         &mut self,
         event: &KeyDownEvent,
@@ -227,7 +249,7 @@ impl Render for OpenWithPicker {
                         div()
                             .text_sm()
                             .text_color(rgb(p.text_muted))
-                            .child("请先在系统中安装或注册关联应用，然后重试。"),
+                            .child("请点击下方“选择其他应用…”手动指定应用程序。"),
                     ),
             );
         }
@@ -417,9 +439,18 @@ impl Render for OpenWithPicker {
             .child(
                 h_flex()
                     .w_full()
-                    .justify_end()
+                    .items_center()
                     .gap(px(10.))
                     .pt(px(4.))
+                    .child(
+                        Button::new("open-with-browse")
+                            .ghost()
+                            .label("选择其他应用…")
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.browse_other_app(window, cx);
+                            })),
+                    )
+                    .child(div().flex_1())
                     .child(
                         Button::new("open-with-cancel")
                             .ghost()
