@@ -10,16 +10,10 @@ use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::io;
-use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Globalization::{CompareStringEx, NORM_IGNORECASE, WideCharToMultiByte};
-use windows::Win32::System::Com::{
-    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-    CoUninitialize, IPersistFile, STGM_READ,
-};
-use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
-use windows::core::{Interface as _, PCSTR, PCWSTR};
+use windows::core::{PCSTR, PCWSTR};
 
 /// One launchable Start menu entry: either a Win32 shortcut/exe or a packaged
 /// (UWP/MSIX) app identified by its AppUserModelId.
@@ -294,7 +288,8 @@ fn is_internal_winshell_shortcut(path: &Path) -> bool {
         return true;
     }
     lower.starts_with("winshell ")
-        && resolve_shortcut_target(path).is_some_and(|target| is_internal_shell_target(&target))
+        && win_sysinfo::desktop_style::resolve_shortcut_target(path)
+            .is_some_and(|target| is_internal_shell_target(&target))
 }
 
 /// Shortcut names Windows itself keeps out of the All apps list (uninstallers,
@@ -971,44 +966,6 @@ fn load_or_migrate_pinned_with_snapshot(
         let _ = save_pinned_to(store, &pins);
     }
     pins
-}
-
-/// Resolves a `.lnk` shortcut to its on-disk target so Start icons can be
-/// extracted from the target executable (clean icon, without the shortcut-arrow
-/// overlay Windows adds when extracting from the `.lnk` itself).
-pub fn resolve_shortcut_target(path: &Path) -> Option<PathBuf> {
-    let is_lnk = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"));
-    if !is_lnk {
-        return None;
-    }
-    unsafe {
-        let co_init = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
-        let resolved = (|| {
-            let link: IShellLinkW =
-                CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
-            let persist: IPersistFile = link.cast().ok()?;
-            let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-            persist.Load(PCWSTR(wide.as_ptr()), STGM_READ).ok()?;
-            let mut buffer = [0u16; 1024];
-            link.GetPath(&mut buffer, std::ptr::null_mut(), 0).ok()?;
-            let len = buffer
-                .iter()
-                .position(|&ch| ch == 0)
-                .unwrap_or(buffer.len());
-            if len == 0 {
-                return None;
-            }
-            let target = PathBuf::from(String::from_utf16_lossy(&buffer[..len]));
-            target.exists().then_some(target)
-        })();
-        if co_init.is_ok() {
-            CoUninitialize();
-        }
-        resolved
-    }
 }
 
 /// Persisted pinned-layout store. `WIN_SHELL_START_PINS` overrides the default

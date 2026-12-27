@@ -32,7 +32,6 @@ use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use gpui_kit::component::Icon;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -42,11 +41,12 @@ use library::{
     current_user_name, folder_id_from_token, folder_member_apps, folder_pin_token,
     folders_store_path, group_apps_by_category, group_apps_by_initial, is_pinned,
     load_folders_from, load_or_migrate_pinned, pinned_store_path, rank_search_matches,
-    reorder_visible_pins, resolve_shortcut_target, save_folders_to, save_pinned_to,
-    scan_installed_apps, toggle_pin,
+    reorder_visible_pins, save_folders_to, save_pinned_to, scan_installed_apps, toggle_pin,
 };
+use win_sysinfo::desktop_style::resolve_shortcut_target;
 use winui_core::{
-    BackdropMode, ShellPalette, ShellTheme, SurfaceMode, themed_hex, themed_rgb, themed_rgba,
+    BackdropMode, ShellPalette, ShellTheme, SurfaceMode, svg_icon, themed_hex, themed_rgb,
+    themed_rgba, truncate_chars,
 };
 
 const IC_SEARCH: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>"#;
@@ -209,23 +209,6 @@ fn matching_settings(query: &str) -> Vec<(&'static str, &'static str, &'static s
         })
         .copied()
         .collect()
-}
-
-fn svg_icon(svg: &'static str, size: f32, color: u32) -> Icon {
-    Icon::default()
-        .data(svg.as_bytes())
-        .with_size(px(size))
-        .text_color(rgb(color))
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        text.to_string()
-    } else {
-        let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
-        out.push('…');
-        out
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

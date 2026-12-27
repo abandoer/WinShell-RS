@@ -23,7 +23,6 @@ use std::time::{Duration, Instant, SystemTime};
 
 use gpui_kit::AnimationExt as _;
 use gpui_kit::base::StyledExt as _;
-use gpui_kit::component::Icon;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::scroll::{ScrollableElement as _, Scrollbar};
 use gpui_kit::component::tooltip::Tooltip;
@@ -50,7 +49,8 @@ use win_fs::{
     search_recursive_parallel, sort_entries, start_file_drag_ole, write_file_clipboard,
 };
 use winui_core::{
-    BackdropMode, ShellPalette, ShellTheme, SurfaceMode, ThemeVariant, themed_rgb, themed_rgba,
+    BackdropMode, ShellPalette, ShellTheme, SurfaceMode, ThemeVariant, svg_icon, themed_rgb,
+    themed_rgba,
 };
 
 mod open_with_picker;
@@ -80,13 +80,6 @@ const IC_CHECK: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" hei
 const IC_RESTORE: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><rect x="8" y="4" width="12" height="12" rx="1"/><path d="M16 16v3a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1h3"/></svg>"#;
 #[allow(dead_code)]
 const IC_SEARCH: &str = r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>"#;
-
-fn svg_icon(svg: &'static str, size: f32, color: u32) -> Icon {
-    Icon::default()
-        .data(svg.as_bytes())
-        .with_size(px(size))
-        .text_color(rgb(color))
-}
 
 /// Picks the highest Windows icon font installed on this machine.
 ///

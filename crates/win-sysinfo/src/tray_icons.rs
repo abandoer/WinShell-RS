@@ -1395,18 +1395,6 @@ fn black_white_composite_to_rgba(black_bgra: &[u8], white_bgra: &[u8]) -> Vec<u8
     rgba
 }
 
-fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, u32> {
-    let mut out = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut out, width, height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header().map_err(|_| 2u32)?;
-        writer.write_image_data(rgba).map_err(|_| 2u32)?;
-    }
-    Ok(out)
-}
-
 /// Converts a cross-process `HICON` handle carried in `NOTIFYICONDATAW` into
 /// PNG bytes by drawing it with `DrawIconEx` into a local DIBSection. Returns
 /// `None` if the handle is unusable or renders completely transparent so the
@@ -1421,7 +1409,7 @@ pub fn icon_handle_to_png(icon: usize) -> Option<Vec<u8>> {
         && bgra.as_chunks::<4>().0.iter().any(|px| px[3] != 0)
     {
         let rgba = premul_bgra_to_rgba(&bgra);
-        return encode_png(size, size, &rgba).ok();
+        return crate::encode_rgba_png(size, size, &rgba);
     }
     // Legacy icons without an alpha channel: recover alpha from black/white backgrounds.
     let black = render_icon_bgra_pixels(hicon, size, [0, 0, 0, 255])?;
@@ -1430,7 +1418,7 @@ pub fn icon_handle_to_png(icon: usize) -> Option<Vec<u8>> {
     if !rgba.as_chunks::<4>().0.iter().any(|px| px[3] > 0) {
         return None;
     }
-    encode_png(size, size, &rgba).ok()
+    crate::encode_rgba_png(size, size, &rgba)
 }
 
 /// Extracts the associated icon from an executable as a last-resort tray image.

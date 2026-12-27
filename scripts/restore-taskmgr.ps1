@@ -1,4 +1,4 @@
-# 一键恢复：移除 win-taskmgr 的 IFEO 接管并把系统任务管理器恢复原状。
+﻿# 一键恢复：移除 win-taskmgr 的 IFEO 接管并把系统任务管理器恢复原状。
 # 用法（普通方式双击 restore-taskmgr.cmd 即可）：
 #   pwsh -ExecutionPolicy Bypass -File scripts\restore-taskmgr.ps1
 # 参数：
@@ -39,6 +39,7 @@ if (-not (Test-IsAdmin) -and -not $NoElevate) {
 
 # 优先使用 release 构建，其次 debug 构建，再退回源码目录里 cargo 编译。
 $candidates = @(
+    (Join-Path $PSScriptRoot 'win-taskmgr-install.exe'),
     (Join-Path $repoRoot 'target\release\win-taskmgr-install.exe'),
     (Join-Path $repoRoot 'target\debug\win-taskmgr-install.exe')
 )

@@ -45,6 +45,19 @@ pub use startup::{
 };
 pub use wsl::{registered_distributions as wsl_registered_distributions, wsl_available};
 
+/// Encodes RGBA pixels as an 8-bit RGBA PNG for preview/tray icons.
+pub(crate) fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().ok()?;
+        writer.write_image_data(rgba).ok()?;
+    }
+    Some(out)
+}
+
 /// Windows build number from `HKLM\...\CurrentVersion\CurrentBuildNumber`
 /// (e.g. 19045 on Windows 10 22H2, 26100 on Windows 11 24H2). Returns 0 when
 /// the registry value cannot be read.

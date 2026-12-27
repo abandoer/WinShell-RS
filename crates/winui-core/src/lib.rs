@@ -19,7 +19,7 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::mem::size_of;
 
-use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::component::{Icon, Sizable as _, Theme, ThemeMode};
 use gpui_kit::*;
 use windows::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM};
 use windows::Win32::Graphics::Dwm::{
@@ -41,6 +41,25 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETHIGHCONTRAST, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SystemParametersInfoW,
 };
 use windows::core::{BOOL, PCWSTR};
+
+/// Renders a monochrome Fluent SVG path as a GPUI icon.
+pub fn svg_icon(svg: &'static str, size: f32, color: u32) -> Icon {
+    Icon::default()
+        .data(svg.as_bytes())
+        .with_size(px(size))
+        .text_color(rgb(color))
+}
+
+/// Clips text to `max_chars` characters, appending an ellipsis when truncated.
+pub fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_string()
+    } else {
+        let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
+        out.push('…');
+        out
+    }
+}
 
 /// Re-applies the non-client frame (native title bar / caption buttons) dark or
 /// light mode for every top-level GPUI window owned by this process.

@@ -36,7 +36,6 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gpui_kit::component::Icon;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
@@ -86,8 +85,8 @@ use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::core::PCWSTR;
 use winui_core::{
-    BackdropMode, MaterialCaps, MaterialPolicy, ShellTheme, SurfaceMode, ThemeConfig, themed_hex,
-    themed_rgb, themed_rgba,
+    BackdropMode, MaterialCaps, MaterialPolicy, ShellTheme, SurfaceMode, ThemeConfig, svg_icon,
+    themed_hex, themed_rgb, themed_rgba, truncate_chars,
 };
 
 fn taskbar_h() -> f32 {
@@ -655,23 +654,6 @@ fn windows_start_logo(size: f32) -> AnyElement {
                 .child(tile(0x00a8ff)),
         )
         .into_any_element()
-}
-
-fn svg_icon(svg: &'static str, size: f32, color: u32) -> Icon {
-    Icon::default()
-        .data(svg.as_bytes())
-        .with_size(px(size))
-        .text_color(rgb(color))
-}
-
-fn truncate_chars(text: &str, max_chars: usize) -> String {
-    if text.chars().count() <= max_chars {
-        text.to_string()
-    } else {
-        let mut out: String = text.chars().take(max_chars.saturating_sub(1)).collect();
-        out.push('…');
-        out
-    }
 }
 
 fn icon_for(cache: &IconCache, path: &Path, is_dir: bool, size: u32) -> Option<Arc<Image>> {

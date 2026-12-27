@@ -6,7 +6,7 @@
 
 use std::ffi::OsString;
 use std::mem::size_of;
-use std::os::windows::ffi::OsStringExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
 use windows::Win32::Foundation::WPARAM;
@@ -703,8 +703,16 @@ pub fn taskbar_accent_rgb() -> [u8; 3] {
     lighten_taskbar_accent(system_accent_rgb())
 }
 
-/// Resolves the target path of a `.lnk` shortcut.
+/// Resolves a `.lnk` shortcut to its existing on-disk target. Shortcut icons
+/// are extracted from the target executable to avoid the shortcut-arrow overlay.
 pub fn resolve_shortcut_target(path: &Path) -> Option<PathBuf> {
+    if !path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
+    {
+        return None;
+    }
     const CLSID_SHELL_LINK: GUID = GUID::from_u128(0x00021401_0000_0000_c000_000000000046);
     let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     let result = (|| -> Option<PathBuf> {
@@ -712,12 +720,17 @@ pub fn resolve_shortcut_target(path: &Path) -> Option<PathBuf> {
             let link: IShellLinkW =
                 CoCreateInstance(&CLSID_SHELL_LINK, None, CLSCTX_INPROC_SERVER).ok()?;
             let persist: IPersistFile = link.cast().ok()?;
-            let wide_path = wide(&path.to_string_lossy());
+            let wide_path: Vec<u16> = path
+                .as_os_str()
+                .encode_wide()
+                .chain(std::iter::once(0))
+                .collect();
             persist.Load(PCWSTR(wide_path.as_ptr()), STGM_READ).ok()?;
             let mut buf = vec![0u16; 4096];
             link.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;
             let target = utf16_z_to_string(&buf);
-            (!target.is_empty()).then(|| PathBuf::from(target))
+            let target = (!target.is_empty()).then(|| PathBuf::from(target))?;
+            target.exists().then_some(target)
         }
     })();
     if init.is_ok() {

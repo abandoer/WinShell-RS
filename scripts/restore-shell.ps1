@@ -1,4 +1,4 @@
-# 一键恢复：还原整壳设置（文件夹路由、当前用户 Shell、explorer.exe IFEO）。
+﻿# 一键恢复：还原整壳设置（文件夹路由、当前用户 Shell、explorer.exe IFEO）。
 # 用法：
 #   pwsh -ExecutionPolicy Bypass -File scripts\restore-shell.ps1
 #   pwsh -ExecutionPolicy Bypass -File scripts\restore-shell.ps1 -DryRun
@@ -55,6 +55,7 @@ if ($realApply -and (-not (Test-IsAdmin)) -and (-not $NoElevate)) {
 }
 
 $candidates = @(
+    (Join-Path $PSScriptRoot 'win-shell-install.exe'),
     (Join-Path $repoRoot 'target\release\win-shell-install.exe'),
     (Join-Path $repoRoot 'target\debug\win-shell-install.exe')
 )

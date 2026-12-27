@@ -109,18 +109,6 @@ pub fn scale_rgba_bilinear(src: &[u8], src_w: u32, src_h: u32, dst_w: u32, dst_h
     out
 }
 
-fn encode_png(width: u32, height: u32, rgba: &[u8]) -> Result<Vec<u8>, u32> {
-    let mut out = Vec::new();
-    {
-        let mut encoder = png::Encoder::new(&mut out, width, height);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header().map_err(|_| 13u32)?;
-        writer.write_image_data(rgba).map_err(|_| 13u32)?;
-    }
-    Ok(out)
-}
-
 fn encode_thumbnail(
     rgba: &[u8],
     src_w: u32,
@@ -137,7 +125,7 @@ fn encode_thumbnail(
     if scaled.is_empty() {
         return Err(87);
     }
-    let png = encode_png(dst_w, dst_h, &scaled)?;
+    let png = crate::encode_rgba_png(dst_w, dst_h, &scaled).ok_or(13u32)?;
     Ok(WindowThumbnail {
         width: dst_w,
         height: dst_h,
@@ -330,7 +318,7 @@ mod tests {
 
     #[test]
     fn png_encoding_produces_valid_signature() {
-        let png = encode_png(1, 1, &[10, 20, 30, 255]).expect("png");
+        let png = crate::encode_rgba_png(1, 1, &[10, 20, 30, 255]).expect("png");
         assert_eq!(&png[..8], &[0x89, b'P', b'N', b'G', 13, 10, 26, 10]);
     }
 

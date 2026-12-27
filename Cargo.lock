@@ -1271,14 +1271,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
-name = "dwm-spike"
-version = "0.2.0"
-dependencies = [
- "win-dwm",
- "windows 0.101.0",
-]
-
-[[package]]
 name = "dwrote"
 version = "0.11.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2514,13 +2506,6 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
-]
-
-[[package]]
-name = "gpui-spike"
-version = "0.2.0"
-dependencies = [
- "gpui-kit",
 ]
 
 [[package]]
@@ -5398,7 +5383,7 @@ dependencies = [
 
 [[package]]
 name = "rc-pp"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "read-fonts"
@@ -6050,7 +6035,7 @@ dependencies = [
 
 [[package]]
 name = "shader-precompile"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "windows 0.101.0",
 ]
@@ -7509,15 +7494,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "win-dwm"
-version = "0.2.0"
-dependencies = [
- "windows 0.101.0",
-]
-
-[[package]]
 name = "win-files"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "embed-resource",
  "gpui-kit",
@@ -7528,7 +7506,7 @@ dependencies = [
 
 [[package]]
 name = "win-fs"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "png",
  "windows 0.101.0",
@@ -7537,7 +7515,7 @@ dependencies = [
 
 [[package]]
 name = "win-installer"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "embed-resource",
  "flate2",
@@ -7548,7 +7526,7 @@ dependencies = [
 
 [[package]]
 name = "win-island"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "embed-resource",
  "gpui-kit",
@@ -7561,7 +7539,7 @@ dependencies = [
 
 [[package]]
 name = "win-shell-host"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "embed-resource",
  "gpui-kit",
@@ -7573,7 +7551,7 @@ dependencies = [
 
 [[package]]
 name = "win-shell-install"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "embed-resource",
  "win-shell-setup",
@@ -7581,7 +7559,7 @@ dependencies = [
 
 [[package]]
 name = "win-shell-launcher"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "embed-resource",
  "windows 0.101.0",
@@ -7589,14 +7567,14 @@ dependencies = [
 
 [[package]]
 name = "win-shell-setup"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "windows 0.101.0",
 ]
 
 [[package]]
 name = "win-shell-watchdog"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "embed-resource",
  "win-shell-setup",
@@ -7605,11 +7583,11 @@ dependencies = [
 
 [[package]]
 name = "win-shellhook"
-version = "0.2.0"
+version = "0.2.1"
 
 [[package]]
 name = "win-start"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "embed-resource",
  "gpui-kit",
@@ -7621,7 +7599,7 @@ dependencies = [
 
 [[package]]
 name = "win-sysinfo"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "png",
  "roxmltree",
@@ -7631,7 +7609,7 @@ dependencies = [
 
 [[package]]
 name = "win-taskmgr"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "embed-resource",
  "gpui-kit",
@@ -7642,7 +7620,7 @@ dependencies = [
 
 [[package]]
 name = "win-taskmgr-install"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "embed-resource",
  "windows 0.101.0",
@@ -8292,7 +8270,7 @@ dependencies = [
 
 [[package]]
 name = "winui-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "gpui-kit",
  "windows 0.101.0",
