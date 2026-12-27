@@ -53,6 +53,8 @@ use winui_core::{
     BackdropMode, ShellPalette, ShellTheme, SurfaceMode, ThemeVariant, themed_rgb, themed_rgba,
 };
 
+mod open_with_picker;
+
 const FOLDER_ICON: u32 = 0xe8b339;
 const FILE_ICON: u32 = 0x9aa0a6;
 const DRIVE_ICON: u32 = 0x8ab4f8;
@@ -11101,6 +11103,11 @@ fn partition_initial_targets(args: &[String]) -> (Vec<PathBuf>, Vec<String>) {
 }
 
 fn main() {
+    let startup_args: Vec<String> = std::env::args().collect();
+    if let Some(target) = open_with_picker::parse_open_with_arg(&startup_args) {
+        open_with_picker::run(target);
+        return;
+    }
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx| {

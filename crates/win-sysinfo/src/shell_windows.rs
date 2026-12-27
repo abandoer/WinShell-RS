@@ -130,6 +130,59 @@ pub fn centered_window_bounds_logical(desired_w: f32, desired_h: f32) -> (f32, f
     (left, top, width, height)
 }
 
+/// Like [`centered_window_bounds_logical`], but centers on the monitor that
+/// currently hosts the foreground window (falling back to the primary
+/// monitor). Used by the WinShell Open With picker so it always appears on the
+/// same display as the window that was double-clicked.
+pub fn centered_window_bounds_logical_for_foreground(
+    desired_w: f32,
+    desired_h: f32,
+) -> (f32, f32, f32, f32) {
+    const MARGIN: f32 = 16.0;
+    let foreground = unsafe { GetForegroundWindow() };
+    let target_handle = if foreground.0.is_null() {
+        None
+    } else {
+        let monitor = unsafe { MonitorFromWindow(foreground, MONITOR_DEFAULTTONEAREST) };
+        (!monitor.0.is_null()).then_some(monitor.0 as u64)
+    };
+    let monitors = enumerate_monitors();
+    let target = target_handle
+        .and_then(|id| {
+            monitors
+                .iter()
+                .find(|m| m.display_id == id && m.display_id != 0)
+        })
+        .or_else(|| monitors.iter().find(|m| m.primary))
+        .or_else(|| monitors.first())
+        .cloned();
+    let (work, scale) = match target {
+        Some(monitor) => {
+            let scale = if monitor.dpi >= 48 {
+                monitor.dpi as f32 / 96.0
+            } else {
+                1.0
+            };
+            let work = if monitor.work.width() > 0 && monitor.work.height() > 0 {
+                monitor.work
+            } else {
+                monitor.rect
+            };
+            (work, scale.max(0.25))
+        }
+        None => (primary_work_area(), 1.0),
+    };
+    let work_left = work.left as f32 / scale;
+    let work_top = work.top as f32 / scale;
+    let work_w = (work.width() as f32 / scale).max(1.0);
+    let work_h = (work.height() as f32 / scale).max(1.0);
+    let width = desired_w.min((work_w - MARGIN * 2.0).max(1.0)).max(1.0);
+    let height = desired_h.min((work_h - MARGIN * 2.0).max(1.0)).max(1.0);
+    let left = work_left + ((work_w - width) / 2.0).max(0.0);
+    let top = work_top + ((work_h - height) / 2.0).max(0.0);
+    (left, top, width, height)
+}
+
 /// Per-monitor geometry (physical pixels), device name, DPI and primary flag.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MonitorInfo {

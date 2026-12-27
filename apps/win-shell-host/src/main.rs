@@ -1064,6 +1064,9 @@ const TRAY_TOOLTIP_CARD_LEAVE_GRACE_MS: u64 = 70;
 // open their own hover preview on `WM_MOUSEMOVE` (e.g. Weixin) time to present
 // their card before our fallback tooltip appears.
 const TRAY_TOOLTIP_HOVER_DELAY_MS: u64 = 500;
+// A cold taskbar-label hover waits briefly like native Explorer so a normal
+// move-and-click never gets a label inserted under the pointer.
+const TASKBAR_LABEL_TOOLTIP_HOVER_DELAY_MS: u64 = 400;
 const TASKBAR_LABEL_TOOLTIP_LIFETIME_MS: u64 = 5_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1407,7 +1410,7 @@ struct TrayTooltipRequest {
 struct TrayTooltipShared {
     request: Option<TrayTooltipRequest>,
     /// Latest WPN/Windows App SDK toasts, published by the primary taskbar
-    /// poller so the 30 ms tooltip loop never queries the SQLite store itself.
+    /// poller so the 16 ms tooltip loop never queries the SQLite store itself.
     recent_windows_toasts: Vec<TrayNotification>,
 }
 
@@ -1454,6 +1457,14 @@ fn show_tooltip_request(
             DockEdge::Right => monitor.top + 120,
         },
     ));
+    // Plain taskbar labels are anchored to the taskbar strip itself rather
+    // than the raw pointer position: placing them relative to a cursor inside
+    // the taskbar made the label overlap the hovered button and intercept the
+    // first click before the button could receive it.
+    let anchor_rect = anchor_rect.or_else(|| {
+        matches!(source, TrayTooltipSource::Label { .. })
+            .then(|| taskbar_label_anchor_rect(cursor.0, cursor.1, monitor, scale, dock))
+    });
     let state = tray_tooltip_state();
     let mut shared = state.lock().unwrap_or_else(|err| err.into_inner());
     if let Some(request) = shared.request.as_mut()
@@ -1471,12 +1482,15 @@ fn show_tooltip_request(
         }
         return;
     }
-    // Taskbar button labels appear immediately on hover; tray icon tips hold
-    // back briefly on a cold hover (warm icon-to-icon switches stay immediate).
-    let not_before = if matches!(source, TrayTooltipSource::Label { .. }) || shared.request.is_some() {
-        Instant::now()
+    // Cold hovers wait briefly so sweeping onto a button and clicking does not
+    // spawn a label under the pointer; warm icon-to-icon switches stay immediate.
+    let now = Instant::now();
+    let not_before = if shared.request.is_some() {
+        now
+    } else if matches!(source, TrayTooltipSource::Label { .. }) {
+        now + Duration::from_millis(TASKBAR_LABEL_TOOLTIP_HOVER_DELAY_MS)
     } else {
-        Instant::now() + Duration::from_millis(TRAY_TOOLTIP_HOVER_DELAY_MS)
+        now + Duration::from_millis(TRAY_TOOLTIP_HOVER_DELAY_MS)
     };
     shared.request = Some(TrayTooltipRequest {
         key,
@@ -1548,7 +1562,7 @@ fn tray_tooltip_hide(key: &str) {
         && request.key == key
     {
         let grace_ms = if matches!(request.source, TrayTooltipSource::Label { .. }) {
-            80
+            0
         } else {
             TRAY_TOOLTIP_LEAVE_GRACE_MS
         };
@@ -1881,6 +1895,40 @@ fn place_tray_tooltip_with_anchor(
     (x.clamp(min_x, max_x), y.clamp(min_y, max_y))
 }
 
+/// Anchors a plain taskbar label to the taskbar strip around the hovered
+/// position, keeping the popup completely outside the taskbar so it never
+/// covers the button the user is about to click.
+fn taskbar_label_anchor_rect(
+    cursor_x: i32,
+    cursor_y: i32,
+    monitor: ScreenRect,
+    scale: f32,
+    dock: DockEdge,
+) -> (i32, i32, i32, i32) {
+    let scale = if scale.is_finite() && scale > 0.25 {
+        scale
+    } else {
+        1.0
+    };
+    let (left, top, width, height) = taskbar_physical_rect(monitor, dock, scale);
+    let (right, bottom) = (left + width, top + height);
+    let half = (20.0 * scale).round().max(8.0) as i32;
+    match dock {
+        DockEdge::Top | DockEdge::Bottom => {
+            let min_cx = left + half;
+            let max_cx = (right - half).max(min_cx);
+            let cx = cursor_x.clamp(min_cx, max_cx);
+            (cx - half, top, cx + half, bottom)
+        }
+        DockEdge::Left | DockEdge::Right => {
+            let min_cy = top + half;
+            let max_cy = (bottom - half).max(min_cy);
+            let cy = cursor_y.clamp(min_cy, max_cy);
+            (left, cy - half, right, cy + half)
+        }
+    }
+}
+
 /// Screen rect of a visible taskbar tray icon cell (client-anchored along the
 /// taskbar thickness so the tooltip never overlaps the taskbar itself).
 /// Exact screen slot rect of a visible taskbar tray icon given its index and
@@ -2078,7 +2126,7 @@ impl TrayTooltipApp {
             let mut card_clicks = TrayTooltipClickTracker::default();
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(30))
+                    .timer(Duration::from_millis(16))
                     .await;
                 let now = Instant::now();
                 let request = {
@@ -2184,9 +2232,10 @@ impl TrayTooltipApp {
                     // must stay alive while the pointer moves from the icon
                     // into the card to click it.
                     let cursor = cursor_point();
-                    let in_card = snapshot.clickable
-                        && cursor
-                            .is_some_and(|point| point_in_rect(point, (x, y, x + width, y + height)));
+                    let point_in_tooltip = cursor.is_some_and(|point| {
+                        point_in_rect(point, (x, y, x + width, y + height))
+                    });
+                    let in_card = snapshot.clickable && point_in_tooltip;
                     current_in_card = in_card;
                     let tolerance = if is_label {
                         to_physical(56.0, scale).max(16)
@@ -2201,7 +2250,14 @@ impl TrayTooltipApp {
                     let mut was_in_card = request.was_in_card;
                     let mut hide_at = request.hide_at;
                     if is_label {
-                        if cursor.is_some() && !near_anchor {
+                        let in_taskbar = cursor.is_some_and(|point| {
+                            let (l, t, w, h) =
+                                taskbar_physical_rect(request.monitor, request.dock, scale);
+                            point_in_rect(point, (l, t, l + w, t + h))
+                        });
+                        if cursor.is_some()
+                            && (!in_taskbar || point_in_tooltip || !near_anchor)
+                        {
                             hide_at = Some(now);
                         }
                     } else {
@@ -2209,6 +2265,11 @@ impl TrayTooltipApp {
                         if in_card {
                             was_in_card = true;
                             hide_at = None;
+                        } else if !snapshot.clickable && point_in_tooltip {
+                            // A plain (non-actionable) hover tip must never
+                            // remain under the pointer and swallow clicks meant
+                            // for the window or popup beneath it.
+                            hide_at = Some(now);
                         } else if was_in_card {
                             was_in_card = false;
                             hide_at = Some(
@@ -15227,7 +15288,7 @@ mod tests {
         clear_tray_message_fields, estimate_wrapped_lines, monitor_topology_signature,
         place_tray_tooltip, place_tray_tooltip_with_anchor, preview_layout,
         should_wait_as_shell_placeholder, taskbar_h,
-        taskbar_label_tooltip_width, taskbar_physical_rect, to_physical,
+        taskbar_label_anchor_rect, taskbar_label_tooltip_width, taskbar_physical_rect, to_physical,
         tray_entry_attention_active, tray_notification_matches_entry, tray_overflow_should_hide,
         tray_tooltip_height, tray_tooltip_width_for,
         tray_tooltip_snapshot, tray_tooltip_snapshot_with_notifications, TrayTooltipClickTracker,
@@ -15858,6 +15919,58 @@ mod tests {
         assert_eq!(x + 45, 1676);
         assert_eq!(y + 30, 1036 - 6);
         assert!(y + 30 < 1032);
+    }
+
+    #[test]
+    fn taskbar_label_tooltip_is_placed_outside_taskbar_on_every_dock() {
+        let monitor = ScreenRect {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        for scale in [1.0f32, 1.5] {
+            let bar = to_physical(taskbar_h(), scale).max(1);
+            let gap = (6.0 * scale).round().max(3.0) as i32;
+            let size = ((80.0 * scale) as i32, (28.0 * scale) as i32);
+            let cases = [
+                (DockEdge::Bottom, 960, 1080 - bar / 2),
+                (DockEdge::Top, 960, bar / 2),
+                (DockEdge::Left, bar / 2, 540),
+                (DockEdge::Right, 1920 - bar / 2, 540),
+            ];
+            for (dock, cursor_x, cursor_y) in cases {
+                let anchor =
+                    taskbar_label_anchor_rect(cursor_x, cursor_y, monitor, scale, dock);
+                let (x, y) = place_tray_tooltip_with_anchor(
+                    cursor_x,
+                    cursor_y,
+                    monitor,
+                    scale,
+                    dock,
+                    size,
+                    Some(anchor),
+                );
+                match dock {
+                    DockEdge::Bottom => {
+                        assert!(y + size.1 <= monitor.bottom - bar - gap, "dock=bottom scale={scale} y={y}");
+                        assert_eq!(x + size.0 / 2, cursor_x);
+                    }
+                    DockEdge::Top => {
+                        assert!(y >= monitor.top + bar + gap, "dock=top scale={scale} y={y}");
+                        assert_eq!(x + size.0 / 2, cursor_x);
+                    }
+                    DockEdge::Left => {
+                        assert!(x >= monitor.left + bar + gap, "dock=left scale={scale} x={x}");
+                        assert_eq!(y + size.1 / 2, cursor_y);
+                    }
+                    DockEdge::Right => {
+                        assert!(x + size.0 <= monitor.right - bar - gap, "dock=right scale={scale} x={x}");
+                        assert_eq!(y + size.1 / 2, cursor_y);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

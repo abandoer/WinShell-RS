@@ -22,7 +22,7 @@ pub mod desktop_style;
 pub mod dwm_thumb;
 pub mod hotkey;
 pub mod net;
-mod open_with;
+pub mod open_with;
 pub mod perf;
 pub(crate) mod popup_owner;
 pub mod quick_settings;
@@ -963,6 +963,13 @@ pub fn open_path(path: &std::path::Path) -> Result<(), u32> {
     let path_str = path.to_string_lossy();
     if path_str.trim().is_empty() {
         return Err(87);
+    }
+    // Files without a registered default handler open the built-in WinShell
+    // chooser.  On Windows 11 26H2 the system OpenWith.exe UI can appear with
+    // no selectable applications (notably when WinShell replaces Explorer), so
+    // enumerate handlers ourselves via SHAssocEnumHandlers instead.
+    if open_with::needs_app_chooser(path) && open_with::launch_app_chooser(path).is_ok() {
+        return Ok(());
     }
     // Match Explorer: pass our foreground window as the shell owner so the
     // system OpenWith chooser knows which monitor/modal owner to center on
