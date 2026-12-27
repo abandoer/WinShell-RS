@@ -49,8 +49,8 @@ use library::{
     is_virtual_desktop_path, load_desktop_entries, load_layout_from, load_tray_order,
     load_tray_visible, local_logical_rect, merge_window_order, nearest_free_cell, new_folder_name,
     place_tray_overflow, rects_intersect, save_layout_to, save_tray_order, save_tray_snapshot,
-    save_tray_visible, sort_tray_icons_for_area, to_physical, tray_icon_key, tray_overflow_height,
-    tray_overflow_rows, tray_overflow_width,
+    sort_tray_icons_for_area, to_physical, tray_icon_key, tray_overflow_height,
+    tray_overflow_width,
     virtual_desktop_kind,
 };
 use win_sysinfo::appbar::{DockEdge, appbar_callback_message, register_appbar};
@@ -77,7 +77,8 @@ use win_sysinfo::tray_icons::{
     FlashEvent, TrayClickKind, TrayError, TrayIconEntry, TrayIconServer, TrayNotification,
     clear_flash_for_exe, clear_notifications, clear_notifications_for_exe, clear_window_flash,
     double_click_time_ms, flash_snapshot, notifications_snapshot, post_tray_click,
-    post_tray_mouse_move, remove_notification,
+    post_tray_mouse_move, register_tray_fallback_slot_rect, register_tray_slot_rect,
+    remove_notification, tray_slot_rect,
 };
 use win_sysinfo::window_thumb::{capture_window_thumbnail, is_window_minimized};
 use win_sysinfo::windows_notifications;
@@ -1512,7 +1513,12 @@ fn tray_forward_hover_callback(entry: &TrayIconEntry, min_interval_ms: u64) {
         }
         guard.insert(key, now);
     }
-    if let Some((x, y)) = cursor_point() {
+    // Deliver hover `WM_MOUSEMOVE` anchored to the icon's fixed slot center
+    // rather than the transient cursor point: cursor positions at cell edges
+    // or mid-travel cause app-drawn hover popups to appear away from the icon.
+    let slot_center = tray_slot_rect(entry.owner_hwnd, entry.id)
+        .map(|(l, t, r, b)| ((l + r) / 2, (t + b) / 2));
+    if let Some((x, y)) = slot_center.or_else(cursor_point) {
         let _ = post_tray_mouse_move(entry, x, y);
     }
 }
@@ -1790,6 +1796,113 @@ fn place_tray_tooltip_with_anchor(
 
 /// Screen rect of a visible taskbar tray icon cell (client-anchored along the
 /// taskbar thickness so the tooltip never overlaps the taskbar itself).
+/// Exact screen slot rect of a visible taskbar tray icon given its index and
+/// the taskbar's right-side fixed chrome width (input/wifi/volume/battery/clock/
+/// bell and root right padding, in logical pixels). Horizontal slots are
+/// 32 px wide with 0 gap, right-aligned before that chrome.
+fn taskbar_tray_slot_rect(
+    taskbar_hwnd: isize,
+    scale: f32,
+    dock: DockEdge,
+    index: usize,
+    count: usize,
+    suffix_logical: f32,
+) -> Option<(i32, i32, i32, i32)> {
+    if count == 0 || index >= count {
+        return None;
+    }
+    let (l, t, r, b) = win32_window_rect(taskbar_hwnd)?;
+    let m = own_window_metrics(taskbar_hwnd);
+    let cl = l + m.as_ref().map(|m| m.left_offset).unwrap_or(0);
+    let ct = t + m.as_ref().map(|m| m.top_offset).unwrap_or(0);
+    let cw = m.as_ref().map(|m| m.client_w).unwrap_or(r - l);
+    let ch = m.as_ref().map(|m| m.client_h).unwrap_or(b - t);
+    let scale = if scale.is_finite() && scale > 0.25 {
+        scale
+    } else {
+        1.0
+    };
+    if !matches!(dock, DockEdge::Bottom | DockEdge::Top) {
+        return None;
+    }
+    let pitch = (32.0 * scale).round().max(16.0) as i32;
+    let suffix = (suffix_logical * scale).round() as i32;
+    let last_center = cl + cw - suffix - pitch / 2;
+    let first_center = last_center - (count as i32 - 1) * pitch;
+    let cx = first_center + (index as i32) * pitch;
+    let half = pitch / 2;
+    Some((cx - half, ct, cx + half, ct + ch))
+}
+
+fn taskbar_tray_suffix_logical(
+    has_notifications: bool,
+    battery_percent: Option<u8>,
+) -> f32 {
+    // root pr(16) + clock(68) + volume(32) + wifi(32) + input(32)
+    let mut suffix = 16.0 + 68.0 + 32.0 + 32.0 + 32.0;
+    if has_notifications {
+        suffix += 32.0;
+    }
+    if let Some(percent) = battery_percent {
+        let text: String = format!("{percent}%");
+        let text_w: f32 = text
+            .chars()
+            .map(|c| if c == '%' { 10.5 } else { 7.0 })
+            .sum();
+        // px(4)*2 + icon(21) + divider(2) + 2*gap(4) + percent text
+        suffix += 8.0 + 21.0 + 2.0 + 8.0 + text_w;
+    }
+    suffix
+}
+
+fn overflow_tray_slot_rect(index: usize, scale: f32) -> Option<(i32, i32, i32, i32)> {
+    let hwnd = find_tray_overflow_window()?;
+    let (l, t, _, _) = win32_window_rect(hwnd)?;
+    let m = own_window_metrics(hwnd);
+    let cl = l + m.as_ref().map(|m| m.left_offset).unwrap_or(0);
+    let ct = t + m.as_ref().map(|m| m.top_offset).unwrap_or(0);
+    // The flyout client width now adapts to the icon count (compact panel), so
+    // deriving DPI scale from client_w would be wrong while a drag auto-open
+    // holds one spare cell. Use the monitor DPI scale directly; the painted
+    // cell pitch/inset in `TrayOverflowApp::render` use the same logical units.
+    let scale = if scale.is_finite() && scale > 0.25 {
+        scale.clamp(0.5, 4.0)
+    } else {
+        1.0
+    };
+    let pitch = (TRAY_OVERFLOW_CELL * scale).round().max(16.0) as i32;
+    let inset = ((TRAY_OVERFLOW_PAD + 1.0) * scale).round() as i32;
+    let cols = TRAY_OVERFLOW_COLS.max(1) as i32;
+    let col = (index as i32) % cols;
+    let row = (index as i32) / cols;
+    let cell_l = cl + inset + col * pitch;
+    let cell_t = ct + inset + row * pitch;
+    Some((cell_l, cell_t, cell_l + pitch, cell_t + pitch))
+}
+
+/// Screen point of the chevron (`^`) slot center on the given taskbar, used to
+/// keep auto-opened overflow flyouts anchored on the chevron during icon drags.
+fn tray_chevron_anchor_point(taskbar_hwnd: isize, scale: f32) -> Option<(i32, i32)> {
+    let (l, t, r, b) = win32_window_rect(taskbar_hwnd)?;
+    let m = own_window_metrics(taskbar_hwnd);
+    let cl = l + m.as_ref().map(|m| m.left_offset).unwrap_or(0);
+    let ct = t + m.as_ref().map(|m| m.top_offset).unwrap_or(0);
+    let cw = m.as_ref().map(|m| m.client_w).unwrap_or(r - l);
+    let ch = m.as_ref().map(|m| m.client_h).unwrap_or(b - t);
+    let scale = if scale.is_finite() && scale > 0.25 { scale } else { 1.0 };
+    let pitch = (32.0 * scale).round().max(16.0) as i32;
+    let suffix = (taskbar_tray_suffix_logical(false, None) * scale).round() as i32;
+    let last_center = cl + cw - suffix - pitch / 2;
+    // Estimate visible icon count from the live tray geometry if available.
+    let visible_count = TRAY_TASKBAR_SLOT_GEOMETRY
+        .lock()
+        .ok()
+        .and_then(|slot| *slot)
+        .map(|g| g.count)
+        .unwrap_or(0);
+    Some((last_center - visible_count as i32 * pitch, ct + ch / 2))
+}
+
 fn taskbar_tray_anchor_rect(
     taskbar_hwnd: isize,
     scale: f32,
@@ -1904,8 +2017,19 @@ impl TrayTooltipApp {
                     && let TrayTooltipSource::Tray { seed } = &req.source
                 {
                     let cursor = cursor_point();
+                    // Like Explorer, only pump `WM_MOUSEMOVE` while the cursor
+                    // is actually inside the icon's cell rect (plus a tiny 4px
+                    // edge tolerance). The previous ±56px box kept pumping
+                    // after the pointer had already left the icon, letting the
+                    // app pop its hover card at a stale or off-icon position.
                     let still_over_icon = cursor.is_none_or(|(cx, cy)| {
-                        (cx - req.cursor_x).abs() <= 56 && (cy - req.cursor_y).abs() <= 56
+                        if let Some((l, t, r, b)) = tray_slot_rect(seed.owner_hwnd, seed.id) {
+                            cx >= l - 4 && cx <= r + 4 && cy >= t - 6 && cy <= b + 6
+                        } else if let Some((l, t, r, b)) = req.anchor_rect {
+                            cx >= l - 4 && cx <= r + 4 && cy >= t - 6 && cy <= b + 6
+                        } else {
+                            (cx - req.cursor_x).abs() <= 18 && (cy - req.cursor_y).abs() <= 20
+                        }
                     });
                     if still_over_icon {
                         tray_forward_hover_callback(seed, 100);
@@ -5374,6 +5498,30 @@ static TRAY_OVERFLOW_WATCH_GEN: AtomicU64 = AtomicU64::new(0);
 /// Physical screen rect of the taskbar chevron that opened the current
 /// overflow flyout; clicks inside it belong to the toggle button.
 static TRAY_OVERFLOW_TRIGGER_RECT: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
+/// Per-monitor screen rects of the taskbar chevron (`^`) slot, refreshed on render.
+static TRAY_CHEVRON_RECTS: Mutex<Vec<(i32, i32, i32, i32)>> = Mutex::new(Vec::new());
+
+fn chevron_rect_near(point: (i32, i32)) -> Option<(i32, i32, i32, i32)> {
+    let rects = TRAY_CHEVRON_RECTS.lock().ok()?;
+    if rects.is_empty() {
+        return None;
+    }
+    if let Some(hit) = rects
+        .iter()
+        .copied()
+        .find(|&(l, t, r, b)| point.0 >= l && point.0 < r && point.1 >= t && point.1 < b)
+    {
+        return Some(hit);
+    }
+    rects
+        .iter()
+        .copied()
+        .min_by_key(|&(l, t, r, b)| {
+            let dx = (l + r) / 2 - point.0;
+            let dy = (t + b) / 2 - point.1;
+            (dx * dx + dy * dy) as u64
+        })
+}
 
 /// Last primary-taskbar geometry of visible tray icon centers, used when a
 /// hidden-overflow icon is dragged back onto the taskbar so it lands at the
@@ -5433,23 +5581,40 @@ fn tray_overflow_anchor_taskbar() -> Option<isize> {
         .map(|window| window.hwnd)
 }
 
+fn current_tray_icons_for_prefs() -> Vec<TrayIconEntry> {
+    SHARED_TRAY_STORE
+        .lock()
+        .ok()
+        .and_then(|slot| slot.clone())
+        .and_then(|store| {
+            store.lock().ok().map(|mut icons| {
+                win_sysinfo::tray_icons::prune_stale_icons(&mut icons);
+                icons
+                    .iter()
+                    .filter(|entry| !library::is_internal_shell_tray_entry(entry))
+                    .cloned()
+                    .collect()
+            })
+        })
+        .unwrap_or_default()
+}
+
 fn set_tray_visible(prefs: &Arc<Mutex<HashSet<String>>>, key: &str, visible: bool) -> bool {
-    let changed = {
-        let mut set = prefs.lock().unwrap_or_else(|err| err.into_inner());
-        if visible {
-            set.insert(key.to_string())
-        } else {
-            set.remove(key)
-        }
-    };
-    if changed {
-        let snapshot = prefs.lock().map(|set| set.clone()).unwrap_or_default();
-        let saved = save_tray_visible(&snapshot);
-        tray_log(&format!(
-            "overflow preference key={key} visible={visible} saved={saved}"
-        ));
+    let (changed, saved) = library::set_tray_icon_visibility(key, visible);
+    // Immediately update the shared effective-visible set so the taskbar and the
+    // overflow flyout both react on their next tick without waiting for file reloads.
+    let effective = library::compute_effective_tray_visible(
+        &current_tray_icons_for_prefs(),
+        &load_tray_visible(),
+        &library::load_tray_hidden(),
+    );
+    if let Ok(mut set) = prefs.lock() {
+        *set = effective;
     }
-    changed
+    tray_log(&format!(
+        "overflow preference key={key} visible={visible} changed={changed} saved={saved}"
+    ));
+    changed || saved
 }
 
 fn win32_window_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
@@ -5465,6 +5630,40 @@ fn win32_window_rect(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
         .ok()?;
     }
     Some((rect.left, rect.top, rect.right, rect.bottom))
+}
+
+/// Visible client rectangle of a window in screen coordinates. Used for the
+/// taskbar strip reported to `SHAppBarMessage(ABM_GETTASKBARPOS)`: the outer
+/// Win32 window rect includes invisible DWM resize borders (e.g. -3..1923 on a
+/// 1920-wide screen), while Explorer reports the visible 0..1920 strip.
+fn win32_client_rect_on_screen(hwnd: isize) -> Option<(i32, i32, i32, i32)> {
+    if hwnd == 0 {
+        return None;
+    }
+    let hwnd = windows::Win32::Foundation::HWND(hwnd as *mut std::ffi::c_void);
+    let mut client = windows::Win32::Foundation::RECT::default();
+    unsafe {
+        windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut client).ok()?;
+    }
+    let width = client.right - client.left;
+    let height = client.bottom - client.top;
+    if width <= 0 || height <= 0 {
+        return None;
+    }
+    let mut origin = windows::Win32::Foundation::POINT { x: 0, y: 0 };
+    let mut corner = windows::Win32::Foundation::POINT {
+        x: width,
+        y: height,
+    };
+    unsafe {
+        if !windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut origin).as_bool() {
+            return None;
+        }
+        if !windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut corner).as_bool() {
+            return None;
+        }
+    }
+    Some((origin.x, origin.y, corner.x, corner.y))
 }
 
 fn taskbar_window_title_label(window: &ShellWindow) -> String {
@@ -5623,7 +5822,24 @@ fn position_tray_overflow_window(taskbar_hwnd: isize, count: usize) {
             top_offset: overflow_metrics.top_offset,
         },
     );
-    let _ = resize_own_window(overflow_hwnd, placement.outer_w, placement.outer_h);
+    // The flyout client size adapts to the icon count. Never resize while
+    // visible: Win32 SetWindowPos resize before the next GPUI frame exposes an
+    // unpainted white strip. `show_tray_overflow_at` calls this while the
+    // window is still hidden (right before the first show), and a drag
+    // auto-open reserves one spare cell for the dragged icon so the drop never
+    // requires a visible resize.
+    let needs_resize = overflow_metrics.client_w != placement.client_w
+        || overflow_metrics.client_h != placement.client_h;
+    if needs_resize {
+        if is_own_window_visible(overflow_hwnd) {
+            // Content changed while the flyout is already visible (e.g. drag
+            // out or an external icon change). Never resize/shift the visible
+            // frame with stale pixel geometry; keep its current anchored
+            // position and let the next hidden pre-show resize adapt it.
+            return;
+        }
+        let _ = resize_own_window(overflow_hwnd, placement.outer_w, placement.outer_h);
+    }
     // Do not clamp to zero: secondary monitors left of / above the primary
     // have negative virtual-desktop coordinates.
     let _ = move_own_window_position(overflow_hwnd, placement.x, placement.y);
@@ -5665,12 +5881,21 @@ fn show_tray_overflow_at(
     TRAY_OVERFLOW_CENTER_X.store(center_x as isize, Ordering::SeqCst);
     TRAY_OVERFLOW_CENTER_Y.store(center_y as isize, Ordering::SeqCst);
     position_tray_overflow_window(taskbar_hwnd, hidden_count);
-    let trigger_rect = (
-        center_x - half_w.max(1),
-        center_y - half_h.max(1),
-        center_x + half_w.max(1),
-        center_y + half_h.max(1),
-    );
+    let trigger_rect = if via == "chevron" {
+        chevron_rect_near((center_x, center_y)).unwrap_or((
+            center_x - half_w.max(1),
+            center_y - half_h.max(1),
+            center_x + half_w.max(1),
+            center_y + half_h.max(1),
+        ))
+    } else {
+        (
+            center_x - half_w.max(1),
+            center_y - half_h.max(1),
+            center_x + half_w.max(1),
+            center_y + half_h.max(1),
+        )
+    };
     *TRAY_OVERFLOW_TRIGGER_RECT
         .lock()
         .unwrap_or_else(|err| err.into_inner()) = Some(trigger_rect);
@@ -5734,28 +5959,29 @@ fn spawn_tray_overflow_outside_watch(
 
 /// Computes the overflow-grid insertion index for a drop inside the visible
 /// overflow flyout, based on its live client geometry.
-fn tray_overflow_drop_index(overflow_hwnd: isize, drop: (i32, i32), key_count: usize) -> usize {
+fn tray_overflow_drop_index(
+    overflow_hwnd: isize,
+    drop: (i32, i32),
+    key_count: usize,
+    scale: f32,
+) -> usize {
     let Some(rect) = win32_window_rect(overflow_hwnd) else {
         return key_count;
     };
     let metrics = own_window_metrics(overflow_hwnd);
-    // Derive X/Y DPI scales independently from the flyout's adaptive content
-    // size (1 px border + TRAY_OVERFLOW_PAD inner padding on each side).
+    // Use the monitor DPI scale rather than dividing by the client size: while
+    // dragging from the taskbar the flyout is pre-sized for `key_count + 1`
+    // icons, so the client dimensions do not match the current icon count.
+    let scale = if scale.is_finite() && scale > 0.25 {
+        scale.clamp(0.5, 4.0)
+    } else {
+        1.0
+    };
     let inset = TRAY_OVERFLOW_PAD + 1.0;
-    let expected_w = tray_overflow_width(key_count);
-    let expected_h = tray_overflow_height(tray_overflow_rows(key_count));
-    let scale_x = metrics
-        .as_ref()
-        .map(|m| (m.client_w as f32 / expected_w).clamp(0.5, 4.0))
-        .unwrap_or(1.0);
-    let scale_y = metrics
-        .as_ref()
-        .map(|m| (m.client_h as f32 / expected_h).clamp(0.5, 4.0))
-        .unwrap_or(1.0);
     let left = rect.0 + metrics.as_ref().map(|m| m.left_offset).unwrap_or(0);
     let top = rect.1 + metrics.as_ref().map(|m| m.top_offset).unwrap_or(0);
-    let x = (drop.0 - left) as f32 / scale_x - inset;
-    let y = (drop.1 - top) as f32 / scale_y - inset;
+    let x = (drop.0 - left) as f32 / scale - inset;
+    let y = (drop.1 - top) as f32 / scale - inset;
     let pitch = TRAY_OVERFLOW_CELL + TRAY_OVERFLOW_GAP;
     let cols = TRAY_OVERFLOW_COLS.max(1);
     let col = (x / pitch).floor().clamp(0.0, (cols - 1) as f32) as usize;
@@ -5829,7 +6055,6 @@ fn spawn_tray_icon_drag_watch(ctx: TrayDragContext) {
             if dragging
                 && !from_overflow
                 && !drag_overflow_shown
-                && !hidden_keys.is_empty()
                 && !find_tray_overflow_window().is_some_and(is_own_window_visible)
             {
                 let on_taskbar_now = win32_window_rect(taskbar_hwnd)
@@ -5838,11 +6063,19 @@ fn spawn_tray_icon_drag_watch(ctx: TrayDragContext) {
                 if !on_taskbar_now && taskbar_hwnd != 0 {
                     let scale = monitor_scale.clamp(0.5, 4.0);
                     let half = (24.0 * scale).round().max(1.0) as i32;
+                    // Anchor the flyout on the chevron slot (like clicking `^`)
+                    // rather than the mid-air cursor position, which otherwise
+                    // makes the panel jump horizontally away from the tray.
+                    let anchor = tray_chevron_anchor_point(taskbar_hwnd, scale)
+                        .unwrap_or((now.0, now.1 - half));
                     if show_tray_overflow_at(
                         taskbar_hwnd,
-                        hidden_keys.len(),
-                        now.0,
-                        now.1,
+                        // Reserve one extra cell for the icon being dragged so
+                        // dropping it into overflow fits without resizing the
+                        // visible flyout (which would flash an unpainted strip).
+                        hidden_keys.len() + 1,
+                        anchor.0,
+                        anchor.1,
                         half,
                         half,
                         "drag",
@@ -5872,18 +6105,7 @@ fn spawn_tray_icon_drag_watch(ctx: TrayDragContext) {
         let on_overflow =
             overflow_visible && overflow_rect.is_some_and(|rect| point_in_rect(drop, rect));
 
-        let scale = if from_overflow {
-            overflow_hwnd
-                .and_then(own_window_metrics)
-                .map(|metrics| {
-                    (metrics.client_h as f32
-                        / tray_overflow_height(tray_overflow_rows(hidden_keys.len())))
-                    .clamp(0.5, 4.0)
-                })
-                .unwrap_or(1.0)
-        } else {
-            monitor_scale.clamp(0.5, 4.0)
-        };
+        let scale = monitor_scale.clamp(0.5, 4.0);
         let taskbar_pitch = 36.0 * scale;
         let overflow_pitch = (TRAY_OVERFLOW_CELL + TRAY_OVERFLOW_GAP) * scale;
         let cols = TRAY_OVERFLOW_COLS.max(1) as isize;
@@ -5918,7 +6140,12 @@ fn spawn_tray_icon_drag_watch(ctx: TrayDragContext) {
         } else if on_overflow {
             Some((
                 false,
-                tray_overflow_drop_index(overflow_hwnd.unwrap_or(0), drop, hidden_keys.len()),
+                tray_overflow_drop_index(
+                    overflow_hwnd.unwrap_or(0),
+                    drop,
+                    hidden_keys.len(),
+                    monitor_scale,
+                ),
             ))
         } else if on_taskbar && !visible_keys.is_empty() {
             let delta = ((drop.0 - start.0) as f32 / taskbar_pitch).round() as isize;
@@ -6090,16 +6317,19 @@ impl TaskbarApp {
             .iter()
             .find(|window| window.foreground && !window.minimized)
             .map(|window| window.hwnd);
-        let tray_visible_snapshot = tray_visible
+        let tray_visible_explicit = tray_visible
             .lock()
             .map(|set| set.clone())
             .unwrap_or_default();
-        let tray_visible_prefs = tray_visible.clone();
+        let tray_visible_snapshot = library::compute_effective_tray_visible(
+            &current_tray_icons_for_prefs(),
+            &tray_visible_explicit,
+            &library::load_tray_hidden(),
+        );
         let tray_order_snapshot = tray_order
             .lock()
             .map(|order| order.clone())
             .unwrap_or_default();
-        let tray_order_prefs = tray_order.clone();
         let taskbar_hwnd = win_sysinfo::shell_windows::find_own_window_by_title(&format!(
             "WinShellTaskbar:{}:{}",
             monitor_rect.left, monitor_rect.top
@@ -6334,23 +6564,15 @@ impl TaskbarApp {
                         )
                     })
                     .await;
-                let (tray_visible_now, tray_order_now) = if ticks.is_multiple_of(4) {
+                let (explicit_visible_now, explicit_hidden_now, tray_order_now) =
                     cx.background_spawn(async move {
-                        (load_tray_visible(), load_tray_order())
+                        (
+                            load_tray_visible(),
+                            library::load_tray_hidden(),
+                            load_tray_order(),
+                        )
                     })
-                    .await
-                } else {
-                    (
-                        tray_visible_prefs
-                            .lock()
-                            .map(|set| set.clone())
-                            .unwrap_or_default(),
-                        tray_order_prefs
-                            .lock()
-                            .map(|order| order.clone())
-                            .unwrap_or_default(),
-                    )
-                };
+                    .await;
                 let (
                     clock,
                     show_seconds,
@@ -6418,6 +6640,11 @@ impl TaskbarApp {
                     {
                         this.active_window = None;
                     }
+                    let tray_visible_now = library::compute_effective_tray_visible(
+                        &tray_icons,
+                        &explicit_visible_now,
+                        &explicit_hidden_now,
+                    );
                     if this.tray_visible_snapshot != tray_visible_now {
                         if let Ok(mut prefs) = this.tray_visible.lock() {
                             *prefs = tray_visible_now.clone();
@@ -6920,19 +7147,14 @@ impl TaskbarApp {
     fn tray_taskbar_slot_geometry(&self, count: usize) -> TrayTaskbarSlotGeometry {
         let scale = self.monitor_scale.clamp(0.5, 4.0);
         let vertical = self.is_vertical();
-        let battery_extra = if vertical { 36.0 } else { 65.0 };
-        let bell_extra = 36.0;
-        let suffix = if vertical { 190.0 } else { 212.0 }
-            + if self.battery.is_some() {
-                battery_extra
-            } else {
-                0.0
-            }
-            + if self.tray_notifications.is_empty() {
-                0.0
-            } else {
-                bell_extra
-            };
+        let suffix = if vertical {
+            190.0
+        } else {
+            taskbar_tray_suffix_logical(
+                !self.tray_notifications.is_empty(),
+                self.battery.map(|(percent, _)| percent),
+            ) + 16.0
+        };
         let pitch_logical = if vertical { 40.0 } else { 32.0 };
         let edge = if vertical {
             self.monitor_rect.bottom as f32
@@ -7296,12 +7518,12 @@ impl TaskbarApp {
         }
         let mut shown = false;
         if let Some(taskbar_hwnd) = self.taskbar_hwnd() {
-            // Native Win11 centers the flyout on the chevron button; the
-            // chevron click handler runs under the cursor, so its physical X
-            // is the button center within one hit-target radius.
-            let cursor = cursor_point();
-            let center_x = cursor.map(|(x, _)| x).unwrap_or(0);
-            let center_y = cursor.map(|(_, y)| y).unwrap_or(0);
+            // Center the flyout on the actual chevron slot rect (not the raw
+            // cursor X, which may be at either edge of the button).
+            let cursor = cursor_point().unwrap_or((0, 0));
+            let (center_x, center_y) = chevron_rect_near(cursor)
+                .map(|(l, t, r, b)| ((l + r) / 2, (t + b) / 2))
+                .unwrap_or(cursor);
             let scale = if self.monitor_scale.is_finite() && self.monitor_scale > 0.25 {
                 self.monitor_scale
             } else {
@@ -9178,7 +9400,14 @@ impl TaskbarApp {
             .into_any_element()
     }
 
-    fn tray_icon_button(&self, entry: &TrayIconEntry, cx: &mut Context<Self>) -> AnyElement {
+    fn tray_icon_button(
+        &self,
+        entry: &TrayIconEntry,
+        slot_index: usize,
+        slot_count: usize,
+        suffix_logical: f32,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let image = entry.png.as_ref().map(|png| {
             let key = (entry.owner_hwnd, entry.id);
             let mut cache = self.tray_images.borrow_mut();
@@ -9287,9 +9516,23 @@ impl TaskbarApp {
         let hover = cx.listener(
             move |_this: &mut Self, hovered: &bool, _: &mut Window, _: &mut Context<Self>| {
                 if *hovered {
+                    let slot_rect = taskbar_tray_slot_rect(
+                        taskbar_hwnd,
+                        hover_scale,
+                        hover_dock,
+                        slot_index,
+                        slot_count,
+                        suffix_logical,
+                    );
+                    if let Some(rect) = slot_rect {
+                        register_tray_slot_rect(hover_entry.owner_hwnd, hover_entry.id, rect);
+                    }
                     tray_forward_hover_callback(&hover_entry, 0);
-                    let anchor = cursor_point()
-                        .and_then(|point| taskbar_tray_anchor_rect(taskbar_hwnd, hover_scale, hover_dock, point));
+                    let anchor = slot_rect.or_else(|| {
+                        cursor_point().and_then(|point| {
+                            taskbar_tray_anchor_rect(taskbar_hwnd, hover_scale, hover_dock, point)
+                        })
+                    });
                     tray_tooltip_show(
                         hover_key.clone(),
                         hover_entry.clone(),
@@ -9315,6 +9558,16 @@ impl TaskbarApp {
             .when(flash_on, |d| d.bg(themed_rgba(0xf08a2ecc)))
             .on_hover(hover)
             .on_mouse_move(move |_: &MouseMoveEvent, _: &mut Window, _: &mut App| {
+                if let Some(rect) = taskbar_tray_slot_rect(
+                    taskbar_hwnd,
+                    hover_scale,
+                    hover_dock,
+                    slot_index,
+                    slot_count,
+                    suffix_logical,
+                ) {
+                    register_tray_slot_rect(move_entry.owner_hwnd, move_entry.id, rect);
+                }
                 tray_forward_hover_callback(&move_entry, 60);
             })
             .on_click(click)
@@ -9587,8 +9840,99 @@ impl Render for TaskbarApp {
                     .child(svg_icon(chevron_icon, 16., themed_hex(0xf2f5f9))),
             );
         }
-        for entry in &visible_entries {
-            tray = tray.child(self.tray_icon_button(entry, cx));
+        let visible_slot_count = visible_entries.len();
+        let tray_suffix_logical = taskbar_tray_suffix_logical(
+            !self.tray_notifications.is_empty(),
+            self.battery.map(|(percent, _)| percent),
+        );
+        // Publish the real primary taskbar geometry so the tray `Shell_TrayWnd`
+        // protocol window can answer SHAppBarMessage(ABM_GETTASKBARPOS) and
+        // Shell_NotifyIconGetRect with the live taskbar edge/rect (WeChat bubble
+        // placement + Tailscale/walk `isTaskbarPresent()` registration).
+        if self.is_primary
+            && let Some(tb_hwnd) = self.taskbar_hwnd()
+            && tb_hwnd != 0
+            && let Some((l, t, r, b)) = win32_client_rect_on_screen(tb_hwnd)
+        {
+            let edge = match self.dock {
+                DockEdge::Left => 0,
+                DockEdge::Top => 1,
+                DockEdge::Right => 2,
+                DockEdge::Bottom => 3,
+            };
+            win_sysinfo::tray_icons::register_tray_taskbar_geometry(edge, l, t, r, b);
+        }
+        // Proactively publish slot rects for every visible tray icon on each
+        // render (not only on hover). Icons currently inside the closed overflow
+        // flyout and unknown getrect queries resolve to the stable chevron/tray
+        // anchor slot instead of chasing the cursor or the top-left corner.
+        if let Some(tb_hwnd) = self.taskbar_hwnd()
+            && tb_hwnd != 0
+            && !vertical
+        {
+                for (slot_index, entry) in visible_entries.iter().enumerate() {
+                    if let Some(rect) = taskbar_tray_slot_rect(
+                        tb_hwnd,
+                        self.monitor_scale,
+                        self.dock,
+                        slot_index,
+                        visible_slot_count,
+                        tray_suffix_logical,
+                    ) {
+                        register_tray_slot_rect(entry.owner_hwnd, entry.id, rect);
+                    }
+                }
+                if let Some(first_slot) = taskbar_tray_slot_rect(
+                    tb_hwnd,
+                    self.monitor_scale,
+                    self.dock,
+                    0,
+                    visible_slot_count.max(1),
+                    tray_suffix_logical,
+                ) {
+                    let pitch = (32.0 * self.monitor_scale).round().max(16.0) as i32;
+                    let shift = if hidden_tray > 0 || visible_slot_count == 0 {
+                        pitch
+                    } else {
+                        0
+                    };
+                    let chevron_rect = (
+                        first_slot.0 - shift,
+                        first_slot.1,
+                        first_slot.2 - shift,
+                        first_slot.3,
+                    );
+                    if let Ok(mut rects) = TRAY_CHEVRON_RECTS.lock()
+                        && !rects.contains(&chevron_rect)
+                    {
+                        if rects.len() >= 16 {
+                            rects.remove(0);
+                        }
+                        rects.push(chevron_rect);
+                    }
+                    register_tray_fallback_slot_rect(chevron_rect);
+                    let flyout_open = find_tray_overflow_window().is_some_and(is_own_window_visible);
+                    if !flyout_open {
+                        for hidden_entry in self.tray_icons.iter() {
+                            if !self.tray_visible_snapshot.contains(&tray_icon_key(hidden_entry)) {
+                                register_tray_slot_rect(
+                                    hidden_entry.owner_hwnd,
+                                    hidden_entry.id,
+                                    chevron_rect,
+                                );
+                            }
+                        }
+                    }
+                }
+        }
+        for (slot_index, entry) in visible_entries.iter().enumerate() {
+            tray = tray.child(self.tray_icon_button(
+                entry,
+                slot_index,
+                visible_slot_count,
+                tray_suffix_logical,
+                cx,
+            ));
         }
         tray = tray
             .child(
@@ -11346,7 +11690,12 @@ fn snapshot_hidden_tray_icons(
             })
         })
         .unwrap_or_default();
-    sort_tray_icons_for_area(icons, &visible, &order, false)
+    let effective = library::compute_effective_tray_visible(
+        &icons,
+        &visible,
+        &library::load_tray_hidden(),
+    );
+    sort_tray_icons_for_area(icons, &effective, &order, false)
 }
 
 fn snapshot_visible_tray_keys(
@@ -11366,7 +11715,12 @@ fn snapshot_visible_tray_keys(
             })
         })
         .unwrap_or_default();
-    sort_tray_icons_for_area(icons, &visible, &order, true)
+    let effective = library::compute_effective_tray_visible(
+        &icons,
+        &visible,
+        &library::load_tray_hidden(),
+    );
+    sort_tray_icons_for_area(icons, &effective, &order, true)
         .iter()
         .map(tray_icon_key)
         .collect()
@@ -11387,7 +11741,7 @@ impl TrayOverflowApp {
         let _refresh_task = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(150))
+                    .timer(Duration::from_millis(80))
                     .await;
                 let poll_visible = poll_visible.clone();
                 let poll_order = poll_order.clone();
@@ -11590,6 +11944,7 @@ impl TrayOverflowApp {
         let visible_keys = snapshot_visible_tray_keys(&self.visible, &self.order);
         let hidden_keys: Vec<String> = self.icons.iter().map(tray_icon_key).collect();
         let key_for_drag = key.clone();
+        let drag_scale = self.monitor_scale;
         let drag_down = cx.listener(
             move |_this: &mut Self, _: &MouseDownEvent, _: &mut Window, _: &mut Context<Self>| {
                 spawn_tray_icon_drag_watch(TrayDragContext {
@@ -11599,7 +11954,7 @@ impl TrayOverflowApp {
                     visible_keys: visible_keys.clone(),
                     hidden_keys: hidden_keys.clone(),
                     taskbar_hwnd: 0,
-                    monitor_scale: 1.0,
+                    monitor_scale: drag_scale,
                     prefs: prefs.clone(),
                     order_prefs: order_prefs.clone(),
                 });
@@ -11613,9 +11968,14 @@ impl TrayOverflowApp {
         let hover = cx.listener(
             move |_this: &mut Self, hovered: &bool, _: &mut Window, _: &mut Context<Self>| {
                 if *hovered {
+                    let slot_rect = overflow_tray_slot_rect(index, hover_scale);
+                    if let Some(rect) = slot_rect {
+                        register_tray_slot_rect(hover_entry.owner_hwnd, hover_entry.id, rect);
+                    }
                     tray_forward_hover_callback(&hover_entry, 0);
-                    let anchor = cursor_point()
-                        .and_then(|point| overflow_tray_anchor_rect(hover_scale, point));
+                    let anchor = slot_rect.or_else(|| {
+                        cursor_point().and_then(|point| overflow_tray_anchor_rect(hover_scale, point))
+                    });
                     tray_tooltip_show(
                         hover_key.clone(),
                         hover_entry.clone(),
@@ -11661,6 +12021,17 @@ impl TrayOverflowApp {
 
 impl Render for TrayOverflowApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Proactively publish slot rects for every icon currently inside the
+        // visible overflow flyout so `Shell_NotifyIconGetRect` never has to fall
+        // back to cursor coordinates before the user hovers an icon.
+        let flyout_visible = find_tray_overflow_window().is_some_and(is_own_window_visible);
+        if flyout_visible {
+            for (index, entry) in self.icons.iter().enumerate() {
+                if let Some(rect) = overflow_tray_slot_rect(index, self.monitor_scale) {
+                    register_tray_slot_rect(entry.owner_hwnd, entry.id, rect);
+                }
+            }
+        }
         let mut grid = v_flex().gap(px(TRAY_OVERFLOW_GAP)).items_start();
         let cols = TRAY_OVERFLOW_COLS.max(1);
         for (row_index, chunk) in self.icons.chunks(cols).enumerate() {
@@ -11679,6 +12050,9 @@ impl Render for TrayOverflowApp {
                 .child("没有隐藏的图标")
                 .into_any_element()
         } else {
+            // The flyout frame is sized to this compact grid before showing
+            // (while hidden), so the content fills it without clipping or an
+            // oversized empty 5x4 body.
             grid.into_any_element()
         };
         div()
@@ -14278,6 +14652,7 @@ fn main() {
                 screen_scale
             ));
             let preview_state: PreviewState = Arc::new(Mutex::new(PreviewShared::default()));
+
             let tray_visible_prefs: Arc<Mutex<HashSet<String>>> =
                 Arc::new(Mutex::new(load_tray_visible()));
             let tray_order_prefs: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(load_tray_order()));
@@ -14566,8 +14941,11 @@ fn main() {
             )
             .detach_and_log_err(cx);
 
-            let overflow_w = tray_overflow_width(TRAY_OVERFLOW_COLS);
-            let overflow_h = tray_overflow_height(3);
+            // Start at the smallest compact cell (1 icon -> 74x74 logical px);
+            // the first `show_tray_overflow_at` resizes it while still hidden
+            // to the real hidden-icon count before showing.
+            let overflow_w = tray_overflow_width(1);
+            let overflow_h = tray_overflow_height(1);
             let overflow_left = match dock {
                 DockEdge::Left => screen_logical.left as f32 + taskbar_h(),
                 DockEdge::Right => (screen_logical.right as f32 - taskbar_h() - overflow_w)

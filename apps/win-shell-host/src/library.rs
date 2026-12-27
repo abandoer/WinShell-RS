@@ -570,6 +570,13 @@ pub fn is_direct_child(dir: &Path, path: &Path) -> bool {
 /// - 1 icon -> 74x74 px, 5 icons (one row of 5) -> 234x74 px,
 ///   9 icons (5+4 on two rows) -> 234x114 px;
 /// - flyout client edge sits flush against the taskbar edge (0 px gap).
+///
+/// The frame adapts to the hidden-icon count (up to `TRAY_OVERFLOW_COLS`
+/// columns) so opening the flyout with a few icons yields a compact panel
+/// instead of an oversized 5x4 grid. Resizing happens only while the window is
+/// hidden (right before the first show), and a drag auto-open reserves one
+/// extra cell for the dragged icon, so the visible flyout never resizes and
+/// never exposes an unpainted white strip.
 pub const TRAY_OVERFLOW_COLS: usize = 5;
 pub const TRAY_OVERFLOW_CELL: f32 = 40.0;
 pub const TRAY_OVERFLOW_GAP: f32 = 0.0;
@@ -581,7 +588,7 @@ pub fn tray_overflow_columns(count: usize) -> usize {
 }
 
 pub fn tray_overflow_rows(count: usize) -> usize {
-    count.div_ceil(tray_overflow_columns(count)).max(1)
+    count.div_ceil(TRAY_OVERFLOW_COLS).max(1)
 }
 
 pub fn tray_overflow_width(count: usize) -> f32 {
@@ -718,8 +725,7 @@ pub fn load_tray_visible() -> HashSet<String> {
         .unwrap_or_default()
 }
 
-pub fn save_tray_visible(keys: &HashSet<String>) -> bool {
-    let path = tray_visible_path();
+fn write_tray_key_file(path: &std::path::Path, keys: &HashSet<String>) -> bool {
     if let Some(parent) = path.parent()
         && std::fs::create_dir_all(parent).is_err()
     {
@@ -730,11 +736,144 @@ pub fn save_tray_visible(keys: &HashSet<String>) -> bool {
     if std::fs::write(&temp, &content).is_err() {
         return false;
     }
-    if std::fs::rename(&temp, &path).is_ok() {
+    if std::fs::rename(&temp, path).is_ok() {
         return true;
     }
     let _ = std::fs::remove_file(&temp);
-    std::fs::write(&path, content).is_ok()
+    std::fs::write(path, content).is_ok()
+}
+
+pub fn save_tray_visible(keys: &HashSet<String>) -> bool {
+    write_tray_key_file(&tray_visible_path(), keys)
+}
+
+/// Explicit hide list (icons the user deliberately moved into overflow).
+/// Needed because `tray-visible.txt` is only an explicit opt-in list while
+/// Windows 11 promotes icons whose native `IsPromoted` value is unset.
+pub fn tray_hidden_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("WIN_SHELL_TRAY_HIDDEN_FILE")
+        && !path.is_empty()
+    {
+        return PathBuf::from(path);
+    }
+    tray_visible_path().with_file_name("tray-hidden.txt")
+}
+
+pub fn load_tray_hidden() -> HashSet<String> {
+    std::fs::read_to_string(tray_hidden_path())
+        .map(|text| parse_tray_visible(&text))
+        .unwrap_or_default()
+}
+
+pub fn save_tray_hidden(keys: &HashSet<String>) -> bool {
+    write_tray_key_file(&tray_hidden_path(), keys)
+}
+
+fn guid_bytes_from_key_hex(hex: &str) -> Option<[u8; 16]> {
+    if hex.len() != 32 {
+        return None;
+    }
+    let mut out = [0u8; 16];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(hex.get(i * 2..i * 2 + 2)?, 16).ok()?;
+    }
+    Some(out)
+}
+
+fn tray_parts_from_key_and_owner(key: &str, owner: &str) -> (Option<[u8; 16]>, String, u32) {
+    if let Some(hex) = key.strip_prefix("guid:") {
+        let guid = guid_bytes_from_key_hex(hex.trim());
+        return (guid, owner.to_string(), 0);
+    }
+    let id = key
+        .rsplit_once('|')
+        .and_then(|(_, tail)| tail.trim().parse::<u32>().ok())
+        .unwrap_or(0);
+    (None, owner.to_string(), id)
+}
+
+/// Effective visibility for a live tray entry:
+/// 1. explicit WinShell hidden override (`tray-hidden.txt`) wins;
+/// 2. explicit WinShell visible override (`tray-visible.txt`) next;
+/// 3. native `NotifyIconSettings` `IsPromoted` (`1` promotes to the main taskbar;
+///    `0` or unset tucks into the `^` overflow flyout, matching native Win11).
+pub fn effective_tray_icon_visible(
+    entry: &win_sysinfo::tray_icons::TrayIconEntry,
+    explicit_visible: &HashSet<String>,
+    explicit_hidden: &HashSet<String>,
+) -> bool {
+    let key = tray_icon_key(entry);
+    if explicit_hidden.contains(&key) {
+        return false;
+    }
+    if explicit_visible.contains(&key) {
+        return true;
+    }
+    win_sysinfo::tray_icons::tray_native_promoted(entry.guid, &entry.owner_exe, entry.id)
+        .unwrap_or(false)
+}
+
+pub fn compute_effective_tray_visible(
+    icons: &[win_sysinfo::tray_icons::TrayIconEntry],
+    explicit_visible: &HashSet<String>,
+    explicit_hidden: &HashSet<String>,
+) -> HashSet<String> {
+    icons
+        .iter()
+        .filter(|entry| effective_tray_icon_visible(entry, explicit_visible, explicit_hidden))
+        .map(tray_icon_key)
+        .collect()
+}
+
+/// Same effective-visibility rule for settings-page snapshot rows read from
+/// `tray-icons.tsv` (`key`, `owner`).
+pub fn snapshot_entry_effective_visible(
+    entry: &TrayIconSnapshotEntry,
+    explicit_visible: &HashSet<String>,
+    explicit_hidden: &HashSet<String>,
+) -> bool {
+    if explicit_hidden.contains(&entry.key) {
+        return false;
+    }
+    if explicit_visible.contains(&entry.key) {
+        return true;
+    }
+    let (guid, owner, id) = tray_parts_from_key_and_owner(&entry.key, &entry.owner);
+    win_sysinfo::tray_icons::tray_native_promoted(guid, &owner, id).unwrap_or(false)
+}
+
+/// Persists an explicit user visibility choice (drag between areas or settings
+/// toggle): updates `tray-visible.txt` + `tray-hidden.txt` and mirrors the
+/// native `IsPromoted` value when a matching registry record exists.
+pub fn set_tray_icon_visibility(key: &str, visible: bool) -> (bool, bool) {
+    let mut explicit_visible = load_tray_visible();
+    let mut explicit_hidden = load_tray_hidden();
+    let changed = if visible {
+        let a = explicit_visible.insert(key.to_string());
+        let b = explicit_hidden.remove(key);
+        a || b
+    } else {
+        let a = explicit_visible.remove(key);
+        let b = explicit_hidden.insert(key.to_string());
+        a || b
+    };
+    if changed {
+        let saved = save_tray_visible(&explicit_visible) & save_tray_hidden(&explicit_hidden);
+        if !saved {
+            return (changed, false);
+        }
+    } else if !tray_hidden_path().exists() {
+        let _ = save_tray_hidden(&explicit_hidden);
+    }
+    let snapshot = load_tray_snapshot();
+    let owner = snapshot
+        .iter()
+        .find(|row| row.key == key)
+        .map(|row| row.owner.as_str())
+        .unwrap_or("");
+    let (guid, owner_exe, id) = tray_parts_from_key_and_owner(key, owner);
+    let _ = win_sysinfo::tray_icons::set_tray_native_promoted(guid, &owner_exe, id, visible);
+    (changed, true)
 }
 
 pub fn tray_order_path() -> PathBuf {
@@ -1084,6 +1223,36 @@ mod tests {
     }
 
     #[test]
+    fn tray_visibility_explicit_overrides_win_over_default_promoted() {
+        // Unregistered GUID and non-existent exe never match real NotifyIconSettings,
+        // so native lookup yields None -> default overflow (`IsPromoted` unset = hidden).
+        let key = "guid:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string();
+        let entry = tray_entry(
+            0x44,
+            0,
+            Some([
+                0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa,
+                0xaa, 0xaa, 0xaa,
+            ]),
+            "C:\\definitely-missing-tray-app.exe",
+        );
+        assert_eq!(tray_icon_key(&entry), key);
+        let empty = HashSet::new();
+        assert!(!effective_tray_icon_visible(&entry, &empty, &empty));
+
+        let mut hidden = HashSet::new();
+        hidden.insert(key.clone());
+        assert!(!effective_tray_icon_visible(&entry, &empty, &hidden));
+        // Even when explicit_visible also contains a stale entry, hidden wins.
+        let mut visible = HashSet::new();
+        visible.insert(key.clone());
+        assert!(!effective_tray_icon_visible(&entry, &visible, &hidden));
+        // Removing from explicit_hidden restores visibility via explicit_visible.
+        hidden.remove(&key);
+        assert!(effective_tray_icon_visible(&entry, &visible, &hidden));
+    }
+
+    #[test]
     fn tray_icon_key_prefers_guid_then_exe_then_hwnd() {
         let guid_entry = tray_entry(0x10, 3, Some([0xab; 16]), "C:\\a.exe");
         assert_eq!(
@@ -1237,6 +1406,12 @@ mod tests {
         assert_eq!(tray_overflow_width(3), 154.0);
         assert_eq!(tray_overflow_width(5), 234.0);
         assert_eq!(tray_overflow_width(9), 234.0);
+        assert_eq!(tray_overflow_columns(0), 1);
+        assert_eq!(tray_overflow_columns(3), 3);
+        assert_eq!(tray_overflow_columns(9), 5);
+        assert_eq!(tray_overflow_rows(0), 1);
+        assert_eq!(tray_overflow_rows(5), 1);
+        assert_eq!(tray_overflow_rows(6), 2);
     }
 
     #[test]
@@ -1269,6 +1444,10 @@ mod tests {
         assert_eq!(two_rows.client_h, 114);
         assert_eq!(two_rows.y, 917);
         assert_eq!(two_rows.y + frame.top_offset + two_rows.client_h, 1032);
+
+        let compact_three = place_tray_overflow(taskbar, 3, 1712, 0, DockEdge::Bottom, 48.0, frame);
+        assert_eq!(compact_three.client_w, 154);
+        assert_eq!(compact_three.client_h, 74);
 
         let fallback = place_tray_overflow(taskbar, 1, 0, 0, DockEdge::Bottom, 48.0, frame);
         assert_eq!(fallback.x + frame.left_offset + fallback.client_w, 1908);

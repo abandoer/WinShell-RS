@@ -34,24 +34,25 @@ use std::io::Write;
 use std::mem::size_of;
 use std::process::Child;
 use std::slice;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_SUCCESS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, WPARAM,
+    CloseHandle, ERROR_SUCCESS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateCompatibleDC, CreateDIBSection, DIB_RGB_COLORS,
-    DeleteDC, DeleteObject, HBITMAP, HGDIOBJ, SelectObject,
+    DeleteDC, DeleteObject, HBITMAP, HGDIOBJ, MONITOR_DEFAULTTONEAREST, MonitorFromPoint,
+    MonitorFromWindow, SelectObject,
 };
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW,
-    REG_DWORD, REG_SZ, REG_VALUE_TYPE,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW,
+    RegQueryValueExW, RegSetValueExW, REG_BINARY, REG_DWORD, REG_SZ, REG_VALUE_TYPE,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -63,8 +64,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     DestroyIcon, DestroyWindow, DispatchMessageW, DrawIconEx, FindWindowW,
     GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowTextW,
     GetWindowThreadProcessId, HICON, HWND_BROADCAST, IsWindow, MSG, PostMessageW,
-    PostQuitMessage, RegisterClassExW, RegisterShellHookWindow, RegisterWindowMessageW, SM_CXSMICON,
-    TranslateMessage, UnregisterClassW, WINDOW_EX_STYLE, WM_CLOSE, WM_COPYDATA, WM_DESTROY,
+    PostQuitMessage, RegisterClassExW, RegisterShellHookWindow, RegisterWindowMessageW, SM_CXSCREEN,
+    SM_CXSMICON, SM_CYSCREEN, SPI_GETWORKAREA, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOZORDER,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos, SystemParametersInfoW, TranslateMessage,
+    UnregisterClassW, WINDOW_EX_STYLE, WM_CLOSE, WM_COPYDATA, WM_DESTROY,
     WNDCLASSEXW, WS_OVERLAPPED, WS_POPUP,
 };
 
@@ -590,7 +593,7 @@ pub fn apply_tray_event(
                 callback_message: event.callback_message,
                 tip: event.tip.clone(),
                 png,
-                icon_blank: event.flags & NIF_ICON != 0 && event.icon == 0,
+                icon_blank: !has_guid && event.flags & NIF_ICON != 0 && event.icon == 0,
                 hidden: event.flags & NIF_STATE != 0
                     && event.state_mask & NIS_HIDDEN != 0
                     && event.state & NIS_HIDDEN != 0,
@@ -639,7 +642,12 @@ pub fn apply_tray_event(
             // attention overlays. `NIF_INFO` balloons still use attention.
             if event.flags & NIF_ICON != 0 {
                 if event.icon == 0 {
-                    entry.icon_blank = true;
+                    // WeChat alternates hIcon 0 <-> real handle for its own
+                    // tray icon; keep that blank-frame behavior for HWND/UID
+                    // icons, but never blank a GUID icon (Tailscale/walk sends
+                    // icon payloads with hIcon = 0 and relies on NIM_MODIFY
+                    // icon frames / cached snapshot/exe fallback).
+                    entry.icon_blank = entry.guid.is_none();
                 } else if let Some(png) = png {
                     entry.icon_blank = false;
                     entry.png = Some(png);
@@ -669,6 +677,14 @@ pub fn apply_tray_event(
             true
         }
         NIM_DELETE => {
+            let removed: Vec<(usize, u32)> = icons
+                .iter()
+                .filter(|entry| entry.same_icon(event))
+                .map(|entry| (entry.owner_hwnd, entry.id))
+                .collect();
+            for (hwnd, icon_id) in removed {
+                forget_tray_slot_rect(hwnd, icon_id);
+            }
             let before = icons.len();
             icons.retain(|entry| !entry.same_icon(event));
             icons.len() != before
@@ -759,10 +775,353 @@ fn remember_tray_click_anchor(owner_hwnd: usize, id: u32, x: i32, y: i32) {
     anchors.insert((owner_hwnd as u32, id), (x, y));
 }
 
+/// Fixed screen slot rect `(left, top, right, bottom)` of each tray icon cell.
+/// Unlike click anchors (which track the last click point), slot rects never
+/// drift with cursor movement: `Shell_NotifyIconGetRect` returns this stable
+/// slot rect so apps that position hover popups from icon geometry (WeChat's
+/// Qt preview card among them) always anchor directly above their tray icon
+/// instead of chasing a stale or mid-transition cursor coordinate.
+type TraySlotRects = Mutex<HashMap<(u32, u32), (i32, i32, i32, i32)>>;
+
+fn shared_tray_slot_rects() -> &'static TraySlotRects {
+    static RECTS: OnceLock<TraySlotRects> = OnceLock::new();
+    RECTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+pub fn register_tray_slot_rect(
+    owner_hwnd: usize,
+    id: u32,
+    rect: (i32, i32, i32, i32),
+) {
+    let (l, t, r, b) = rect;
+    if r <= l || b <= t {
+        return;
+    }
+    let mut rects = shared_tray_slot_rects()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if rects.len() >= 512 && !rects.contains_key(&(owner_hwnd as u32, id)) {
+        rects.clear();
+    }
+    rects.insert((owner_hwnd as u32, id), (l, t, r, b));
+}
+
+pub fn tray_slot_rect(owner_hwnd: usize, id: u32) -> Option<(i32, i32, i32, i32)> {
+    shared_tray_slot_rects()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get(&(owner_hwnd as u32, id))
+        .copied()
+}
+
+fn forget_tray_slot_rect(owner_hwnd: usize, id: u32) {
+    shared_tray_slot_rects()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&(owner_hwnd as u32, id));
+}
+
+type TrayFallbackRect = Mutex<Vec<(i32, i32, i32, i32)>>;
+
+fn shared_tray_fallback_rect() -> &'static TrayFallbackRect {
+    static FALLBACK: OnceLock<TrayFallbackRect> = OnceLock::new();
+    FALLBACK.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Registers a stable tray-area fallback rectangle (e.g. the chevron slot)
+/// used by `Shell_NotifyIconGetRect` when a specific icon has no exact cell
+/// rect (such as an icon tucked inside the closed overflow flyout). Keeping
+/// this anchored inside the taskbar tray area prevents apps like WeChat from
+/// placing hover popups at `(0,0)` or at an unrelated cursor position.
+/// Multiple monitor rects are retained and resolved per query window monitor.
+pub fn register_tray_fallback_slot_rect(rect: (i32, i32, i32, i32)) {
+    let (l, t, r, b) = rect;
+    if r <= l || b <= t {
+        return;
+    }
+    let mut slots = shared_tray_fallback_rect()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if !slots.contains(&rect) {
+        if slots.len() >= 16 {
+            slots.remove(0);
+        }
+        slots.push(rect);
+    }
+}
+
+fn tray_fallback_slot_rect(query_hwnd: u32) -> Option<(i32, i32, i32, i32)> {
+    let slots = shared_tray_fallback_rect()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if slots.is_empty() {
+        return None;
+    }
+    let hwnd = HWND(query_hwnd as usize as *mut c_void);
+    let monitor = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    slots
+        .iter()
+        .copied()
+        .find(|&(l, t, r, b)| {
+            let pt = POINT {
+                x: (l + r) / 2,
+                y: (t + b) / 2,
+            };
+            unsafe { MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST) == monitor }
+        })
+        .or_else(|| slots.first().copied())
+}
+
 fn pack_rect_pair(low: i32, high: i32) -> isize {
     let low = (low as i16 as u16) as u32;
     let high = (high as i16 as u16) as u32;
     (low | (high << 16)) as i32 as isize
+}
+
+/// Live primary taskbar edge/rect reported to `SHAppBarMessage`
+/// (`ABM_GETTASKBARPOS`). Edge encoding matches Win32 `ABE_*`:
+/// 0 = left, 1 = top, 2 = right, 3 = bottom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TrayTaskbarGeometry {
+    edge: u32,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+}
+
+static TRAY_PROTOCOL_WINDOW: AtomicIsize = AtomicIsize::new(0);
+
+fn taskbar_geometry_slot() -> &'static Mutex<Option<TrayTaskbarGeometry>> {
+    static SLOT: OnceLock<Mutex<Option<TrayTaskbarGeometry>>> = OnceLock::new();
+    SLOT.get_or_init(|| Mutex::new(None))
+}
+
+/// Publishes the live primary taskbar edge/rect from the WinShell taskbar.
+/// Used to answer the `SHAppBarMessage(ABM_GETTASKBARPOS)` protocol query and
+/// to keep the hidden `Shell_TrayWnd` protocol window's rect in sync (WeChat
+/// uses `FindWindow("Shell_TrayWnd")` + `GetWindowRect` as a secondary taskbar
+/// check; keeping the window hidden and positioned at the taskbar strip matches
+/// Explorer without ever covering or stealing input from the real taskbar).
+pub fn register_tray_taskbar_geometry(
+    edge: i32,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+) {
+    if right <= left || bottom <= top {
+        return;
+    }
+    let geometry = TrayTaskbarGeometry {
+        edge: edge.clamp(0, 3) as u32,
+        left,
+        top,
+        right,
+        bottom,
+    };
+    {
+        let mut slot = taskbar_geometry_slot()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if *slot == Some(geometry) {
+            return;
+        }
+        *slot = Some(geometry);
+    }
+    let hwnd = TRAY_PROTOCOL_WINDOW.load(Ordering::SeqCst);
+    if hwnd != 0 {
+        sync_tray_protocol_window_rect(hwnd, geometry);
+    }
+}
+
+/// Positions the hidden `Shell_TrayWnd` protocol window over the live taskbar
+/// strip without activating or showing it.
+fn sync_tray_protocol_window_rect(hwnd: isize, geometry: TrayTaskbarGeometry) {
+    unsafe {
+        let _ = SetWindowPos(
+            HWND(hwnd as *mut c_void),
+            None,
+            geometry.left,
+            geometry.top,
+            geometry.right - geometry.left,
+            geometry.bottom - geometry.top,
+            SWP_NOZORDER | SWP_NOACTIVATE | SWP_HIDEWINDOW,
+        );
+    }
+}
+
+/// Applies the already-published taskbar geometry to a newly created protocol
+/// window. `register_tray_taskbar_geometry` may run before the tray thread has
+/// created `Shell_TrayWnd`; without this catch-up the window keeps its default
+/// 0x0-or-minimum rect and WeChat's `FindWindow` + `GetWindowRect` taskbar
+/// check fails (pushing hover bubbles to the top-left corner).
+fn sync_new_tray_protocol_window(hwnd: isize) {
+    let geometry = *taskbar_geometry_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if let Some(geometry) = geometry {
+        sync_tray_protocol_window_rect(hwnd, geometry);
+    }
+}
+
+/// Fallback taskbar geometry derived from the work area and primary screen
+/// when the host has not published a live taskbar rect yet.
+fn fallback_taskbar_geometry() -> Option<TrayTaskbarGeometry> {
+    let mut wa = RECT::default();
+    let has_wa = unsafe {
+        SystemParametersInfoW(
+            SPI_GETWORKAREA,
+            0,
+            Some((&mut wa as *mut RECT).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    }
+    .is_ok()
+        && wa.right > wa.left
+        && wa.bottom > wa.top;
+    let screen_w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+    let screen_h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+    if screen_w <= 0 || screen_h <= 0 {
+        return None;
+    }
+    if has_wa {
+        if wa.bottom < screen_h {
+            return Some(TrayTaskbarGeometry {
+                edge: 3,
+                left: wa.left,
+                top: wa.bottom,
+                right: wa.right,
+                bottom: screen_h,
+            });
+        }
+        if wa.top > 0 {
+            return Some(TrayTaskbarGeometry {
+                edge: 1,
+                left: 0,
+                top: 0,
+                right: screen_w,
+                bottom: wa.top,
+            });
+        }
+        if wa.left > 0 {
+            return Some(TrayTaskbarGeometry {
+                edge: 0,
+                left: 0,
+                top: wa.top,
+                right: wa.left,
+                bottom: wa.bottom,
+            });
+        }
+        if wa.right < screen_w {
+            return Some(TrayTaskbarGeometry {
+                edge: 2,
+                left: wa.right,
+                top: wa.top,
+                right: screen_w,
+                bottom: wa.bottom,
+            });
+        }
+    }
+    // Auto-hidden taskbar (work area covers the full screen): keep a bottom
+    // strip so AppBar consumers still treat the taskbar as present.
+    Some(TrayTaskbarGeometry {
+        edge: 3,
+        left: 0,
+        top: screen_h - 48,
+        right: screen_w,
+        bottom: screen_h,
+    })
+}
+
+fn current_taskbar_geometry() -> Option<TrayTaskbarGeometry> {
+    taskbar_geometry_slot()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .or_else(fallback_taskbar_geometry)
+}
+
+/// Writes the taskbar edge/rect into the 40-byte shared payload returned by
+/// `shcore.dll` ordinal 184 (the shell maps a caller-local copy of the
+/// `APPBARDATA` object there; only offsets 12..32 are ours to fill).
+fn write_appbar_get_taskbar_pos(payload: &mut [u8], geometry: &TrayTaskbarGeometry) -> bool {
+    if payload.len() < 32 {
+        return false;
+    }
+    payload[12..16].copy_from_slice(&geometry.edge.to_le_bytes());
+    payload[16..20].copy_from_slice(&geometry.left.to_le_bytes());
+    payload[20..24].copy_from_slice(&geometry.top.to_le_bytes());
+    payload[24..28].copy_from_slice(&geometry.right.to_le_bytes());
+    payload[28..32].copy_from_slice(&geometry.bottom.to_le_bytes());
+    true
+}
+
+/// Looks up `shcore.dll` ordinal 184, the internal mapper shell32 uses to
+/// resolve the `SHAppBarMessage(ABM_GETTASKBARPOS)` cross-process payload.
+fn resolve_appbar_payload(atom: u16) -> *mut c_void {
+    if atom == 0 {
+        return std::ptr::null_mut();
+    }
+    // Keep shcore.dll loaded for the process lifetime: the returned payload is
+    // a shared view owned by the shell mapping machinery, so unloading the
+    // module after writing could invalidate it before shell32 consumes it.
+    static SHCORE_MODULE: OnceLock<usize> = OnceLock::new();
+    let module = *SHCORE_MODULE.get_or_init(|| {
+        unsafe { LoadLibraryW(w!("shcore.dll").0) as usize }
+    }) as *mut c_void;
+    if module.is_null() {
+        return std::ptr::null_mut();
+    }
+    let proc = unsafe { GetProcAddress(module, 184usize as *const u8) };
+    if proc.is_null() {
+        return std::ptr::null_mut();
+    }
+    let map_fn: unsafe extern "system" fn(usize, u32) -> *mut c_void =
+        unsafe { std::mem::transmute(proc) };
+    // Second argument must be 0: a non-zero pid selects a different lookup
+    // branch (probed on Windows 11 26H2; passing the current pid fails).
+    unsafe { map_fn(atom as usize, 0) }
+}
+
+/// Answers `SHAppBarMessage(ABM_GETTASKBARPOS)` which shell32 sends to
+/// `Shell_TrayWnd` as `WM_COPYDATA(dwData = 0, cbData = 64)`.
+/// WeChat uses the returned edge/rect to place its tray hover bubble above the
+/// icon; Tailscale's `walk` tray library calls it as `isTaskbarPresent()` and
+/// skips `NIM_ADD` entirely when it returns 0.
+fn parse_appbar_query(bytes: &[u8]) -> Option<(u32, u16)> {
+    if bytes.len() < 64 {
+        return None;
+    }
+    let msg = u32::from_le_bytes(bytes[40..44].try_into().ok()?);
+    let atom = u16::from_le_bytes(bytes[48..50].try_into().ok()?);
+    Some((msg, atom))
+}
+
+fn handle_tray_appbar_query(bytes: &[u8]) -> isize {
+    let Some((msg, atom)) = parse_appbar_query(bytes) else {
+        return 0;
+    };
+    if msg != 5 || atom == 0 {
+        return 0;
+    }
+    let Some(geometry) = current_taskbar_geometry() else {
+        return 0;
+    };
+    let payload = resolve_appbar_payload(atom);
+    if payload.is_null() {
+        tray_log(&format!("appbar query atom={atom} payload unavailable"));
+        return 0;
+    }
+    let slice = unsafe { slice::from_raw_parts_mut(payload as *mut u8, 40) };
+    let written = write_appbar_get_taskbar_pos(slice, &geometry);
+    static DEBUG_APPBAR: OnceLock<bool> = OnceLock::new();
+    if *DEBUG_APPBAR.get_or_init(|| std::env::var_os("WIN_SHELL_TRAY_DEBUG_MESSAGES").is_some()) {
+        tray_log(&format!(
+            "appbar query atom={atom} written={written} edge={} rect={},{},{},{}",
+            geometry.edge, geometry.left, geometry.top, geometry.right, geometry.bottom
+        ));
+    }
+    if written { 1 } else { 0 }
 }
 
 /// Answers Windows' private `Shell_NotifyIconGetRect` query
@@ -786,39 +1145,65 @@ fn handle_tray_get_rect_query(bytes: &[u8]) -> isize {
     let query_id = u32::from_le_bytes(bytes[20..24].try_into().unwrap());
     let mut query_guid = [0u8; 16];
     query_guid.copy_from_slice(&bytes[24..40]);
-    let found = {
+    // Resolve the matched icon's real owner identity. GUID-only queries
+    // (HWND = 0, uID = 0, as sent by walk/Tailscale) must still map to the
+    // entry's live slot rect registered under its owner window + uID.
+    let matched = {
         let icons = shared_icons().lock().unwrap_or_else(|e| e.into_inner());
-        icons.iter().any(|entry| {
-            if query_guid != [0u8; 16] && entry.guid == Some(query_guid) {
-                return true;
-            }
-            entry.owner_hwnd as u32 == query_hwnd && entry.id == query_id
-        })
+        if query_guid != [0u8; 16] {
+            icons
+                .iter()
+                .find(|entry| entry.guid == Some(query_guid))
+                .map(|entry| (entry.owner_hwnd as u32, entry.id))
+        } else {
+            icons
+                .iter()
+                .find(|entry| entry.owner_hwnd as u32 == query_hwnd && entry.id == query_id)
+                .map(|entry| (entry.owner_hwnd as u32, entry.id))
+        }
     };
-    if !found {
+    let Some((owner_hwnd, owner_id)) = matched else {
         return 0;
-    }
-    let (x, y) = shared_tray_click_anchors()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(&(query_hwnd, query_id))
-        .copied()
-        .unwrap_or_else(|| {
-            let mut point = POINT::default();
-            if unsafe { GetCursorPos(&mut point) }.is_ok() {
-                (point.x, point.y)
+    };
+    let slot_rect = tray_slot_rect(owner_hwnd as usize, owner_id);
+    let resolved_rect = slot_rect.or_else(|| {
+        tray_fallback_slot_rect(if query_hwnd != 0 {
+            query_hwnd
+        } else {
+            owner_hwnd
+        })
+    });
+    let (left, top, width, height) = if let Some((sl, st, sr, sb)) = resolved_rect {
+        (sl, st, (sr - sl).max(1), (sb - st).max(1))
+    } else {
+        // Last-resort fixed rect anchored at the bottom-right primary screen
+        // corner (never GetCursorPos or stale click points, which sent WeChat
+        // popups to random cursor positions or the top-left corner).
+        let mut wa = RECT::default();
+        let (bx, by) = unsafe {
+            if SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                Some((&mut wa as *mut RECT).cast()),
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            )
+            .is_ok()
+                && wa.right > wa.left
+            {
+                (wa.right - 240, wa.bottom)
             } else {
-                (0, 0)
+                let mut point = POINT::default();
+                let _ = GetCursorPos(&mut point);
+                (point.x.max(320) - 160, point.y.max(200))
             }
-        });
-    let width = 24i32;
-    let height = 24i32;
-    let left = x - width / 2;
-    let top = y - height / 2;
+        };
+        (bx, by - 48, 32i32, 48i32)
+    };
     static DEBUG_GETRECT: OnceLock<bool> = OnceLock::new();
     if *DEBUG_GETRECT.get_or_init(|| std::env::var_os("WIN_SHELL_TRAY_DEBUG_MESSAGES").is_some()) {
         tray_log(&format!(
-            "getrect query opcode={opcode} hwnd={query_hwnd:#x} id={query_id} found={found} anchor={x},{y}"
+            "getrect query opcode={opcode} hwnd={query_hwnd:#x} id={query_id} owner={owner_hwnd:#x} owner_id={owner_id} guid={} slot={slot_rect:?} left_top={left},{top} size={width}x{height}",
+            query_guid != [0u8; 16]
         ));
     }
     match opcode {
@@ -874,6 +1259,9 @@ pub fn post_tray_click(entry: &TrayIconEntry, kind: TrayClickKind) -> bool {
 /// unread-message popup) can open it, just as they do under native Explorer.
 /// Mouse-leave intentionally sends nothing (Explorer never sends
 /// `WM_MOUSELEAVE` over tray callbacks; owners poll `GetCursorPos` themselves).
+/// Hover callbacks never overwrite the click anchor; anchor coordinates are
+/// snapped to the icon's fixed slot rect by the caller so `Shell_NotifyIconGetRect`
+/// and callback coordinates agree on one stable position.
 pub fn post_tray_mouse_move(entry: &TrayIconEntry, x: i32, y: i32) -> bool {
     if entry.callback_message == 0 || entry.owner_hwnd == 0 {
         return false;
@@ -882,7 +1270,6 @@ pub fn post_tray_mouse_move(entry: &TrayIconEntry, x: i32, y: i32) -> bool {
     if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
         return false;
     }
-    remember_tray_click_anchor(entry.owner_hwnd, entry.id, x, y);
     let (wparam, lparam) =
         tray_callback_params(entry.version, entry.id, WM_MOUSEMOVE, x, y);
     unsafe {
@@ -1081,10 +1468,16 @@ pub fn icon_from_exe_to_png(exe_path: &str) -> Option<Vec<u8>> {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct TrayRegistryRecord {
+    subkey_name: String,
     guid: Option<[u8; 16]>,
     uid: Option<u32>,
+    promoted: Option<u32>,
     exe_path: String,
     initial_tip: String,
+    /// Native 16x16 `IconSnapshot` PNG cached by Explorer in NotifyIconSettings.
+    /// Used as the preferred fallback for GUID-only icons whose NIM_ADD carries
+    /// `hIcon = 0` (e.g. Tailscale/walk), matching what native Explorer paints.
+    icon_snapshot: Option<Vec<u8>>,
 }
 
 fn hex_nibble(byte: u8) -> Option<u8> {
@@ -1250,6 +1643,56 @@ fn reg_value_dword(key: HKEY, name: &str) -> Option<u32> {
     }
 }
 
+/// Bounded read of a `REG_BINARY` registry value (used for cached tray icon
+/// snapshots). Rejects oversized values and unexpected registry types.
+fn reg_value_binary(key: HKEY, name: &str) -> Option<Vec<u8>> {
+    const MAX_BINARY_VALUE: u32 = 256 * 1024;
+    let name_w: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut kind = REG_VALUE_TYPE(0);
+    let mut size = 0u32;
+    let rc = unsafe {
+        RegQueryValueExW(
+            key,
+            PCWSTR(name_w.as_ptr()),
+            None,
+            Some(&mut kind),
+            None,
+            Some(&mut size),
+        )
+    };
+    if rc != ERROR_SUCCESS || kind != REG_BINARY || size == 0 || size > MAX_BINARY_VALUE {
+        return None;
+    }
+    let mut buf = vec![0u8; size as usize];
+    let mut written = size;
+    let rc = unsafe {
+        RegQueryValueExW(
+            key,
+            PCWSTR(name_w.as_ptr()),
+            None,
+            Some(&mut kind),
+            Some(buf.as_mut_ptr()),
+            Some(&mut written),
+        )
+    };
+    if rc != ERROR_SUCCESS || kind != REG_BINARY {
+        return None;
+    }
+    buf.truncate((written as usize).min(buf.len()));
+    Some(buf)
+}
+
+/// Validates a cached tray icon snapshot: PNG signature, an IHDR chunk, and a
+/// terminating IEND chunk, so corrupted registry data is never handed to the
+/// image decoder.
+fn valid_tray_png_snapshot(bytes: &[u8]) -> bool {
+    const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+    bytes.len() >= 33
+        && bytes.starts_with(PNG_SIGNATURE)
+        && bytes.get(12..16) == Some(b"IHDR")
+        && bytes.windows(4).any(|w| w == b"IEND")
+}
+
 fn notify_icon_settings_subkey() -> String {
     std::env::var("WIN_SHELL_TRAY_NOTIFY_REG_KEY")
         .ok()
@@ -1329,11 +1772,17 @@ fn load_notify_icon_records_from_key(subkey: &str) -> Vec<TrayRegistryRecord> {
             .as_deref()
             .map(first_nonempty_line)
             .unwrap_or_default();
+        let promoted = reg_value_dword(child_guard.0, "IsPromoted");
+        let icon_snapshot = reg_value_binary(child_guard.0, "IconSnapshot")
+            .filter(|bytes| valid_tray_png_snapshot(bytes));
         out.push(TrayRegistryRecord {
+            subkey_name: child_name,
             guid,
             uid,
+            promoted,
             exe_path,
             initial_tip,
+            icon_snapshot,
         });
     }
     out
@@ -1410,6 +1859,71 @@ fn lookup_registry_record(
 ) -> Option<TrayRegistryRecord> {
     let records = cached_notify_records();
     match_tray_registry_record(&records, guid, owner_exe, id).cloned()
+}
+
+/// Returns the native Windows promotion state from `NotifyIconSettings`:
+/// `Some(true)` for explicit `IsPromoted=1`, `Some(false)` for explicit
+/// `IsPromoted=0`, and `None` when `IsPromoted` is absent (or no record matches).
+/// On Windows 11 only icons with explicit `IsPromoted=1` are promoted to the
+/// main taskbar; an absent value or `0` stays tucked inside the `^` overflow
+/// flyout by default.
+pub fn tray_native_promoted(guid: Option<[u8; 16]>, owner_exe: &str, id: u32) -> Option<bool> {
+    let records = cached_notify_records();
+    match_tray_registry_record(&records, guid, owner_exe, id)
+        .and_then(|record| record.promoted)
+        .map(|value| value != 0)
+}
+
+/// Mirrors a user visibility choice into an existing matching
+/// `NotifyIconSettings` subkey (`IsPromoted` DWORD) so native Explorer and
+/// WinShell agree. Never creates new subkeys or touches unrelated records.
+pub fn set_tray_native_promoted(
+    guid: Option<[u8; 16]>,
+    owner_exe: &str,
+    id: u32,
+    promoted: bool,
+) -> bool {
+    let subkey_name = {
+        let records = cached_notify_records();
+        match_tray_registry_record(&records, guid, owner_exe, id)
+            .map(|record| record.subkey_name.trim().to_string())
+            .filter(|name| !name.is_empty())
+    };
+    let Some(subkey_name) = subkey_name else {
+        return false;
+    };
+    let full_subkey = format!("{}\\{}", notify_icon_settings_subkey(), subkey_name);
+    let ok = write_promoted_dword(&full_subkey, promoted);
+    if ok && let Ok(mut cache) = notify_records_cache().lock() {
+        *cache = None;
+    }
+    ok
+}
+
+fn write_promoted_dword(full_subkey: &str, promoted: bool) -> bool {
+    let sub_w: Vec<u16> = full_subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut raw = HKEY::default();
+    let rc = unsafe {
+        RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sub_w.as_ptr()),
+            None,
+            KEY_SET_VALUE,
+            &mut raw,
+        )
+    };
+    if rc != ERROR_SUCCESS || raw.is_invalid() {
+        return false;
+    }
+    let guard = RegistryKeyGuard(raw);
+    let name_w: Vec<u16> = "IsPromoted"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let value: u32 = if promoted { 1 } else { 0 };
+    let bytes = unsafe { std::slice::from_raw_parts(&value as *const u32 as *const u8, 4) };
+    let rc = unsafe { RegSetValueExW(guard.0, PCWSTR(name_w.as_ptr()), None, REG_DWORD, Some(bytes)) };
+    rc == ERROR_SUCCESS
 }
 
 fn friendly_title_from_parts(owner_exe: &str, initial_tip: &str) -> String {
@@ -1527,8 +2041,20 @@ fn enrich_tray_entry_for_event(event: &TrayNotifyEvent) {
     } else {
         String::new()
     };
-    let resolved_png = if need_png && !resolved_exe.trim().is_empty() {
-        exe_fallback_png(&resolved_exe)
+    let resolved_png = if need_png {
+        // Prefer Explorer's cached native snapshot (transparent 16x16 icon)
+        // for GUID-only icons registered with hIcon = 0 before any icon frame
+        // arrives; fall back to the owning executable's associated icon.
+        record
+            .as_ref()
+            .and_then(|r| r.icon_snapshot.clone())
+            .or_else(|| {
+                if resolved_exe.trim().is_empty() {
+                    None
+                } else {
+                    exe_fallback_png(&resolved_exe)
+                }
+            })
     } else {
         None
     };
@@ -1757,7 +2283,17 @@ unsafe extern "system" fn tray_wnd_proc(
             }
             // The wire payload is < 1 KiB; reject oversized/garbage copy-data blocks
             // before slicing the kernel-provided buffer.
+            // Shell_TrayWnd protocol queries:
+            // - dwData = 0, 64-byte wire header, msg = ABM_GETTASKBARPOS(5):
+            //   shell32's SHAppBarMessage; used by WeChat bubble placement and
+            //   walk/Tailscale's isTaskbarPresent() gate before NIM_ADD.
+            // - dwData = 3, 40-byte payload: Shell_NotifyIconGetRect.
+            // - dwData = 1, TRAYNOTIFYDATAW: Shell_NotifyIcon mutations.
             let len = cds.cbData as usize;
+            if cds.dwData == 0 && !cds.lpData.is_null() && len == 64 {
+                let bytes = unsafe { slice::from_raw_parts(cds.lpData as *const u8, len) };
+                return LRESULT(handle_tray_appbar_query(bytes));
+            }
             if cds.dwData == 3 && !cds.lpData.is_null() && len == 40 {
                 let bytes = unsafe { slice::from_raw_parts(cds.lpData as *const u8, len) };
                 return LRESULT(handle_tray_get_rect_query(bytes));
@@ -1775,6 +2311,7 @@ unsafe extern "system" fn tray_wnd_proc(
         }
         WM_DESTROY => {
             SHELL_HOOK_MESSAGE.store(0, Ordering::SeqCst);
+            TRAY_PROTOCOL_WINDOW.store(0, Ordering::SeqCst);
             unsafe { PostQuitMessage(0) };
             LRESULT(0)
         }
@@ -2010,6 +2547,8 @@ impl TrayIconServer {
                         return;
                     }
                 };
+                TRAY_PROTOCOL_WINDOW.store(hwnd.0 as isize, Ordering::SeqCst);
+                sync_new_tray_protocol_window(hwnd.0 as isize);
                 {
                     let mut icons = shared_icons().lock().unwrap_or_else(|e| e.into_inner());
                     icons.clear();
@@ -2120,6 +2659,7 @@ impl TrayIconServer {
                     let _ =
                         unsafe { UnregisterClassW(w!("Progman"), Some(HINSTANCE(hinstance.0))) };
                 }
+                TRAY_PROTOCOL_WINDOW.store(0, Ordering::SeqCst);
                 let _ = unsafe { UnregisterClassW(CLASS_NAME, Some(HINSTANCE(hinstance.0))) };
             })
             .map_err(|_| TrayError::Timeout)?;
@@ -2298,28 +2838,30 @@ mod tests {
         let huorong_exe = r"C:\Program Files\Huorong\Sysdiag\bin\HipsTray.exe";
         let records = vec![
             TrayRegistryRecord {
-                guid: None,
                 uid: Some(420),
                 exe_path: huorong_exe.to_string(),
                 initial_tip: "火绒U盘防护".to_string(),
+                ..Default::default()
             },
             TrayRegistryRecord {
-                guid: None,
                 uid: Some(421),
+                promoted: Some(0),
                 exe_path: huorong_exe.to_string(),
                 initial_tip: "火绒安全软件".to_string(),
+                ..Default::default()
             },
             TrayRegistryRecord {
                 guid: guid_string_to_memory_bytes("{FBED1924-0F0E-4AE6-87D3-246DCD41EEE1}"),
-                uid: None,
                 exe_path: r"C:\Program Files\Tailscale\tailscale-ipn.exe".to_string(),
-                initial_tip: String::new(),
+                ..Default::default()
             },
         ];
         let main_hr = match_tray_registry_record(&records, None, huorong_exe, 421).unwrap();
         assert_eq!(main_hr.initial_tip, "火绒安全软件");
+        assert_eq!(main_hr.promoted, Some(0));
         let usb_hr = match_tray_registry_record(&records, None, huorong_exe, 420).unwrap();
         assert_eq!(usb_hr.initial_tip, "火绒U盘防护");
+        assert_eq!(usb_hr.promoted, None);
         // Wrong UID on a multi-icon app must not silently take another icon's name.
         let unknown_id = match_tray_registry_record(&records, None, huorong_exe, 999);
         assert!(unknown_id.is_none());
@@ -2339,6 +2881,119 @@ mod tests {
             first_nonempty_line("火绒安全软件\n版本号：6.0.9.5\n病毒库：2026-05-02"),
             "火绒安全软件"
         );
+    }
+
+    #[test]
+    fn promoted_dword_registry_roundtrip_and_unset_default() {
+        use windows::Win32::System::Registry::{
+            HKEY_CURRENT_USER, KEY_WRITE, REG_OPTION_NON_VOLATILE, RegCreateKeyExW, RegDeleteTreeW,
+        };
+        let root = format!(
+            r"Software\WinShell-RS-Test\TrayPromoted{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis())
+                .unwrap_or(0)
+        );
+        let root_w: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut root_h = HKEY::default();
+        let rc = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                PCWSTR(root_w.as_ptr()),
+                None,
+                None,
+                REG_OPTION_NON_VOLATILE,
+                KEY_WRITE,
+                None,
+                &mut root_h,
+                None,
+            )
+        };
+        assert_eq!(rc, ERROR_SUCCESS);
+        let _root_guard = RegistryKeyGuard(root_h);
+
+        let ts_guid_str = "{FBED1924-0F0E-4AE6-87D3-246DCD41EEE1}";
+        let ts_guid = guid_string_to_memory_bytes(ts_guid_str);
+        let ts_exe = r"C:\Program Files\Tailscale\tailscale-ipn.exe";
+        // Child "111": Tailscale-like record with GUID and NO IsPromoted value.
+        for (name, guid_opt, is_promoted_init) in [
+            ("111", Some(ts_guid_str), None),
+            ("222", Some("{AAAAAAAA-1111-2222-3333-BBBBBBBBBBBB}"), Some(1u32)),
+        ] {
+            let sub = format!("{root}\\{name}");
+            let sub_w: Vec<u16> = sub.encode_utf16().chain(std::iter::once(0)).collect();
+            let mut h = HKEY::default();
+            assert_eq!(
+                unsafe {
+                    RegCreateKeyExW(
+                        HKEY_CURRENT_USER,
+                        PCWSTR(sub_w.as_ptr()),
+                        None,
+                        None,
+                        REG_OPTION_NON_VOLATILE,
+                        KEY_WRITE,
+                        None,
+                        &mut h,
+                        None,
+                    )
+                },
+                ERROR_SUCCESS
+            );
+            let g = RegistryKeyGuard(h);
+            let set_str = |k: HKEY, nm: &str, val: &str| {
+                let nm_w: Vec<u16> = nm.encode_utf16().chain(std::iter::once(0)).collect();
+                let v_w: Vec<u16> = val.encode_utf16().chain(std::iter::once(0)).collect();
+                let bytes = unsafe {
+                    std::slice::from_raw_parts(v_w.as_ptr() as *const u8, v_w.len() * 2)
+                };
+                assert_eq!(
+                    unsafe { RegSetValueExW(k, PCWSTR(nm_w.as_ptr()), None, REG_SZ, Some(bytes)) },
+                    ERROR_SUCCESS
+                );
+            };
+            set_str(g.0, "IconGuid", guid_opt.unwrap());
+            set_str(g.0, "ExecutablePath", ts_exe);
+            if let Some(p) = is_promoted_init {
+                let nm_w: Vec<u16> = "IsPromoted".encode_utf16().chain(std::iter::once(0)).collect();
+                let bytes = unsafe { std::slice::from_raw_parts(&p as *const u32 as *const u8, 4) };
+                assert_eq!(
+                    unsafe {
+                        RegSetValueExW(g.0, PCWSTR(nm_w.as_ptr()), None, REG_DWORD, Some(bytes))
+                    },
+                    ERROR_SUCCESS
+                );
+            }
+        }
+
+        // 1. Tailscale-like record without IsPromoted -> None (native Win11 keeps it in overflow).
+        let records = load_notify_icon_records_from_key(&root);
+        let ts_rec = match_tray_registry_record(&records, ts_guid, "", 0).unwrap();
+        assert_eq!(ts_rec.promoted, None);
+        assert!(!ts_rec.promoted.map(|v| v != 0).unwrap_or(false));
+
+        // 2. Record with explicit IsPromoted=1 -> Some(1); write 0 -> Some(0); write 1 -> Some(1).
+        let g2 = guid_string_to_memory_bytes("{AAAAAAAA-1111-2222-3333-BBBBBBBBBBBB}");
+        let rec2 = match_tray_registry_record(&records, g2, "", 0).unwrap();
+        assert_eq!(rec2.promoted, Some(1u32));
+        let sub222 = format!("{root}\\222");
+        assert!(write_promoted_dword(&sub222, false));
+        let reread = load_notify_icon_records_from_key(&root);
+        assert_eq!(
+            match_tray_registry_record(&reread, g2, "", 0).unwrap().promoted,
+            Some(0u32)
+        );
+        assert!(write_promoted_dword(&sub222, true));
+        let reread2 = load_notify_icon_records_from_key(&root);
+        assert_eq!(
+            match_tray_registry_record(&reread2, g2, "", 0).unwrap().promoted,
+            Some(1u32)
+        );
+        // Never creates missing subkeys.
+        assert!(!write_promoted_dword(&format!("{root}\\999"), true));
+
+        let del_w: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe { let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(del_w.as_ptr())); };
     }
 
     #[test]
@@ -2732,7 +3387,7 @@ mod tests {
     }
 
     #[test]
-    fn tray_get_rect_query_resolves_matching_icon_and_click_anchor() {
+    fn tray_get_rect_query_resolves_matching_icon_and_tray_fallback() {
         let owner = 0x1234_ABCDusize;
         let id = 0x55AAu32;
         let entry = TrayIconEntry {
@@ -2744,7 +3399,63 @@ mod tests {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(entry);
+        shared_tray_fallback_rect()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         remember_tray_click_anchor(owner, id, 500, 700);
+        register_tray_fallback_slot_rect((1600, 1032, 1632, 1080));
+        let mut payload = [0u8; 40];
+        payload[0..4].copy_from_slice(&TRAY_NOTIFY_SIGNATURE.to_le_bytes());
+        payload[4..8].copy_from_slice(&2u32.to_le_bytes());
+        payload[8..12].copy_from_slice(&32u32.to_le_bytes());
+        payload[16..20].copy_from_slice(&(owner as u32).to_le_bytes());
+        payload[20..24].copy_from_slice(&id.to_le_bytes());
+        // Never returns stale click anchors like (488, 688); falls back to the tray anchor.
+        assert_eq!(
+            handle_tray_get_rect_query(&payload) as u32,
+            pack_rect_pair(32, 48) as u32
+        );
+        payload[4..8].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(
+            handle_tray_get_rect_query(&payload) as u32,
+            pack_rect_pair(1600, 1032) as u32
+        );
+        // Unknown identity must fail so shell32 returns E_FAIL instead of a bogus rect.
+        payload[20..24].copy_from_slice(&0x7777u32.to_le_bytes());
+        assert_eq!(handle_tray_get_rect_query(&payload), 0);
+        shared_icons()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|item| !(item.owner_hwnd == owner && item.id == id));
+        shared_tray_click_anchors()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(owner as u32, id));
+        shared_tray_fallback_rect()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+    }
+
+    #[test]
+    fn tray_get_rect_prefers_fixed_slot_rect_over_drifted_anchors() {
+        let owner = 0x2345_BCDEusize;
+        let id = 0x66BBu32;
+        let entry = TrayIconEntry {
+            owner_hwnd: owner,
+            id,
+            ..click_test_entry(owner as isize, 0)
+        };
+        shared_icons()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(entry);
+        remember_tray_click_anchor(owner, id, 500, 700);
+        // Fixed slot rect near the bottom-right taskbar tray.
+        register_tray_slot_rect(owner, id, (2214, 1392, 2246, 1440));
+        assert_eq!(tray_slot_rect(owner, id), Some((2214, 1392, 2246, 1440)));
+
         let mut payload = [0u8; 40];
         payload[0..4].copy_from_slice(&TRAY_NOTIFY_SIGNATURE.to_le_bytes());
         payload[4..8].copy_from_slice(&2u32.to_le_bytes());
@@ -2753,16 +3464,30 @@ mod tests {
         payload[20..24].copy_from_slice(&id.to_le_bytes());
         assert_eq!(
             handle_tray_get_rect_query(&payload) as u32,
-            pack_rect_pair(24, 24) as u32
+            pack_rect_pair(32, 48) as u32
         );
         payload[4..8].copy_from_slice(&1u32.to_le_bytes());
         assert_eq!(
             handle_tray_get_rect_query(&payload) as u32,
-            pack_rect_pair(488, 688) as u32
+            pack_rect_pair(2214, 1392) as u32
         );
-        // Unknown identity must fail so shell32 returns E_FAIL instead of a bogus rect.
-        payload[20..24].copy_from_slice(&0x7777u32.to_le_bytes());
-        assert_eq!(handle_tray_get_rect_query(&payload), 0);
+        // Even if a click or stray anchor write records a far-away point (e.g.
+        // upper-left screen area), Shell_NotifyIconGetRect keeps returning the
+        // stable icon slot rect so hover popups never chase the cursor away.
+        remember_tray_click_anchor(owner, id, 512, 405);
+        payload[4..8].copy_from_slice(&2u32.to_le_bytes());
+        assert_eq!(
+            handle_tray_get_rect_query(&payload) as u32,
+            pack_rect_pair(32, 48) as u32
+        );
+        payload[4..8].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(
+            handle_tray_get_rect_query(&payload) as u32,
+            pack_rect_pair(2214, 1392) as u32
+        );
+
+        forget_tray_slot_rect(owner, id);
+        assert_eq!(tray_slot_rect(owner, id), None);
         shared_icons()
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -3105,5 +3830,94 @@ mod tests {
         let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::UnregisterClassW(
             windows::core::PCWSTR(class_name.as_ptr()), Some(HINSTANCE(hinstance.0)),
         ) };
+    }
+
+    #[test]
+    fn appbar_get_taskbar_pos_parses_wire_and_fills_only_taskbar_fields() {
+        let mut wire = [0u8; 64];
+        wire[0..4].copy_from_slice(&40u32.to_le_bytes()); // cbSize
+        wire[4..8].copy_from_slice(&0x1234u32.to_le_bytes()); // caller hwnd
+        wire[8..12].copy_from_slice(&0x8001u32.to_le_bytes()); // callback
+        wire[40..44].copy_from_slice(&5u32.to_le_bytes()); // ABM_GETTASKBARPOS
+        wire[48..50].copy_from_slice(&0x0042u16.to_le_bytes()); // global atom
+        assert_eq!(parse_appbar_query(&wire), Some((5, 0x0042)));
+        assert_eq!(parse_appbar_query(&wire[..63]), None);
+
+        let geometry = TrayTaskbarGeometry {
+            edge: 3,
+            left: 0,
+            top: 1032,
+            right: 1920,
+            bottom: 1080,
+        };
+        let mut payload = [0xAAu8; 40];
+        assert!(write_appbar_get_taskbar_pos(&mut payload, &geometry));
+        // Only uEdge (offset 12) and rc (offset 16..32) are overwritten; the
+        // caller's hwnd/callback/lParam fields stay untouched.
+        assert_eq!(&payload[0..12], &[0xAAu8; 12]);
+        assert_eq!(u32::from_le_bytes(payload[12..16].try_into().unwrap()), 3);
+        assert_eq!(i32::from_le_bytes(payload[16..20].try_into().unwrap()), 0);
+        assert_eq!(i32::from_le_bytes(payload[20..24].try_into().unwrap()), 1032);
+        assert_eq!(i32::from_le_bytes(payload[24..28].try_into().unwrap()), 1920);
+        assert_eq!(i32::from_le_bytes(payload[28..32].try_into().unwrap()), 1080);
+        assert_eq!(&payload[32..40], &[0xAAu8; 8]);
+        let mut too_small = [0u8; 31];
+        assert!(!write_appbar_get_taskbar_pos(&mut too_small, &geometry));
+    }
+
+    #[test]
+    fn cached_icon_snapshot_requires_valid_png() {
+        assert!(!valid_tray_png_snapshot(b""));
+        assert!(!valid_tray_png_snapshot(b"\x89PNG\r\n\x1a\nnot-a-png-at-all"));
+        // Minimal synthetic PNG marker sequence with signature + IHDR + IEND.
+        let mut png = Vec::new();
+        png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
+        png.extend_from_slice(&[0, 0, 0, 13]);
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&[0u8; 20]);
+        png.extend_from_slice(b"IEND");
+        assert!(valid_tray_png_snapshot(&png));
+        png[12] = b'X';
+        assert!(!valid_tray_png_snapshot(&png));
+    }
+
+    #[test]
+    fn guid_icon_with_zero_hicon_never_renders_blank() {
+        const GUID: [u8; 16] = [
+            0x24, 0xed, 0x19, 0xfb, 0x0e, 0x0f, 0xe6, 0x4a, 0x87, 0xd3, 0x24, 0x6d, 0xcd, 0x41,
+            0xee, 0xe1,
+        ];
+        let mut icons = Vec::new();
+        let mut add = parse_tray_notify(&build_payload(
+            NIM_ADD,
+            0x70,
+            0,
+            NIF_MESSAGE | NIF_STATE | NIF_GUID,
+            0x9002,
+            "",
+            0,
+        ))
+        .unwrap();
+        add.guid = GUID;
+        add.state_mask = NIS_HIDDEN;
+        add.state = NIS_HIDDEN;
+        assert!(apply_tray_event(&mut icons, &add, None));
+        assert_eq!(icons[0].guid, Some(GUID));
+        assert!(!icons[0].icon_blank);
+        // Even if a later NIM_MODIFY carries NIF_ICON with hIcon = 0, a GUID
+        // entry is never blanked out (Tailscale/walk icon-protocol behavior).
+        let mut modify = parse_tray_notify(&build_payload(
+            NIM_MODIFY,
+            0x70,
+            0,
+            NIF_ICON,
+            0x9002,
+            "",
+            0,
+        ))
+        .unwrap();
+        modify.guid = GUID;
+        assert!(apply_tray_event(&mut icons, &modify, None));
+        assert!(!icons[0].icon_blank);
     }
 }

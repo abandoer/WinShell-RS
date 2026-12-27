@@ -1557,6 +1557,7 @@ struct SettingsApp {
     taskbar_combine_secondary: TaskbarButtonCombineMode,
     tray_snapshot: Vec<crate::library::TrayIconSnapshotEntry>,
     tray_visible_keys: HashSet<String>,
+    tray_hidden_keys: HashSet<String>,
     game_mode: bool,
     wallpaper: Option<Arc<Image>>,
     themes: Vec<ThemePreset>,
@@ -1684,6 +1685,7 @@ impl SettingsApp {
         let clock_text = Self::format_local_now();
         let tray_snapshot = crate::library::load_tray_snapshot();
         let tray_visible_keys = crate::library::load_tray_visible();
+        let tray_hidden_keys = crate::library::load_tray_hidden();
         let extra = extra::ExtraState::quick();
         let focus_handle = cx.focus_handle();
         let _clock_task = cx.spawn(async move |this, cx| {
@@ -1701,9 +1703,14 @@ impl SettingsApp {
                     if this.page == SettingsPage::OtherTrayIcons {
                         let snapshot = crate::library::load_tray_snapshot();
                         let visible = crate::library::load_tray_visible();
-                        if snapshot != this.tray_snapshot || visible != this.tray_visible_keys {
+                        let hidden = crate::library::load_tray_hidden();
+                        if snapshot != this.tray_snapshot
+                            || visible != this.tray_visible_keys
+                            || hidden != this.tray_hidden_keys
+                        {
                             this.tray_snapshot = snapshot;
                             this.tray_visible_keys = visible;
+                            this.tray_hidden_keys = hidden;
                             changed = true;
                         }
                         if changed {
@@ -1826,6 +1833,7 @@ impl SettingsApp {
             taskbar_combine_secondary,
             tray_snapshot,
             tray_visible_keys,
+            tray_hidden_keys,
             game_mode,
             wallpaper: None,
             themes,
@@ -3889,17 +3897,17 @@ impl SettingsApp {
     /// Persists the same tray-visible keys the host reads every second and uses
     /// for both the taskbar tray and the overflow flyout. Inserting a key pins the
     /// icon to the taskbar; removing it moves the icon back into overflow.
-    fn toggle_other_tray_icon(&mut self, key: String, label: String, cx: &mut Context<Self>) {
-        let mut visible = crate::library::load_tray_visible();
-        let now_visible = if visible.contains(&key) {
-            visible.remove(&key);
-            false
-        } else {
-            visible.insert(key.clone());
-            true
-        };
-        let saved = crate::library::save_tray_visible(&visible);
-        self.tray_visible_keys = visible;
+    fn toggle_other_tray_icon(
+        &mut self,
+        key: String,
+        label: String,
+        currently_visible: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let now_visible = !currently_visible;
+        let (_, saved) = crate::library::set_tray_icon_visibility(&key, now_visible);
+        self.tray_visible_keys = crate::library::load_tray_visible();
+        self.tray_hidden_keys = crate::library::load_tray_hidden();
         settings_log(&format!(
             "toggle=tray-icon key={key} visible={now_visible} saved={saved}"
         ));
@@ -5538,7 +5546,11 @@ impl SettingsApp {
             );
         } else {
             for (index, entry) in self.tray_snapshot.iter().enumerate() {
-                let visible = self.tray_visible_keys.contains(&entry.key);
+                let visible = crate::library::snapshot_entry_effective_visible(
+                    entry,
+                    &self.tray_visible_keys,
+                    &self.tray_hidden_keys,
+                );
                 let owner_name = std::path::Path::new(&entry.owner)
                     .file_name()
                     .and_then(|name| name.to_str())
@@ -5601,7 +5613,7 @@ impl SettingsApp {
                             .text_size(px(11.0))
                             .text_color(if visible { rgb(0xffffff) } else { text })
                             .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                this.toggle_other_tray_icon(key.clone(), click_label.clone(), cx);
+                                this.toggle_other_tray_icon(key.clone(), click_label.clone(), visible, cx);
                             }))
                             .child(if visible { "开" } else { "关" }),
                     );
