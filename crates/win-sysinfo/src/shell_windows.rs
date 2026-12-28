@@ -376,6 +376,75 @@ pub struct ShellWindow {
     pub monitor: ScreenRect,
 }
 
+/// Identifies which single-exe GUI mode owns a window, based on the fixed
+/// window titles used by Files, Task Manager, Settings and Island.
+pub fn shell_window_mode(window: &ShellWindow) -> Option<&'static str> {
+    let is_shell_exe = window
+        .exe_path
+        .as_ref()
+        .and_then(|path| path.file_name())
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case("win-shell.exe"));
+    if !is_shell_exe {
+        return None;
+    }
+    let title = window.title.trim();
+    if title == "任务管理器" {
+        Some("taskmgr")
+    } else if title == "设置" {
+        Some("settings")
+    } else if title == "WinShellIsland" {
+        Some("island")
+    } else if title.contains("文件资源管理器") || title == "打开方式" {
+        Some("files")
+    } else {
+        None
+    }
+}
+
+/// Command-line arguments stored in a pinned shortcut for a single-exe mode.
+pub fn shell_mode_shortcut_arguments(mode: &str) -> Option<&'static str> {
+    match mode {
+        "files" => Some("files"),
+        "taskmgr" => Some("taskmgr"),
+        "settings" => Some("host --settings"),
+        "island" => Some("island"),
+        _ => None,
+    }
+}
+
+/// Maps pinned-shortcut arguments back to a single-exe window mode.
+pub fn shell_mode_from_shortcut_arguments(arguments: &str) -> Option<&'static str> {
+    let tokens: Vec<String> = arguments
+        .split_whitespace()
+        .map(|token| token.trim_matches('"').to_ascii_lowercase())
+        .collect();
+    match tokens.first().map(String::as_str) {
+        Some("files") => Some("files"),
+        Some("taskmgr") => Some("taskmgr"),
+        Some("island") => Some("island"),
+        Some("host") if tokens.iter().any(|token| token == "--settings") => Some("settings"),
+        _ => None,
+    }
+}
+
+/// Taskbar grouping key for an application window. Under the single-exe
+/// layout every WinShell GUI shares `win-shell.exe`; separate its modes by
+/// their fixed window title so Task Manager, Settings and Files keep their own
+/// taskbar buttons and hover previews instead of merging into one group.
+pub fn taskbar_group_key(window: &ShellWindow) -> String {
+    let base = window
+        .exe_path
+        .as_ref()
+        .map(|path| path.to_string_lossy().to_ascii_lowercase())
+        .filter(|key| !key.is_empty())
+        .unwrap_or_else(|| format!("pid:{}", window.pid));
+    match shell_window_mode(window) {
+        Some(mode) => format!("{base}#{mode}"),
+        None => base,
+    }
+}
+
 /// Full bounds of the monitor nearest to a top-level window. Minimized windows
 /// still resolve to their restore monitor via `MONITOR_DEFAULTTONEAREST`.
 pub fn window_monitor_rect(hwnd: isize) -> ScreenRect {
@@ -1167,6 +1236,7 @@ pub fn set_own_window_no_activate(hwnd: isize) -> Result<(), u32> {
 pub fn end_task_for_window(hwnd: isize) -> Result<String, String> {
     const PROTECTED_IMAGES: &[&str] = &[
         "explorer.exe",
+        "win-shell.exe",
         "win-shell-host.exe",
         "win-shell-watchdog.exe",
         "win-shell-launcher.exe",
@@ -2272,5 +2342,50 @@ mod tests {
             WS_EX_NOACTIVATE.0,
             false
         ));
+    }
+
+    fn taskbar_window(exe: &str, title: &str) -> ShellWindow {
+        ShellWindow {
+            hwnd: 1,
+            pid: 42,
+            title: title.to_string(),
+            class_name: "Zed::Window".to_string(),
+            minimized: false,
+            foreground: false,
+            exe_path: Some(PathBuf::from(exe)),
+            monitor: ScreenRect::default(),
+        }
+    }
+
+    #[test]
+    fn taskbar_group_key_separates_single_exe_gui_modes() {
+        let exe = r"C:\Apps\WinShell\win-shell.exe";
+        let files = taskbar_group_key(&taskbar_window(exe, "文件资源管理器"));
+        let taskmgr = taskbar_group_key(&taskbar_window(exe, "任务管理器"));
+        let settings = taskbar_group_key(&taskbar_window(exe, "设置"));
+        let island = taskbar_group_key(&taskbar_window(exe, "WinShellIsland"));
+        assert_ne!(files, taskmgr);
+        assert_ne!(taskmgr, settings);
+        assert_ne!(files, settings);
+        assert_ne!(settings, island);
+        assert_eq!(
+            taskbar_group_key(&taskbar_window(exe, "任务管理器")),
+            taskbar_group_key(&taskbar_window(exe, "任务管理器")),
+            "two windows of the same mode stay grouped"
+        );
+        let notepad_a = taskbar_group_key(&taskbar_window(r"C:\Windows\notepad.exe", "a"));
+        let notepad_b = taskbar_group_key(&taskbar_window(r"C:\Windows\notepad.exe", "b"));
+        assert_eq!(notepad_a, notepad_b);
+    }
+
+    #[test]
+    fn single_exe_mode_args_round_trip_for_pinned_shortcuts() {
+        for mode in ["files", "taskmgr", "settings", "island"] {
+            let args = shell_mode_shortcut_arguments(mode).expect("known mode");
+            assert_eq!(shell_mode_from_shortcut_arguments(args), Some(mode));
+        }
+        assert_eq!(shell_mode_from_shortcut_arguments(""), None);
+        assert_eq!(shell_mode_from_shortcut_arguments("host"), None);
+        assert_eq!(shell_mode_from_shortcut_arguments("--settings"), None);
     }
 }

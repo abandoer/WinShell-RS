@@ -99,7 +99,14 @@ where
         .iter()
         .map(|file| file.name.as_str())
         .filter(|name| {
-            !(shell_action && matches!(*name, "win-shell-host.exe" | "win-shell-watchdog.exe" | "win-shellhook32.exe"))
+            !(shell_action
+                && matches!(
+                    *name,
+                    "win-shell.exe"
+                        | "win-shell-host.exe"
+                        | "win-shell-watchdog.exe"
+                        | "win-shellhook32.exe"
+                ))
         })
         .collect();
     // Resolve shortcut folders before deleting anything so a folder lookup
@@ -341,13 +348,13 @@ mod tests {
     #[test]
     fn uninstall_removes_only_matching_recorded_files_and_manifest() {
         let dir = temp_dir("basic");
-        let file = dir.join("win-files.exe");
+        let file = dir.join("win-shell.exe");
         fs::write(&file, b"payload").unwrap();
         let manifest: InstallManifest = build_after_install(
             &dir,
             None,
             &[ComponentId::Files],
-            &["win-files.exe".to_string()],
+            &["win-shell.exe".to_string()],
             TakeoverRecord::default(),
         )
         .unwrap();
@@ -362,7 +369,7 @@ mod tests {
             |_, _, _| {},
         )
         .unwrap();
-        assert_eq!(summary.removed_files, vec!["win-files.exe"]);
+        assert_eq!(summary.removed_files, vec!["win-shell.exe"]);
         assert!(summary.skipped_files.is_empty());
         assert!(summary.manifest_removed);
         assert!(summary.dir_removed);
@@ -372,13 +379,13 @@ mod tests {
     #[test]
     fn uninstall_preserves_modified_file() {
         let dir = temp_dir("modified");
-        let file = dir.join("win-files.exe");
+        let file = dir.join("win-shell.exe");
         fs::write(&file, b"payload").unwrap();
         let manifest = build_after_install(
             &dir,
             None,
             &[ComponentId::Files],
-            &["win-files.exe".to_string()],
+            &["win-shell.exe".to_string()],
             TakeoverRecord::default(),
         )
         .unwrap();

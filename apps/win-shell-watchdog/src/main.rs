@@ -1,6 +1,6 @@
 //! Shell host watchdog (P4c).
 //!
-//! Watches a `win-shell-host.exe` process with `OpenProcess` +
+//! Watches a `win-shell.exe host` process with `OpenProcess` +
 //! `WaitForSingleObject`. When the host exits:
 //! * while the crash budget (`--max-restarts`, default 3 within
 //!   `--window-sec`, default 30 s) is not exhausted and `--host-exe` is given,
@@ -51,7 +51,7 @@ const USAGE: &str = "\
 用法:
   win-shell-watchdog --pid <pid> [选项]
 选项:
-  --pid <pid>            要监视的 win-shell-host.exe 进程 PID（必填）
+  --pid <pid>            要监视的 win-shell.exe host 进程 PID（必填）
   --log <path>           日志文件（默认取 WIN_SHELL_WATCHDOG_LOG；都没有则输出到 stdout）
   --exe-dir <dir>        工具所在目录（默认当前 exe 目录）
   --installer <path>     win-shell-install.exe 路径（默认同目录）
@@ -63,7 +63,7 @@ const USAGE: &str = "\
   --no-launch-explorer   恢复成功后不启动资源管理器
   --max-restarts <n>     30 秒窗口内最多重启次数（默认 3；0 表示首次退出即恢复）
   --window-sec <sec>     崩溃统计窗口秒数（默认 30）
-  --host-exe <path>      预算内重启时再次启动的 win-shell-host.exe
+  --host-exe <path>      预算内重启时再次启动的 win-shell.exe
   --host-arg <arg>       追加给重启 host 的参数（可重复）
 说明:
   演练模式不会启动真实 explorer.exe。
@@ -312,7 +312,9 @@ fn active_shell_host_pid() -> Option<u32> {
     // Make sure the window belongs to a replacement WinShell host, not to
     // native Explorer (which can own Shell_TrayWnd after a failed takeover).
     let image = process_image_name(pid)?;
-    if image.eq_ignore_ascii_case("win-shell-host.exe") {
+    if image.eq_ignore_ascii_case("win-shell.exe")
+        || image.eq_ignore_ascii_case("win-shell-host.exe")
+    {
         Some(pid)
     } else {
         None

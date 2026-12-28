@@ -23,7 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallNextHookEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
     DestroyWindow, DispatchMessageW, EnumWindows, FindWindowW, GW_OWNER, GWL_EXSTYLE,
     GetClassNameW, GetCursorPos, GetMessageW, GetWindow, GetWindowLongW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowThreadProcessId, HICON, IDI_APPLICATION, IMAGE_ICON, IsIconic,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HICON, IDI_APPLICATION, IMAGE_ICON, IsIconic,
     IsWindow, IsWindowVisible, LR_DEFAULTSIZE, LR_SHARED, LoadIconW, LoadImageW, MF_SEPARATOR,
     MF_STRING, MSLLHOOKSTRUCT, PostMessageW, RegisterClassW, SW_HIDE, SW_MINIMIZE, SW_RESTORE,
     SW_SHOW, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
@@ -370,8 +370,27 @@ unsafe fn process_exe_name(pid: u32) -> Option<String> {
         .map(|name| name.to_ascii_lowercase())
 }
 
+/// Legacy standalone shell executables; older upgrades may still run them.
 fn is_shell_owned_process(name: &str) -> bool {
     matches!(name, "win-shell-host.exe" | "win-start.exe")
+}
+
+fn is_internal_shell_title(title: &str) -> bool {
+    matches!(title, "开始" | "WinShellIsland")
+        || title.starts_with("WinShellDesktop:")
+        || title.starts_with("WinShellTaskbar:")
+}
+
+fn is_internal_shell_window_title(hwnd: HWND, exe_name: &str) -> bool {
+    if exe_name != crate::WIN_SHELL_EXE {
+        return false;
+    }
+    let mut title = [0u16; 128];
+    let len = unsafe { GetWindowTextW(hwnd, &mut title) };
+    if len <= 0 {
+        return false;
+    }
+    is_internal_shell_title(&String::from_utf16_lossy(&title[..len as usize]))
 }
 
 fn is_shell_window_class(class: &str) -> bool {
@@ -429,7 +448,8 @@ unsafe extern "system" fn collect_minimizable_window(hwnd: HWND, lparam: LPARAM)
             return BOOL(1);
         }
         if let Some(name) = process_exe_name(pid)
-            && is_shell_owned_process(&name)
+            && (is_shell_owned_process(&name)
+                || is_internal_shell_window_title(hwnd, &name))
         {
             return BOOL(1);
         }
@@ -519,10 +539,22 @@ pub fn activate_pinned_slot(slot: u8) -> Result<std::path::PathBuf, u32> {
         && let Ok(current) = std::env::current_exe()
         && let Some(dir) = current.parent()
     {
-        let files = dir.join("win-files.exe");
+        let current_is_multi = current
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case(crate::WIN_SHELL_EXE));
+        let files = if current_is_multi {
+            current.clone()
+        } else {
+            dir.join("win-files.exe")
+        };
         if files.is_file() {
             use std::os::windows::process::CommandExt;
-            std::process::Command::new(&files)
+            let mut command = std::process::Command::new(&files);
+            if current_is_multi {
+                command.arg("files");
+            }
+            command
                 .arg("--this-pc")
                 .creation_flags(0x0800_0000)
                 .spawn()
@@ -1536,5 +1568,16 @@ mod tests {
         let left_small =
             start_logical_origin_on_monitor_for_dock(DockEdge::Left, 0, 0, 1366, 768, 1.0);
         assert_eq!(left_small, (48.0, 0.0));
+    }
+
+    #[test]
+    fn internal_shell_titles_exclude_host_desktop_and_taskbar() {
+        assert!(is_internal_shell_title("WinShellDesktop:0:0"));
+        assert!(is_internal_shell_title("WinShellTaskbar:0:0"));
+        assert!(is_internal_shell_title("开始"));
+        assert!(is_internal_shell_title("WinShellIsland"));
+        assert!(!is_internal_shell_title("文件资源管理器"));
+        assert!(!is_internal_shell_title("任务管理器"));
+        assert!(!is_internal_shell_title("设置"));
     }
 }

@@ -12,8 +12,9 @@ use crate::registry::{Hive, RegValueData};
 pub const FOLDER_VERB_KEY: &str = "OpenInWinShell";
 /// Menu label shown for the folder verb.
 pub const FOLDER_VERB_LABEL: &str = "在 WinShell 中打开";
-pub const OPENER_WIN_FILES: &str = "win-files.exe";
-pub const OPENER_HOST: &str = "win-shell-host.exe";
+pub const OPENER_WIN_SHELL: &str = "win-shell.exe";
+pub const OPENER_WIN_FILES: &str = OPENER_WIN_SHELL;
+pub const OPENER_HOST: &str = OPENER_WIN_SHELL;
 pub const OPENER_LAUNCHER: &str = "win-shell-launcher.exe";
 
 /// Options controlling executable paths embedded in the plan.
@@ -119,14 +120,14 @@ pub fn format_value(value: &RegValueData) -> String {
 /// Targets:
 /// 1. `HKCU\Software\Classes\Directory\shell` + `Folder\shell`: default verb
 ///    switched to `OpenInWinShell` with label and `command` launching
-///    `win-files.exe --path "%1"`.
+///    `win-shell.exe files --path "%1"`.
 /// 2. `HKCU\Software\Classes\Directory\Background\shell\OpenInWinShell`:
-///    right-click in a folder background launches `win-files.exe --path "%V"`.
+///    right-click in a folder background launches `win-shell.exe files --path "%V"`.
 /// 3. `HKCU\Software\Microsoft\Windows\CurrentVersion\Policies\System\Shell`:
-///    per-user shell host executable.
+///    per-user shell host executable (`win-shell.exe`, default host mode).
 /// 4. `HKLM\...\Image File Execution Options\explorer.exe\Debugger`:
-///    `win-shell-launcher.exe` dispatches folder opens to `win-files.exe` and
-///    no-argument/shell invocations to `win-shell-host.exe`.
+///    `win-shell-launcher.exe` dispatches folder opens to `win-shell.exe files`
+///    and no-argument/shell invocations to `win-shell.exe host`.
 pub fn build_plan(options: &PlanOptions) -> Vec<PlannedValue> {
     build_plan_for(options, PlanFeatures::all())
 }
@@ -160,8 +161,8 @@ pub fn build_plan_for(options: &PlanOptions, features: PlanFeatures) -> Vec<Plan
                 hive: Hive::Hkcu,
                 subkey: format!(r"{verb_key}\command"),
                 name: String::new(),
-                data: RegValueData::Sz(format!("{files} --path \"%1\"")),
-                description: format!("{class} 文件夹打开路由到 win-files --path"),
+                data: RegValueData::Sz(format!("{files} files --path \"%1\"")),
+                description: format!("{class} 文件夹打开路由到 win-shell files --path"),
             });
         }
 
@@ -178,8 +179,8 @@ pub fn build_plan_for(options: &PlanOptions, features: PlanFeatures) -> Vec<Plan
             hive: Hive::Hkcu,
             subkey: format!(r"{background_verb}\command"),
             name: String::new(),
-            data: RegValueData::Sz(format!("{files} --path \"%V\"")),
-            description: "文件夹空白处右键打开路由到 win-files --path".to_string(),
+            data: RegValueData::Sz(format!("{files} files --path \"%V\"")),
+            description: "文件夹空白处右键打开路由到 win-shell files --path".to_string(),
         });
     }
 
@@ -189,7 +190,7 @@ pub fn build_plan_for(options: &PlanOptions, features: PlanFeatures) -> Vec<Plan
             subkey: r"Software\Microsoft\Windows\CurrentVersion\Policies\System".to_string(),
             name: "Shell".to_string(),
             data: RegValueData::Sz(host),
-            description: "当前用户登录 Shell 切换为 win-shell-host.exe".to_string(),
+            description: "当前用户登录 Shell 切换为 win-shell.exe（默认 host 模式）".to_string(),
         });
 
         if features.explorer_ifeo {
@@ -226,18 +227,12 @@ pub fn plan_warnings_for(options: &PlanOptions, features: PlanFeatures) -> Vec<S
         names.push(OPENER_WIN_FILES);
     }
     if features.shell {
-        // The launcher routes folder opens to win-files and shell starts to
-        // win-shell-host, and the host in turn starts win-start. Without the
-        // explorer IFEO entry the launcher is not required for shell startup.
+        // All GUI modes now share win-shell.exe; the launcher only routes
+        // explorer.exe invocations into that single binary.
         let candidates: &[&str] = if features.explorer_ifeo {
-            &[
-                OPENER_WIN_FILES,
-                OPENER_HOST,
-                OPENER_LAUNCHER,
-                "win-start.exe",
-            ]
+            &[OPENER_WIN_SHELL, OPENER_LAUNCHER]
         } else {
-            &[OPENER_WIN_FILES, OPENER_HOST, "win-start.exe"]
+            &[OPENER_WIN_SHELL]
         };
         for &name in candidates {
             if !names.contains(&name) {
@@ -282,7 +277,7 @@ mod tests {
         assert_eq!(
             dir_command.data,
             RegValueData::Sz(
-                r#""C:\Program Files\Win Shell\win-files.exe" --path "%1""#.to_string()
+                r#""C:\Program Files\Win Shell\win-shell.exe" files --path "%1""#.to_string()
             )
         );
         let folder_command = find(
@@ -305,7 +300,7 @@ mod tests {
         );
         assert_eq!(
             shell.data,
-            RegValueData::Sz(r#""C:\Program Files\Win Shell\win-shell-host.exe""#.to_string())
+            RegValueData::Sz(r#""C:\Program Files\Win Shell\win-shell.exe""#.to_string())
         );
         let ifeo = find(
             Hive::Hklm,
@@ -354,12 +349,12 @@ mod tests {
     fn warnings_flag_missing_executables() {
         let options = PlanOptions::new(r"C:\definitely-missing-win-shell-rs-dir");
         let warnings = plan_warnings(&options);
-        assert_eq!(warnings.len(), 4);
-        assert!(warnings[0].contains("win-files.exe"));
-        assert!(warnings.iter().any(|line| line.contains("win-start.exe")));
-        // File-manager-only takeover must not demand shell host/launcher files.
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings[0].contains("win-shell.exe"));
+        assert!(warnings.iter().any(|line| line.contains("win-shell-launcher.exe")));
+        // File-manager-only takeover must not demand shell/launcher files.
         let files_only = plan_warnings_for(&options, PlanFeatures::file_manager_only());
         assert_eq!(files_only.len(), 1);
-        assert!(files_only[0].contains("win-files.exe"));
+        assert!(files_only[0].contains("win-shell.exe"));
     }
 }

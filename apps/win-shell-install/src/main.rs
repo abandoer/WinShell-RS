@@ -45,7 +45,7 @@ const USAGE: &str = "\
   --exe-dir <dir>       目标 exe 所在目录（默认当前可执行文件所在目录）
 安全说明:
   未指定 --confirm-production 时，真实生产安装/恢复会被拒绝；生产 install 需要管理员权限（写 HKLM IFEO）。
-  生产 install 前会检查 win-files.exe / win-shell-host.exe / win-shell-launcher.exe 均存在，并先写完整备份。";
+  生产 install 前会检查 win-shell.exe / win-shell-launcher.exe 均存在，并先写完整备份。";
 
 fn usage_error(message: &str) -> i32 {
     eprintln!("错误：{message}");

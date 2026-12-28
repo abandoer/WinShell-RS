@@ -106,10 +106,10 @@ win-installer.exe --uninstall [--components <列表>] [--dir <目录>]\n        
 win-installer.exe --list                              列出可用组件与嵌入状态\n  \
 win-installer.exe --help                              显示本帮助\n\n\
 组件列表（用英文逗号分隔，也可用 all）：\n\
-  files     文件资源管理器（win-files）\n\
-  taskmgr   任务管理器（win-taskmgr）\n\
-  start     开始菜单（win-start）\n\
-  host      桌面与任务栏外壳（自动包含文件资源管理器和开始菜单）\n\
+  files     文件资源管理器（win-shell.exe files）\n\
+  taskmgr   任务管理器（win-shell.exe taskmgr）\n\
+  start     开始菜单（win-shell.exe start）\n\
+  host      桌面与任务栏外壳（win-shell.exe host，自动包含文件资源管理器和开始菜单）\n\
   tools     高级接管与恢复工具（仅复制文件，不修改系统设置）\n\n\
 安装选项：\n\
   --dir <目录>            安装目录（默认 %LOCALAPPDATA%\\Programs\\WinShell-RS）\n\
@@ -229,10 +229,14 @@ fn run_cli(args: &[String]) -> Option<i32> {
         return Some(0);
     }
     if args.iter().any(|arg| arg == "--list") {
+        let expected_files: std::collections::BTreeSet<&str> = ALL_COMPONENTS
+            .iter()
+            .flat_map(|id| id.files().iter().copied())
+            .collect();
         println!(
             "嵌入 payload：{}/{} 个文件",
             payload::payload_count(),
-            components::FILE_ORDER.len()
+            expected_files.len()
         );
         for id in ALL_COMPONENTS {
             let mark = if payload::has_payload(id.files()[0]) {

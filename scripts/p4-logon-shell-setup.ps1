@@ -10,9 +10,9 @@
   请求 UAC 提权（同一用户 HKCU 不变）。
 
   重新登录后，计划任务（Highest）会自动：
-    1) 记录 win-shell-host 是否作为登录 Shell 启动并截屏；
+    1) 记录 win-shell 是否作为登录 Shell 启动并截屏；
     2) 恢复原 HKCU Shell 状态（含原 System 键是否存在；原不存在则删除空键）；
-    3) 结束 win-shell-host 并启动 %WINDIR%\explorer.exe；
+    3) 结束 win-shell 并启动 %WINDIR%\explorer.exe；
     4) 截屏并验证 Shell_TrayWnd，写 target\p4-real-logon.log（PASS/FAIL），删除计划任务。
   如果登录后没有自动恢复，可按 Ctrl+Shift+Esc 打开任务管理器 → 运行新任务：
     powershell -NoProfile -ExecutionPolicy Bypass -File "<repo>\scripts\p4-logon-shell-setup.ps1" -RestoreOnly
@@ -47,7 +47,7 @@ if (-not (Test-IsAdmin)) {
 }
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
-$hostExe = Join-Path $repoRoot 'target\debug\win-shell-host.exe'
+$hostExe = Join-Path $repoRoot 'target\debug\win-shell.exe'
 $stateDir = Join-Path $env:LOCALAPPDATA 'win-shell-rs'
 $backupFile = Join-Path $stateDir 'policies-shell-backup.txt'
 $repoFile = Join-Path $stateDir 'p4-logon-repo.txt'
@@ -99,7 +99,7 @@ if ($RestoreOnly) {
 }
 
 if (-not (Test-Path -LiteralPath $hostExe)) {
-    throw "未找到 $hostExe；请先构建 win-shell-host（scripts\cargo.ps1 build -p win-shell-host）。未做任何修改。"
+    throw "未找到 $hostExe；请先构建 win-shell（scripts\cargo.ps1 build -p win-shell）。未做任何修改。"
 }
 if (-not (Test-Path -LiteralPath $verifySrc)) {
     throw "未找到 $verifySrc；未做任何修改。"

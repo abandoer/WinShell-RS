@@ -4,6 +4,13 @@
 //! that can be decided from strings, paths and clock values lives here so it is
 //! covered by fast unit tests on any machine.
 
+#[path = "main.rs"]
+mod app;
+
+pub fn run() {
+    app::run()
+}
+
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::path::{Path, PathBuf};

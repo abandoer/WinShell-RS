@@ -2,18 +2,18 @@
 //! ever spawning a second `explorer.exe`.
 //!
 //! * Bare `explorer.exe` / shell-only switches open the WinShell host desktop
-//!   (`win-shell-host.exe`), matching the production Shell entry.
-//! * Folder paths open `win-files.exe --path <dir>`.
+//!   (`win-shell.exe host`), matching the production Shell entry.
+//! * Folder paths open `win-shell.exe files --path <dir>`.
 //! * Known namespace folders (`shell:RecycleBinFolder`, This PC) open the
-//!   matching `win-files` special view.
+//!   matching `win-shell.exe files` special view.
 //! * URLs (`http:`, `https:`, `microsoft-edge:`, `ms-settings:`, ...), files
 //!   (`.html`, `.url`, `.lnk`, documents, executables) and other shell namespace
 //!   items (`shell:AppsFolder`, `shell:AppsFolder\<AUMID>`, `::{CLSID}`) are
 //!   opened through `ShellExecuteExW` with their **default** verb (`lpVerb=NULL`)
 //!   and no DDEWAIT so Windows hands them to the registered default app (for
 //!   example the user's default browser) instead of misrouting URLs into
-//!   `win-files --path` (which filtered non-directories out and opened This PC)
-//!   or dropping `shell:` targets by passing no arguments to `win-shell-host`.
+//!   `win-shell.exe files --path` (which filtered non-directories out and opened This PC)
+//!   or dropping `shell:` targets by passing no arguments to `win-shell.exe host`.
 
 #![cfg(windows)]
 #![cfg_attr(not(test), windows_subsystem = "windows")]
@@ -488,6 +488,7 @@ fn attach_parent_console() {
 }
 
 fn main() {
+    const APP_EXE: &str = "win-shell.exe";
     #[cfg(not(test))]
     attach_parent_console();
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -498,15 +499,19 @@ fn main() {
     if dry_run {
         match &route {
             Route::Host { reason } => {
-                let exe = resolve_exe(&dir, "win-shell-host.exe");
+                let exe = resolve_exe(&dir, APP_EXE);
                 println!(
-                    "route=host reason={reason} exe=\"{}\" dry_run=true",
+                    "route=host reason={reason} exe=\"{}\" mode=host dry_run=true",
                     exe.display()
                 );
             }
             Route::Files { path } => {
-                let exe = resolve_exe(&dir, "win-files.exe");
-                let extra = vec!["--path".to_string(), path.display().to_string()];
+                let exe = resolve_exe(&dir, APP_EXE);
+                let extra = vec![
+                    "files".to_string(),
+                    "--path".to_string(),
+                    path.display().to_string(),
+                ];
                 println!(
                     "route=files reason=folder_target exe=\"{}\" cmd=\"{}\" dry_run=true",
                     exe.display(),
@@ -514,9 +519,9 @@ fn main() {
                 );
             }
             Route::FilesSpecial { flag } => {
-                let exe = resolve_exe(&dir, "win-files.exe");
+                let exe = resolve_exe(&dir, APP_EXE);
                 println!(
-                    "route=files_special flag={flag} exe=\"{}\" dry_run=true",
+                    "route=files_special flag={flag} exe=\"{}\" mode=files dry_run=true",
                     exe.display()
                 );
             }
@@ -539,17 +544,22 @@ fn main() {
     ));
     match &route {
         Route::Host { .. } => {
-            let exe = resolve_exe(&dir, "win-shell-host.exe");
-            let _ = spawn_hidden(&exe, &[]);
+            let exe = resolve_exe(&dir, APP_EXE);
+            let args = vec!["host".to_string()];
+            let _ = spawn_hidden(&exe, &args);
         }
         Route::Files { path } => {
-            let exe = resolve_exe(&dir, "win-files.exe");
-            let extra = vec!["--path".to_string(), path.display().to_string()];
+            let exe = resolve_exe(&dir, APP_EXE);
+            let extra = vec![
+                "files".to_string(),
+                "--path".to_string(),
+                path.display().to_string(),
+            ];
             let _ = spawn_hidden(&exe, &extra);
         }
         Route::FilesSpecial { flag } => {
-            let exe = resolve_exe(&dir, "win-files.exe");
-            let extra = vec![(*flag).to_string()];
+            let exe = resolve_exe(&dir, APP_EXE);
+            let extra = vec!["files".to_string(), (*flag).to_string()];
             let _ = spawn_hidden(&exe, &extra);
         }
         Route::OpenDefault { target, reason } => {
@@ -621,7 +631,7 @@ mod tests {
             Route::FilesSpecial { flag: "--this-pc" }
         );
         // UWP app activation inside shell:AppsFolder must NOT drop the target
-        // and spawn a bare win-shell-host process.
+        // and spawn a bare win-shell host process.
         assert_eq!(
             decide_route(&s(&[
                 "explorer.exe",

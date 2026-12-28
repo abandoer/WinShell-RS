@@ -54,7 +54,7 @@ pub fn spawn_hotkey_thread() {
             VK_SNAPSHOT.0 as u32,
         )
         .is_ok();
-        win_island::log_line(&format!(
+        crate::log_line(&format!(
             "hotkeys alt+space={alt_space} fallback_ctrl_alt_space={fallback} ctrl+printscreen={ctrl_shot} thread={}",
             GetCurrentThreadId()
         ));

@@ -5383,7 +5383,7 @@ dependencies = [
 
 [[package]]
 name = "rc-pp"
-version = "0.2.1"
+version = "0.3.0"
 
 [[package]]
 name = "read-fonts"
@@ -6035,7 +6035,7 @@ dependencies = [
 
 [[package]]
 name = "shader-precompile"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "windows 0.101.0",
 ]
@@ -7495,9 +7495,8 @@ dependencies = [
 
 [[package]]
 name = "win-files"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
- "embed-resource",
  "gpui-kit",
  "win-fs",
  "win-sysinfo",
@@ -7506,7 +7505,7 @@ dependencies = [
 
 [[package]]
 name = "win-fs"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "png",
  "windows 0.101.0",
@@ -7515,7 +7514,7 @@ dependencies = [
 
 [[package]]
 name = "win-installer"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "embed-resource",
  "flate2",
@@ -7526,9 +7525,8 @@ dependencies = [
 
 [[package]]
 name = "win-island"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
- "embed-resource",
  "gpui-kit",
  "png",
  "serde",
@@ -7538,10 +7536,22 @@ dependencies = [
 ]
 
 [[package]]
-name = "win-shell-host"
-version = "0.2.1"
+name = "win-shell"
+version = "0.3.0"
 dependencies = [
  "embed-resource",
+ "win-files",
+ "win-island",
+ "win-shell-host",
+ "win-start",
+ "win-sysinfo",
+ "win-taskmgr",
+]
+
+[[package]]
+name = "win-shell-host"
+version = "0.3.0"
+dependencies = [
  "gpui-kit",
  "win-fs",
  "win-sysinfo",
@@ -7551,7 +7561,7 @@ dependencies = [
 
 [[package]]
 name = "win-shell-install"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "embed-resource",
  "win-shell-setup",
@@ -7559,7 +7569,7 @@ dependencies = [
 
 [[package]]
 name = "win-shell-launcher"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "embed-resource",
  "windows 0.101.0",
@@ -7567,14 +7577,14 @@ dependencies = [
 
 [[package]]
 name = "win-shell-setup"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "windows 0.101.0",
 ]
 
 [[package]]
 name = "win-shell-watchdog"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "embed-resource",
  "win-shell-setup",
@@ -7583,13 +7593,12 @@ dependencies = [
 
 [[package]]
 name = "win-shellhook"
-version = "0.2.1"
+version = "0.3.0"
 
 [[package]]
 name = "win-start"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
- "embed-resource",
  "gpui-kit",
  "win-fs",
  "win-sysinfo",
@@ -7599,7 +7608,7 @@ dependencies = [
 
 [[package]]
 name = "win-sysinfo"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "png",
  "roxmltree",
@@ -7609,9 +7618,8 @@ dependencies = [
 
 [[package]]
 name = "win-taskmgr"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
- "embed-resource",
  "gpui-kit",
  "win-fs",
  "win-sysinfo",
@@ -7620,7 +7628,7 @@ dependencies = [
 
 [[package]]
 name = "win-taskmgr-install"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "embed-resource",
  "windows 0.101.0",
@@ -8270,7 +8278,7 @@ dependencies = [
 
 [[package]]
 name = "winui-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "gpui-kit",
  "windows 0.101.0",

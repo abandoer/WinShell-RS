@@ -230,11 +230,34 @@ impl ResourceCache {
 /// user-facing applications. Like explorer.exe on a stock Windows desktop they
 /// stay in Background processes instead of appearing under Apps when their
 /// shell windows are visible.
-fn is_internal_shell_process(exe_name: &str) -> bool {
-    matches!(
-        exe_name.to_ascii_lowercase().as_str(),
-        "win-shell-host.exe" | "win-start.exe"
-    )
+fn is_internal_shell_process(pid: u32, exe_name: &str) -> bool {
+    let name = exe_name.to_ascii_lowercase();
+    if !matches!(
+        name.as_str(),
+        "win-shell.exe" | "win-shell-host.exe" | "win-start.exe"
+    ) {
+        return false;
+    }
+    internal_shell_process_from(&name, win_sysinfo::process_args(pid).as_deref())
+}
+
+/// Single-exe `win-shell.exe` only hides `host`/`start` modes; `files`,
+/// `taskmgr` and `island` are user-facing apps. If another process's command
+/// line cannot be read, keep it visible rather than hiding user windows.
+fn internal_shell_process_from(name: &str, args: Option<&[String]>) -> bool {
+    if !matches!(name, "win-shell.exe" | "win-shell-host.exe" | "win-start.exe") {
+        return false;
+    }
+    let mode = args
+        .and_then(|argv| argv.get(1))
+        .map(|arg| arg.to_ascii_lowercase());
+    if matches!(mode.as_deref(), Some("files" | "taskmgr" | "island")) {
+        return false;
+    }
+    if name == "win-shell.exe" {
+        return args.is_some();
+    }
+    true
 }
 
 /// Converts a snapshot into flat individual process rows.
@@ -283,7 +306,8 @@ fn build_base_rows(
                 pids: vec![p.pid],
                 group_key: (!key.is_empty()).then_some(key),
                 expanded: true,
-                has_window: visible.contains(&p.pid) && !is_internal_shell_process(&p.name),
+                has_window: visible.contains(&p.pid)
+                    && !is_internal_shell_process(p.pid, &p.name),
                 protected,
                 efficiency: p.efficiency_mode,
                 cpu: p.cpu_percent,
@@ -1766,7 +1790,7 @@ mod tests {
     // Selective imports: `use super::*` would pull gpui's `test` macro into scope.
     use super::{
         AppHandle, CollapsedGroups, DetailsTable, PowerHistory, PowerUsage, ProcRow, ProcessTable,
-        RowKind, SortKey, power_score, sort_rows,
+        RowKind, SortKey, internal_shell_process_from, power_score, sort_rows,
     };
     use std::cell::RefCell;
     use std::collections::{HashMap, HashSet};
@@ -2188,6 +2212,42 @@ mod tests {
         assert_eq!(table.rows[1].kind, RowKind::AppGroup);
         assert_eq!(table.rows[1].pid, 101);
         assert_eq!(table.rows[1].child_count, 1);
+    }
+
+    #[test]
+    fn single_exe_shell_modes_are_classified_from_command_line() {
+        let argv = |mode: &str| vec!["win-shell.exe".to_string(), mode.to_string()];
+        assert!(internal_shell_process_from(
+            "win-shell.exe",
+            Some(&argv("host"))
+        ));
+        assert!(internal_shell_process_from(
+            "win-shell.exe",
+            Some(&argv("start"))
+        ));
+        assert!(internal_shell_process_from(
+            "win-shell.exe",
+            Some(&["win-shell.exe".to_string()])
+        ));
+        assert!(internal_shell_process_from(
+            "win-shell.exe",
+            Some(&[
+                "win-shell.exe".to_string(),
+                "--settings".to_string()
+            ])
+        ));
+        for mode in ["files", "taskmgr", "island"] {
+            assert!(!internal_shell_process_from(
+                "win-shell.exe",
+                Some(&argv(mode))
+            ));
+        }
+        assert!(!internal_shell_process_from("win-shell.exe", None));
+        assert!(internal_shell_process_from(
+            "win-shell-host.exe",
+            Some(&argv("--tray"))
+        ));
+        assert!(!internal_shell_process_from("win-files.exe", None));
     }
 
     #[test]

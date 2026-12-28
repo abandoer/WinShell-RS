@@ -45,6 +45,139 @@ pub use startup::{
 };
 pub use wsl::{registered_distributions as wsl_registered_distributions, wsl_available};
 
+/// Single multi-mode executable shared by all WinShell GUI components.
+pub const WIN_SHELL_EXE: &str = "win-shell.exe";
+/// Mode name passed as the first CLI argument to `win-shell.exe`.
+pub const APP_MODES: &[&str] = &["host", "files", "taskmgr", "start", "island"];
+
+/// Returns process arguments with the leading multi-mode selector removed.
+///
+/// All app code expects the legacy layout (`argv[0]` followed by app-specific
+/// flags). `win-shell.exe <mode> ...` inserts one selector token; strip it once
+/// so existing parsers and tests keep their exact argument contract.
+pub fn app_args_from(mut args: Vec<String>) -> Vec<String> {
+    if args
+        .get(1)
+        .is_some_and(|arg| APP_MODES.contains(&arg.to_ascii_lowercase().as_str()))
+    {
+        args.remove(1);
+    }
+    args
+}
+
+pub fn app_args() -> Vec<String> {
+    let args: Vec<String> = std::env::args().collect();
+    let single_exe = std::env::current_exe().is_ok_and(|path| {
+        path.file_name()
+            .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(WIN_SHELL_EXE))
+    });
+    if single_exe { app_args_from(args) } else { args }
+}
+
+#[link(name = "ntdll")]
+unsafe extern "system" {
+    fn NtQueryInformationProcess(
+        process: *mut core::ffi::c_void,
+        class: u32,
+        info: *mut core::ffi::c_void,
+        info_len: u32,
+        return_len: *mut u32,
+    ) -> i32;
+}
+
+#[repr(C)]
+struct ProcessUnicodeString {
+    length: u16,
+    maximum_length: u16,
+    buffer: *const u16,
+}
+
+/// Returns the parsed command line of another process (including `argv[0]`).
+///
+/// Uses `NtQueryInformationProcess(ProcessCommandLineInformation)` followed by
+/// the standard Windows `CommandLineToArgvW` parser. Returns `None` when the
+/// process cannot be opened, has exited, or has an empty command line.
+pub fn process_args(pid: u32) -> Option<Vec<String>> {
+    use windows::Win32::Foundation::{CloseHandle, HLOCAL, LocalFree};
+    use windows::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows::Win32::UI::Shell::CommandLineToArgvW;
+    use windows::core::PCWSTR;
+
+    if pid == 0 {
+        return None;
+    }
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    let result = (|| {
+        // ProcessCommandLineInformation = 60. The returned buffer starts with
+        // a UNICODE_STRING whose Buffer points inside the same buffer.
+        const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60;
+        const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004u32 as i32;
+        let mut words = vec![0u64; 512];
+        let mut needed = 0u32;
+        let mut status = unsafe {
+            NtQueryInformationProcess(
+                process.0,
+                PROCESS_COMMAND_LINE_INFORMATION,
+                words.as_mut_ptr().cast(),
+                (words.len() * size_of::<u64>()) as u32,
+                &mut needed,
+            )
+        };
+        if status == STATUS_INFO_LENGTH_MISMATCH && needed > 0 {
+            let needed_bytes = needed as usize;
+            if needed_bytes > 1_048_576 {
+                return None;
+            }
+            words.resize(needed_bytes.div_ceil(size_of::<u64>()), 0);
+            status = unsafe {
+                NtQueryInformationProcess(
+                    process.0,
+                    PROCESS_COMMAND_LINE_INFORMATION,
+                    words.as_mut_ptr().cast(),
+                    (words.len() * size_of::<u64>()) as u32,
+                    &mut needed,
+                )
+            };
+        }
+        if status < 0 {
+            return None;
+        }
+        let info = unsafe { &*(words.as_ptr() as *const ProcessUnicodeString) };
+        if info.buffer.is_null() || info.length == 0 || info.length % 2 != 0 {
+            return None;
+        }
+        let command_line = String::from_utf16_lossy(unsafe {
+            std::slice::from_raw_parts(info.buffer, (info.length as usize) / 2)
+        });
+        let wide: Vec<u16> = command_line.encode_utf16().chain(std::iter::once(0)).collect();
+        let mut argc = 0i32;
+        let argv = unsafe { CommandLineToArgvW(PCWSTR(wide.as_ptr()), &mut argc) };
+        if argv.is_null() {
+            return None;
+        }
+        let mut parsed = Vec::with_capacity(argc.max(0) as usize);
+        if argc > 0 {
+            for index in 0..argc as usize {
+                let ptr = unsafe { *argv.add(index) };
+                if ptr.0.is_null() {
+                    continue;
+                }
+                let mut len = 0usize;
+                while len < 32_768 && unsafe { *ptr.0.add(len) } != 0 {
+                    len += 1;
+                }
+                parsed.push(String::from_utf16_lossy(unsafe {
+                    std::slice::from_raw_parts(ptr.0, len)
+                }));
+            }
+        }
+        let _ = unsafe { LocalFree(Some(HLOCAL(argv as *mut core::ffi::c_void))) };
+        (!parsed.is_empty()).then_some(parsed)
+    })();
+    let _ = unsafe { CloseHandle(process) };
+    result
+}
+
 /// Encodes RGBA pixels as an 8-bit RGBA PNG for preview/tray icons.
 pub(crate) fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
@@ -1953,6 +2086,18 @@ mod tests {
         // The search-index helper is read-only and must never panic even when
         // WSearch is disabled (as on the audit machine).
         let _ = search_index_disabled();
+    }
+
+    #[test]
+    fn process_command_line_reads_current_process_argv() {
+        let args = process_args(std::process::id())
+            .expect("current process command line should be readable");
+        assert!(!args.is_empty());
+        assert!(
+            args[0].to_ascii_lowercase().contains(".exe"),
+            "argv[0] = {}",
+            args[0]
+        );
     }
 }
 /// One entry in the Shell `shell:AppsFolder` namespace: Win32 shortcuts and

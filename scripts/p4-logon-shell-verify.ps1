@@ -1,6 +1,6 @@
 #requires -Version 5.1
 # 由计划任务 WinShellRsLogonVerify（AtLogOn + 3s + Highest）在用户登录后运行：
-# 记录 win-shell-host 是否作为登录 Shell 启动、截屏、完整恢复 HKCU Policies\System 状态、
+# 记录 win-shell 是否作为登录 Shell 启动、截屏、完整恢复 HKCU Policies\System 状态、
 # 结束宿主、启动 explorer.exe、验证 Shell_TrayWnd 并写 target\p4-real-logon.log。
 $ErrorActionPreference = 'Continue'
 $stateDir = Join-Path $env:LOCALAPPDATA 'win-shell-rs'
@@ -12,7 +12,7 @@ $targetDir = Join-Path $repoRoot 'target'
 New-Item -ItemType Directory -Path $targetDir -Force | Out-Null
 $log = Join-Path $targetDir 'p4-real-logon.log'
 $regKeyPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\System'
-$hostExe = Join-Path $repoRoot 'target\debug\win-shell-host.exe'
+$hostExe = Join-Path $repoRoot 'target\debug\win-shell.exe'
 
 function Log([string]$line) {
     $stamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff'
@@ -37,7 +37,7 @@ Log "verify_start user=$env:USERNAME session=$env:SESSIONNAME elevated=$(Test-El
 $seen = $false
 $hostPids = @()
 for ($i = 0; $i -lt 30; $i++) {
-    $procs = @(Get-Process -Name 'win-shell-host' -ErrorAction SilentlyContinue)
+    $procs = @(Get-Process -Name 'win-shell' -ErrorAction SilentlyContinue)
     if ($procs.Count -gt 0) {
         $seen = $true
         $hostPids = @($procs | Select-Object -ExpandProperty Id)
@@ -104,7 +104,7 @@ try {
 }
 
 $stopped = 0
-foreach ($proc in @(Get-Process -Name 'win-shell-host' -ErrorAction SilentlyContinue)) {
+foreach ($proc in @(Get-Process -Name 'win-shell' -ErrorAction SilentlyContinue)) {
     try {
         $path = $proc.Path
         if ($path -and ([IO.Path]::GetFullPath($path) -ieq [IO.Path]::GetFullPath($hostExe))) {

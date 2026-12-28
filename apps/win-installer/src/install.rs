@@ -645,9 +645,9 @@ mod tests {
         );
         // In a full build the payload exists and this would install; in a bare
         // workspace test build (no staged payload) it must fail cleanly.
-        if payload::has_payload("win-files.exe") {
+        if payload::has_payload("win-shell.exe") {
             let summary = result.expect("full payload install should succeed");
-            assert_eq!(summary.files, vec!["win-files.exe"]);
+            assert_eq!(summary.files, vec!["win-shell.exe"]);
             assert_eq!(summary.removed_legacy_shortcuts, 0);
         } else {
             assert!(result.unwrap_err().contains("缺少嵌入文件"));

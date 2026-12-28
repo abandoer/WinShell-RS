@@ -25,12 +25,24 @@ pub const ALL_COMPONENTS: [ComponentId; 5] = [
     ComponentId::Tools,
 ];
 
-/// Deterministic install/copy order. Every file that may be installed appears once.
+/// GUI executables shipped by pre-0.2.2 manifests and cleaned up on upgrade.
+pub const LEGACY_GUI_FILES: &[&str] = &[
+    "win-files.exe",
+    "win-taskmgr.exe",
+    "win-start.exe",
+    "win-shell-host.exe",
+    "win-island.exe",
+];
+
+/// Deterministic install/copy order. Contains current files plus legacy GUI
+/// names kept only so old manifests and legacy shortcuts still validate.
 pub const FILE_ORDER: &[&str] = &[
     "win-files.exe",
     "win-taskmgr.exe",
     "win-start.exe",
     "win-shell-host.exe",
+    "win-island.exe",
+    "win-shell.exe",
     "win_shellhook.dll",
     "win-shellhook32.exe",
     "win_shellhook32.dll",
@@ -38,12 +50,43 @@ pub const FILE_ORDER: &[&str] = &[
     "win-shell-launcher.exe",
     "win-shell-watchdog.exe",
     "win-taskmgr-install.exe",
-    "win-island.exe",
     "restore-shell.ps1",
     "restore-shell.cmd",
     "restore-taskmgr.ps1",
     "restore-taskmgr.cmd",
 ];
+
+fn legacy_component_files(id: ComponentId) -> &'static [&'static str] {
+    match id {
+        ComponentId::Files => &["win-files.exe"],
+        ComponentId::Taskmgr => &["win-taskmgr.exe"],
+        ComponentId::Start => &["win-start.exe"],
+        ComponentId::Host => &[
+            "win-shell-host.exe",
+            "win_shellhook.dll",
+            "win-shellhook32.exe",
+            "win_shellhook32.dll",
+            "win-files.exe",
+            "win-start.exe",
+            "win-shell-install.exe",
+            "win-shell-launcher.exe",
+            "win-shell-watchdog.exe",
+            "win-island.exe",
+            "restore-shell.ps1",
+            "restore-shell.cmd",
+        ],
+        ComponentId::Tools => &[
+            "win-taskmgr-install.exe",
+            "win-shell-install.exe",
+            "win-shell-launcher.exe",
+            "win-shell-watchdog.exe",
+            "restore-shell.ps1",
+            "restore-shell.cmd",
+            "restore-taskmgr.ps1",
+            "restore-taskmgr.cmd",
+        ],
+    }
+}
 
 impl ComponentId {
     pub fn id(self) -> &'static str {
@@ -58,10 +101,10 @@ impl ComponentId {
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Files => "文件资源管理器（win-files）",
-            Self::Taskmgr => "任务管理器（win-taskmgr）",
-            Self::Start => "开始菜单（win-start）",
-            Self::Host => "桌面与任务栏外壳（win-shell-host，自动包含文件资源管理器和开始菜单）",
+            Self::Files => "文件资源管理器（win-shell files）",
+            Self::Taskmgr => "任务管理器（win-shell taskmgr）",
+            Self::Start => "开始菜单（win-shell start）",
+            Self::Host => "桌面与任务栏外壳（win-shell host，自动包含文件资源管理器、开始菜单和灵动岛）",
             Self::Tools => "高级接管与恢复工具（任务管理器接管 / Shell 分流 / 一键恢复脚本）",
         }
     }
@@ -78,23 +121,17 @@ impl ComponentId {
 
     pub fn files(self) -> &'static [&'static str] {
         match self {
-            Self::Files => &["win-files.exe"],
-            Self::Taskmgr => &["win-taskmgr.exe"],
-            Self::Start => &["win-start.exe"],
-            // Host runs win-files.exe / win-start.exe from its own directory and
-            // ships shell takeover/restore helpers so the advanced workflow is
-            // complete without pulling in the task manager.
+            // All GUI modes share one statically-linked win-shell.exe; the mode
+            // token selects files / taskmgr / start / island / host at startup.
+            Self::Files | Self::Taskmgr | Self::Start => &["win-shell.exe"],
             Self::Host => &[
-                "win-shell-host.exe",
+                "win-shell.exe",
                 "win_shellhook.dll",
                 "win-shellhook32.exe",
                 "win_shellhook32.dll",
-                "win-files.exe",
-                "win-start.exe",
                 "win-shell-install.exe",
                 "win-shell-launcher.exe",
                 "win-shell-watchdog.exe",
-                "win-island.exe",
                 "restore-shell.ps1",
                 "restore-shell.cmd",
             ],
@@ -221,6 +258,21 @@ pub fn needed_files(selected: &[ComponentId]) -> Vec<&'static str> {
         .collect()
 }
 
+/// Pre-single-exe file layout, retained only to read/uninstall legacy
+/// manifests that still reference the separate GUI executables.
+pub fn needed_files_legacy(selected: &[ComponentId]) -> Vec<&'static str> {
+    FILE_ORDER
+        .iter()
+        .copied()
+        .filter(|file| {
+            selected
+                .iter()
+                .any(|id| legacy_component_files(*id).contains(file))
+        })
+        .collect()
+}
+
+
 /// True when `(name, target)` is a legacy shortcut belonging to one of
 /// `components`. Used only for loading/cleaning manifests written by older
 /// installer versions.
@@ -247,26 +299,24 @@ mod tests {
     fn host_selection_contains_runtime_dependencies() {
         let files = needed_files(&[ComponentId::Host]);
         for required in [
-            "win-shell-host.exe",
+            "win-shell.exe",
             "win_shellhook.dll",
             "win-shellhook32.exe",
             "win_shellhook32.dll",
-            "win-files.exe",
-            "win-start.exe",
             "win-shell-install.exe",
             "win-shell-launcher.exe",
             "win-shell-watchdog.exe",
-            "win-island.exe",
         ] {
             assert!(files.contains(&required), "missing {required}");
         }
         assert!(!files.contains(&"win-taskmgr.exe"));
+        assert!(!files.contains(&"win-files.exe"));
     }
 
     #[test]
     fn files_only_does_not_install_unselected_components() {
         let files = needed_files(&[ComponentId::Files]);
-        assert_eq!(files, vec!["win-files.exe"]);
+        assert_eq!(files, vec!["win-shell.exe"]);
         assert!(legacy_shortcut_allowed(
             "WinShell 文件资源管理器.lnk",
             "win-files.exe",
@@ -284,7 +334,12 @@ mod tests {
         let parsed = selected_from_csv("start, files ,start").unwrap();
         assert_eq!(parsed, vec![ComponentId::Start, ComponentId::Files]);
         let files = needed_files(&parsed);
-        assert_eq!(files, vec!["win-files.exe", "win-start.exe"]);
+        assert_eq!(files, vec!["win-shell.exe"]);
+        // Legacy manifest layout still expects the original two executables.
+        assert_eq!(
+            needed_files_legacy(&parsed),
+            vec!["win-files.exe", "win-start.exe"]
+        );
         assert_eq!(ComponentId::all_legacy_shortcuts().len(), 4);
     }
 

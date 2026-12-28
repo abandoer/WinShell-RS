@@ -947,25 +947,36 @@ pub fn invoke_app_choice(
     }
 }
 
-fn find_sibling_win_files() -> Option<std::path::PathBuf> {
+fn find_win_files_launch() -> Option<(std::path::PathBuf, bool)> {
     let current = std::env::current_exe().ok()?;
-    if current
+    let name = current
         .file_name()
         .and_then(|s| s.to_str())
-        .is_some_and(|name| name.eq_ignore_ascii_case("win-files.exe"))
-    {
-        return Some(current);
+        .map(|s| s.to_ascii_lowercase());
+    match name.as_deref() {
+        Some("win-shell.exe") => return Some((current, true)),
+        Some("win-files.exe") => return Some((current, false)),
+        _ => {}
     }
-    let sibling = current.parent()?.join("win-files.exe");
-    sibling.is_file().then_some(sibling)
+    let dir = current.parent()?;
+    let multi = dir.join(crate::WIN_SHELL_EXE);
+    if multi.is_file() {
+        return Some((multi, true));
+    }
+    let sibling = dir.join("win-files.exe");
+    sibling.is_file().then_some((sibling, false))
 }
 
 /// Opens the WinShell Open With picker process for an unassociated file.
 pub fn launch_app_chooser(path: &std::path::Path) -> Result<(), u32> {
-    let files = find_sibling_win_files().ok_or(2u32)?;
+    let (files, needs_mode) = find_win_files_launch().ok_or(2u32)?;
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    std::process::Command::new(&files)
+    let mut command = std::process::Command::new(&files);
+    if needs_mode {
+        command.arg("files");
+    }
+    command
         .arg("--open-with")
         .arg(path)
         .stdin(std::process::Stdio::null())

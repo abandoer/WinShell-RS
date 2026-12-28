@@ -330,8 +330,8 @@ enum Act {
     Cmd(&'static str),
     /// Shell-execute a document / URI on a detached thread.
     Open(&'static str),
-    /// Start a sibling WinShell executable beside this host binary.
-    Sibling(&'static str, &'static [&'static str]),
+    /// Start another mode of the shared `win-shell.exe` executable.
+    Mode(&'static str, &'static [&'static str]),
 }
 
 impl Act {
@@ -353,12 +353,11 @@ impl Act {
                     }
                 });
             }
-            Self::Sibling(name, args) => {
+            Self::Mode(mode, args) => {
                 std::thread::spawn(move || {
-                    if let Ok(current) = std::env::current_exe()
-                        && let Some(dir) = current.parent()
-                    {
-                        let _ = std::process::Command::new(dir.join(name))
+                    if let Ok(current) = std::env::current_exe() {
+                        let _ = std::process::Command::new(current)
+                            .arg(mode)
                             .args(args)
                             .creation_flags(0x0800_0000)
                             .spawn();
@@ -490,7 +489,7 @@ const APPS_ROWS: &[RowSpec] = &[
         title: "启动应用",
         desc: "查看并启用或禁用登录时自动启动的应用",
         icon: IC_POWER,
-        act: Act::Sibling("win-taskmgr.exe", &["--page", "startup"]),
+        act: Act::Mode("taskmgr", &["--page", "startup"]),
     },
 ];
 
@@ -627,7 +626,7 @@ const TASKBAR_ROWS: &[RowSpec] = &[
         title: "任务管理器",
         desc: "查看进程、性能、启动应用和服务",
         icon: IC_SYSTEM,
-        act: Act::Sibling("win-taskmgr.exe", &[]),
+        act: Act::Mode("taskmgr", &[]),
     },
 ];
 
@@ -681,7 +680,7 @@ const ABOUT_ROWS: &[RowSpec] = &[
         title: "任务管理器",
         desc: "查看进程、性能和启动项",
         icon: IC_ACTIVITY,
-        act: Act::Sibling("win-taskmgr.exe", &[]),
+        act: Act::Mode("taskmgr", &[]),
     },
 ];
 
@@ -1450,7 +1449,7 @@ enum SliderKind {
 }
 
 pub fn settings_page_from_args() -> Option<String> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = win_sysinfo::app_args().into_iter().skip(1).collect();
     let index = args.iter().position(|arg| arg == "--settings")?;
     Some(
         args.get(index + 1)

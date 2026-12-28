@@ -706,6 +706,12 @@ pub fn taskbar_accent_rgb() -> [u8; 3] {
 /// Resolves a `.lnk` shortcut to its existing on-disk target. Shortcut icons
 /// are extracted from the target executable to avoid the shortcut-arrow overlay.
 pub fn resolve_shortcut_target(path: &Path) -> Option<PathBuf> {
+    resolve_shortcut_details(path).map(|(target, _)| target)
+}
+
+/// Resolves a `.lnk` shortcut to its existing executable target and command
+/// arguments. The single-exe layout stores its GUI mode in these arguments.
+pub fn resolve_shortcut_details(path: &Path) -> Option<(PathBuf, String)> {
     if !path
         .extension()
         .and_then(|ext| ext.to_str())
@@ -715,7 +721,7 @@ pub fn resolve_shortcut_target(path: &Path) -> Option<PathBuf> {
     }
     const CLSID_SHELL_LINK: GUID = GUID::from_u128(0x00021401_0000_0000_c000_000000000046);
     let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
-    let result = (|| -> Option<PathBuf> {
+    let result = (|| -> Option<(PathBuf, String)> {
         unsafe {
             let link: IShellLinkW =
                 CoCreateInstance(&CLSID_SHELL_LINK, None, CLSCTX_INPROC_SERVER).ok()?;
@@ -730,7 +736,15 @@ pub fn resolve_shortcut_target(path: &Path) -> Option<PathBuf> {
             link.GetPath(&mut buf, std::ptr::null_mut(), 0).ok()?;
             let target = utf16_z_to_string(&buf);
             let target = (!target.is_empty()).then(|| PathBuf::from(target))?;
-            target.exists().then_some(target)
+            if !target.exists() {
+                return None;
+            }
+            let mut args_buf = vec![0u16; 4096];
+            let arguments = link
+                .GetArguments(&mut args_buf)
+                .map(|_| utf16_z_to_string(&args_buf))
+                .unwrap_or_default();
+            Some((target, arguments))
         }
     })();
     if init.is_ok() {
@@ -1510,8 +1524,20 @@ pub fn unpin_taskbar_shortcut_in(shortcut: &Path, pinned_dir: &Path) -> Result<(
 /// “固定到任务栏”. If an existing pinned shortcut already targets the same
 /// executable it is reused instead of creating a duplicate.
 pub fn pin_taskbar_executable(exe: &Path) -> Result<PathBuf, u32> {
+    pin_taskbar_shortcut(exe, "", None)
+}
+
+/// Pins a shortcut with command-line arguments and an optional display stem.
+/// Used by the single `win-shell.exe` to pin individual GUI modes (`files`,
+/// `taskmgr`, `host --settings`, `island`) without launching the default host
+/// mode by mistake.
+pub fn pin_taskbar_shortcut(
+    exe: &Path,
+    arguments: &str,
+    display_stem: Option<&str>,
+) -> Result<PathBuf, u32> {
     let dir = pinned_taskbar_dir().ok_or(2u32)?;
-    pin_taskbar_executable_in(exe, &dir)
+    pin_taskbar_shortcut_in(exe, arguments, display_stem, &dir)
 }
 
 fn sanitize_shortcut_stem(raw: &str) -> String {
@@ -1544,6 +1570,7 @@ fn same_executable_target(left: &Path, right: &Path) -> bool {
 fn write_pinned_shortcut(
     exe: &Path,
     work_dir: &Path,
+    arguments: &str,
     description: &str,
     candidate: &Path,
 ) -> Result<(), u32> {
@@ -1556,6 +1583,11 @@ fn write_pinned_shortcut(
             let exe_wide = wide(&exe.to_string_lossy());
             link.SetPath(PCWSTR(exe_wide.as_ptr()))
                 .map_err(|err| err.code().0 as u32)?;
+            if !arguments.is_empty() {
+                let args_wide = wide(arguments);
+                link.SetArguments(PCWSTR(args_wide.as_ptr()))
+                    .map_err(|err| err.code().0 as u32)?;
+            }
             if !work_dir.as_os_str().is_empty() {
                 let work_wide = wide(&work_dir.to_string_lossy());
                 let _ = link.SetWorkingDirectory(PCWSTR(work_wide.as_ptr()));
@@ -1576,34 +1608,51 @@ fn write_pinned_shortcut(
     result
 }
 
+fn same_pinned_shortcut(candidate: &Path, exe: &Path, arguments: &str) -> bool {
+    resolve_shortcut_details(candidate).is_some_and(|(target, existing_args)| {
+        same_executable_target(&target, exe)
+            && existing_args.trim().eq_ignore_ascii_case(arguments.trim())
+    })
+}
+
 /// Creates a taskbar-pinned `.lnk` for `exe` inside `pinned_dir`. Split out so
 /// fixture-directory behaviour can be unit-tested without touching the real
 /// user's taskbar.
 pub fn pin_taskbar_executable_in(exe: &Path, pinned_dir: &Path) -> Result<PathBuf, u32> {
+    pin_taskbar_shortcut_in(exe, "", None, pinned_dir)
+}
+
+pub fn pin_taskbar_shortcut_in(
+    exe: &Path,
+    arguments: &str,
+    display_stem: Option<&str>,
+    pinned_dir: &Path,
+) -> Result<PathBuf, u32> {
     if !exe.is_file() {
         return Err(2);
     }
     std::fs::create_dir_all(pinned_dir).map_err(|err| err.raw_os_error().unwrap_or(1) as u32)?;
-    // Reuse an existing shortcut that already points at this executable.
+    // Reuse an existing shortcut that already points at this executable and
+    // command line.
     if let Ok(entries) = std::fs::read_dir(pinned_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("lnk"))
-                && resolve_shortcut_target(&path)
-                    .is_some_and(|target| same_executable_target(&target, exe))
-            {
+            if same_pinned_shortcut(&path, exe, arguments) {
                 return Ok(path);
             }
         }
     }
-    let raw_stem = exe
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .unwrap_or("应用");
-    let stem = sanitize_shortcut_stem(raw_stem);
+    let raw_stem = display_stem
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| {
+            exe.file_stem()
+                .and_then(|stem| stem.to_str())
+                .unwrap_or("应用")
+                .to_string()
+        });
+    let stem = sanitize_shortcut_stem(&raw_stem);
     let mut candidate = pinned_dir.join(format!("{stem}.lnk"));
     if candidate.exists() {
         let mut found = None;
@@ -1617,7 +1666,14 @@ pub fn pin_taskbar_executable_in(exe: &Path, pinned_dir: &Path) -> Result<PathBu
         candidate = found.ok_or(183u32)?;
     }
     let work_dir = exe.parent().unwrap_or_else(|| Path::new(""));
-    let created = write_pinned_shortcut(exe, work_dir, raw_stem, &candidate);
+    let description = format!("{raw_stem} {}", arguments.trim());
+    let created = write_pinned_shortcut(
+        exe,
+        work_dir,
+        arguments,
+        description.trim(),
+        &candidate,
+    );
     match created {
         Ok(()) => Ok(candidate),
         Err(code) => {
@@ -1905,6 +1961,41 @@ mod tests {
             pin_taskbar_executable_in(&root.join("missing.exe"), &pinned),
             Err(2)
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn pin_with_arguments_creates_distinct_reusable_shortcuts() {
+        let root = std::env::temp_dir().join(format!(
+            "win-shell-pin-args-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let pinned = root.join("pinned");
+        std::fs::create_dir_all(&root).unwrap();
+        let current = std::env::current_exe().unwrap();
+        let exe = root.join("win-shell.exe");
+        std::fs::copy(&current, &exe).unwrap();
+
+        let plain = pin_taskbar_shortcut_in(&exe, "", None, &pinned).unwrap();
+        let taskmgr =
+            pin_taskbar_shortcut_in(&exe, "taskmgr", Some("WinShell 任务管理器"), &pinned)
+                .unwrap();
+        let settings =
+            pin_taskbar_shortcut_in(&exe, "host --settings", Some("WinShell 设置"), &pinned)
+                .unwrap();
+        assert_eq!(plain.file_name().unwrap(), "win-shell.lnk");
+        assert_eq!(taskmgr.file_name().unwrap(), "WinShell 任务管理器.lnk");
+        assert_eq!(settings.file_name().unwrap(), "WinShell 设置.lnk");
+        assert_eq!(
+            pin_taskbar_shortcut_in(&exe, "taskmgr", Some("WinShell 任务管理器"), &pinned).unwrap(),
+            taskmgr
+        );
+        let (target, arguments) = resolve_shortcut_details(&taskmgr).unwrap();
+        assert!(same_executable_target(&target, &exe));
+        assert_eq!(arguments, "taskmgr");
+        let (_, settings_args) = resolve_shortcut_details(&settings).unwrap();
+        assert_eq!(settings_args, "host --settings");
         let _ = std::fs::remove_dir_all(&root);
     }
 

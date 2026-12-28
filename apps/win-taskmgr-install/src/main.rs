@@ -1,12 +1,12 @@
 //! Task Manager IFEO takeover helper (P1).
 //!
 //! Replaces `taskmgr.exe` (including the Ctrl+Shift+Esc entry point) with our
-//! `win-taskmgr.exe` via the documented Image File Execution Options `Debugger`
-//! value, while saving the previous state so `uninstall` can restore it.
+//! `win-shell.exe taskmgr` mode via the documented Image File Execution Options
+//! `Debugger` value, while saving the previous state so `uninstall` can restore it.
 //!
 //! Usage:
 //!   win-taskmgr-install status
-//!   win-taskmgr-install install [path\to\win-taskmgr.exe]
+//!   win-taskmgr-install install [path\to\win-shell.exe]
 //!   win-taskmgr-install uninstall
 //!
 //! `install`/`uninstall` need an elevated prompt (HKLM write). `status` is read-only.
@@ -344,36 +344,53 @@ fn ensure_backup_absent(path: &Path) -> Result<(), OpError> {
     }
 }
 
-/// Returns the executable token of an IFEO Debugger command line (supports the
-/// quoted paths that `install` writes as well as unquoted legacy values).
-fn debugger_executable(value: &str) -> Option<&str> {
-    let trimmed = value.trim_start();
-    if trimmed.is_empty() {
-        return None;
-    }
-    if let Some(rest) = trimmed.strip_prefix('"') {
-        let end = rest.find('"')?;
-        let exe = &rest[..end];
-        return (!exe.is_empty()).then_some(exe);
-    }
-    trimmed.split_whitespace().next().filter(|s| !s.is_empty())
-}
-
 fn debugger_points_to_taskmgr(value: &str) -> bool {
-    let Some(exe) = debugger_executable(value) else {
+    let trimmed = value.trim_start();
+    let (exe, rest) = if let Some(rest) = trimmed.strip_prefix('"') {
+        let Some(end) = rest.find('"') else {
+            return false;
+        };
+        (&rest[..end], &rest[end + 1..])
+    } else {
+        match trimmed.split_once(char::is_whitespace) {
+            Some((exe, rest)) => (exe, rest),
+            None => (trimmed, ""),
+        }
+    };
+    if exe.is_empty() {
+        return false;
+    }
+    let Some(name) = Path::new(exe).file_name().and_then(|name| name.to_str()) else {
         return false;
     };
-    Path::new(exe)
+    if name.eq_ignore_ascii_case("win-taskmgr.exe") {
+        return true;
+    }
+    name.eq_ignore_ascii_case("win-shell.exe")
+        && rest
+            .split_whitespace()
+            .next()
+            .is_some_and(|mode| mode.eq_ignore_ascii_case("taskmgr"))
+}
+
+fn debugger_command_for_target(target: &Path) -> String {
+    let quoted = quote_path(target);
+    let is_multi = target
         .file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| name.eq_ignore_ascii_case("win-taskmgr.exe"))
+        .is_some_and(|name| name.eq_ignore_ascii_case("win-shell.exe"));
+    if is_multi {
+        format!("{quoted} taskmgr")
+    } else {
+        quoted
+    }
 }
 
 fn default_target_exe() -> PathBuf {
     std::env::current_exe()
         .ok()
-        .and_then(|p| p.parent().map(|dir| dir.join("win-taskmgr.exe")))
-        .unwrap_or_else(|| PathBuf::from("win-taskmgr.exe"))
+        .and_then(|p| p.parent().map(|dir| dir.join("win-shell.exe")))
+        .unwrap_or_else(|| PathBuf::from("win-shell.exe"))
 }
 
 fn quote_path(path: &Path) -> String {
@@ -507,7 +524,7 @@ fn do_install(root: HKEY, subkey: &str, target: &Path, backup: &Path) -> Result<
             err
         )));
     }
-    if let Err(code) = write_debugger_to(root, subkey, &quote_path(target)) {
+    if let Err(code) = write_debugger_to(root, subkey, &debugger_command_for_target(target)) {
         let cleanup_note = match std::fs::remove_file(backup) {
             Ok(()) => Some("已清理刚生成的备份文件，系统设置未变。".to_string()),
             Err(err) => Some(format!(
@@ -588,7 +605,7 @@ fn install(exe_arg: Option<String>) -> i32 {
         .map(PathBuf::from)
         .unwrap_or_else(default_target_exe);
     if !target.exists() {
-        println!("目标 win-taskmgr.exe 不存在: {}", target.display());
+        println!("目标 win-shell.exe 不存在: {}", target.display());
         return 1;
     }
     if !target.is_file() {
@@ -600,7 +617,10 @@ fn install(exe_arg: Option<String>) -> i32 {
     match do_install(HKEY_LOCAL_MACHINE, IFEO_SUBKEY, &target, &backup) {
         Ok(()) => {
             println!("已保存原状态备份: {}", backup.display());
-            println!("已设置 IFEO Debugger = {}", quote_path(&target));
+            println!(
+                "已设置 IFEO Debugger = {}",
+                debugger_command_for_target(&target)
+            );
             println!(
                 "现在 taskmgr.exe 与 Ctrl+Shift+Esc 将启动 {}。",
                 target.display()
@@ -631,7 +651,7 @@ fn uninstall() -> i32 {
 fn print_usage() {
     println!("用法:");
     println!("  win-taskmgr-install status");
-    println!("  win-taskmgr-install install [path\\to\\win-taskmgr.exe]");
+    println!("  win-taskmgr-install install [path\\to\\win-shell.exe]");
     println!("  win-taskmgr-install uninstall");
 }
 
@@ -854,6 +874,18 @@ mod tests {
             r#""C:\x\dbg.exe" --marker win-taskmgr.exe"#
         ));
         assert!(!debugger_points_to_taskmgr(r#""C:\x\mywin-taskmgr.exe""#));
+        assert!(debugger_points_to_taskmgr(
+            r#""C:\Program Files\Win Shell\win-shell.exe" taskmgr"#
+        ));
+        assert!(debugger_points_to_taskmgr(
+            r#""C:\Program Files\Win Shell\win-shell.exe" taskmgr "C:\Windows\System32\taskmgr.exe""#
+        ));
+        assert!(!debugger_points_to_taskmgr(
+            r#""C:\Program Files\Win Shell\win-shell.exe" files"#
+        ));
+        assert!(!debugger_points_to_taskmgr(
+            r#""C:\Program Files\Win Shell\win-shell.exe" --marker taskmgr"#
+        ));
         assert!(!debugger_points_to_taskmgr(""));
         assert!(!debugger_points_to_taskmgr("\"unterminated"));
     }

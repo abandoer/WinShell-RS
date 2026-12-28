@@ -2,12 +2,13 @@
 //!
 //! The guided installer copies components first, then elevates itself once
 //! (`--takeover-helper`) to apply the selected takeover items atomically:
-//! * Shell: per-user Shell policy + explorer IFEO, launch `win-shell-host.exe`
+//! * Shell: per-user Shell policy + explorer IFEO, launch `win-shell.exe host`
 //!   with the interactive user's token, verify its desktop/taskbar windows and
 //!   `Shell_TrayWnd`, then end the native `explorer.exe` in the same session.
-//! * File manager: folder default verbs / background verb routed to `win-files`.
-//! * Task manager: `taskmgr.exe` IFEO debugger routed to `win-taskmgr.exe`
-//!   with an existing-compatible backup format.
+//! * File manager: folder default verbs / background verb routed to
+//!   `win-shell.exe files`.
+//! * Task manager: `taskmgr.exe` IFEO debugger routed to
+//!   `win-shell.exe taskmgr` with an existing-compatible backup format.
 //! * Optional services: record start type + running state, stop and disable
 //!   WSearch / SysMain / DiagTrack / WerSvc.
 //!
@@ -57,7 +58,7 @@ use windows::Win32::UI::Shell::{
     SEE_MASK_FLAG_NO_UI, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, SW_HIDE,
+    EnumWindows, FindWindowW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, SW_HIDE,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR};
 
@@ -133,14 +134,17 @@ impl TakeoverFeature {
 
     pub fn required_files(self) -> &'static [&'static str] {
         match self {
-            Self::Shell => &[
-                "win-shell-host.exe",
-                "win-files.exe",
-                "win-start.exe",
-                "win-shell-launcher.exe",
-            ],
-            Self::FileManager => &["win-files.exe"],
-            Self::TaskManager => &["win-taskmgr.exe"],
+            Self::Shell => &["win-shell.exe", "win-shell-launcher.exe"],
+            Self::FileManager => &["win-shell.exe"],
+            Self::TaskManager => &["win-shell.exe"],
+        }
+    }
+
+    pub fn required_components(self) -> &'static [ComponentId] {
+        match self {
+            Self::Shell => &[ComponentId::Host],
+            Self::FileManager => &[ComponentId::Files, ComponentId::Host],
+            Self::TaskManager => &[ComponentId::Taskmgr],
         }
     }
 }
@@ -321,21 +325,40 @@ impl TakeoverSelection {
         })
     }
 
-    pub fn validate_features(&self, available_files: &[String]) -> Result<(), String> {
+    pub fn validate_features(&self, available_components: &[ComponentId]) -> Result<(), String> {
+        for feature in self.features() {
+            if !feature
+                .required_components()
+                .iter()
+                .any(|component| available_components.contains(component))
+            {
+                return Err(match feature {
+                    TakeoverFeature::Shell => {
+                        "接管桌面与任务栏外壳需要同时安装“桌面与任务栏外壳”组件（host）".to_string()
+                    }
+                    TakeoverFeature::FileManager => {
+                        "接管文件管理器需要同时安装文件资源管理器（files）或桌面与任务栏外壳（host）组件".to_string()
+                    }
+                    TakeoverFeature::TaskManager => {
+                        "接管任务管理器需要同时安装任务管理器（taskmgr）组件".to_string()
+                    }
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Verifies the shared executable and helper files exist in the install
+    /// directory before the elevated helper touches system settings.
+    pub fn validate_files(&self, available_files: &[String]) -> Result<(), String> {
         for feature in self.features() {
             for required in feature.required_files() {
                 if !available_files.iter().any(|file| file == required) {
-                    return Err(match feature {
-                        TakeoverFeature::Shell => {
-                            "接管桌面与任务栏外壳需要同时安装“桌面与任务栏外壳”组件（host）".to_string()
-                        }
-                        TakeoverFeature::FileManager => {
-                            "接管文件管理器需要同时安装文件资源管理器（files）或桌面与任务栏外壳（host）组件".to_string()
-                        }
-                        TakeoverFeature::TaskManager => {
-                            "接管任务管理器需要同时安装任务管理器（taskmgr）组件".to_string()
-                        }
-                    });
+                    return Err(format!(
+                        "无法{}：安装目录缺少 {}，请先安装对应组件",
+                        feature.title(),
+                        required
+                    ));
                 }
             }
         }
@@ -488,28 +511,26 @@ pub struct UninstallTakeoverPlan {
 /// Decides which takeover items must be restored for an uninstall plan.
 ///
 /// The registry snapshot created by `win-shell-setup` is one unit (shell and
-/// folder verbs share it), so removing either `win-shell-host.exe` or the last
-/// `win-files.exe` restores the whole snapshot and clears both record flags.
+/// folder verbs share it), so removing the Host component or losing the last
+/// files provider restores the whole snapshot and clears both record flags.
 /// Services are restored when no components remain. Task manager IFEO is
-/// restored as soon as `win-taskmgr.exe` is being removed.
+/// restored as soon as the Taskmgr component is removed.
 pub fn plan_uninstall_restore(
     record: &TakeoverRecord,
     remaining_components: &[ComponentId],
-    remaining_files: &[String],
 ) -> UninstallTakeoverPlan {
     let record = record.canonical();
-    let has_file = |name: &str| remaining_files.iter().any(|file| file == name);
+    let keep_host = remaining_components.contains(&ComponentId::Host);
+    let keep_files_provider =
+        keep_host || remaining_components.contains(&ComponentId::Files);
     let mut actions = Vec::new();
     let mut updated = record.clone();
 
     let shell_active = record.has_feature(TakeoverFeature::Shell);
     let files_active = record.has_feature(TakeoverFeature::FileManager);
     if shell_active || files_active {
-        let keep_shell = shell_active
-            && has_file("win-shell-host.exe")
-            && has_file("win-files.exe")
-            && has_file("win-shell-launcher.exe");
-        let keep_files = files_active && has_file("win-files.exe");
+        let keep_shell = shell_active && keep_host;
+        let keep_files = files_active && keep_files_provider;
         if (shell_active && !keep_shell) || (files_active && !keep_files) {
             actions.push(if shell_active {
                 RestoreAction::Shell
@@ -526,7 +547,7 @@ pub fn plan_uninstall_restore(
     }
 
     let taskmgr_active = record.has_feature(TakeoverFeature::TaskManager);
-    if taskmgr_active && !has_file("win-taskmgr.exe") {
+    if taskmgr_active && !remaining_components.contains(&ComponentId::Taskmgr) {
         actions.push(RestoreAction::TaskManager);
         updated
             .features
@@ -1124,10 +1145,9 @@ fn stop_shell_processes(install_dir: &Path) -> Result<Vec<u32>, String> {
         install_dir,
         "win-shell-watchdog.exe",
     )?);
-    stopped.extend(stop_install_dir_processes(
-        install_dir,
-        "win-shell-host.exe",
-    )?);
+    for name in ["win-shell.exe", "win-shell-host.exe"] {
+        stopped.extend(stop_install_dir_processes(install_dir, name)?);
+    }
     // The 32-bit hook helper is a child of the host and normally exits when
     // the host terminates; stop it explicitly too so its files unlock for an
     // upgrade even if it was started independently or is still winding down.
@@ -1148,11 +1168,10 @@ pub fn force_stop_shell_processes(install_dir: &Path) -> (Vec<String>, Vec<Strin
     force_stop_shell_processes_inner(install_dir, true)
 }
 
-/// Stops only WinShell UI apps from `install_dir` while keeping the active
-/// `win-shell-host.exe` / `win-shell-watchdog.exe` alive. Used before the UAC
-/// elevation step: the elevated helper stops host/watchdog only after the
-/// original Shell registration has been restored, so cancelling UAC or a
-/// restore failure can never leave the desktop without a shell.
+/// Stops only legacy WinShell UI apps from `install_dir` while keeping the
+/// active host/watchdog alive. The single `win-shell.exe` hosts both the shell
+/// and UI modes, so it is deliberately left for the elevated restore helper,
+/// which stops it only after the original Shell registration is restored.
 pub fn force_stop_ui_processes(install_dir: &Path) -> (Vec<String>, Vec<String>) {
     force_stop_shell_processes_inner(install_dir, false)
 }
@@ -1163,6 +1182,7 @@ fn force_stop_shell_processes_inner(
 ) -> (Vec<String>, Vec<String>) {
     const STOP_NAMES: &[&str] = &[
         "win-shell-watchdog.exe",
+        "win-shell.exe",
         "win-shell-host.exe",
         "win-shellhook32.exe",
         "win-shell-launcher.exe",
@@ -1185,6 +1205,7 @@ fn force_stop_shell_processes_inner(
         .filter_map(|proc| {
             let rank = priority(&proc.name)?;
             let is_host_shell = proc.name.eq_ignore_ascii_case("win-shell-watchdog.exe")
+                || proc.name.eq_ignore_ascii_case("win-shell.exe")
                 || proc.name.eq_ignore_ascii_case("win-shell-host.exe")
                 || proc.name.eq_ignore_ascii_case("win-shellhook32.exe");
             if !include_host_shell && is_host_shell {
@@ -1727,6 +1748,10 @@ fn read_taskmgr_debugger() -> Result<Option<String>, String> {
     }
 }
 
+fn taskmgr_debugger_command(install_dir: &Path) -> String {
+    format!("{} taskmgr", quote_exe(&install_dir.join("win-shell.exe")))
+}
+
 fn apply_taskmgr_ifeo(install_dir: &Path, backup_path: &Path) -> Result<(), String> {
     if backup_path.exists() {
         return Err(format!(
@@ -1741,7 +1766,7 @@ fn apply_taskmgr_ifeo(install_dir: &Path, backup_path: &Path) -> Result<(), Stri
         debugger: previous.unwrap_or_default(),
     };
     write_new_private_file(backup_path, &encode_taskmgr_backup(&backup))?;
-    let target = quote_exe(&install_dir.join("win-taskmgr.exe"));
+    let target = taskmgr_debugger_command(install_dir);
     if let Err(code) =
         RegistryBase::hklm().write(TASKMGR_IFEO_KEY, "Debugger", &RegValueData::Sz(target))
     {
@@ -2027,27 +2052,40 @@ pub fn wait_native_explorer(timeout: Duration) -> bool {
     }
 }
 
-/// True when a `win-shell-host.exe` process from `install_dir` is running in
-/// the current session (used to decide whether explorer needs rescuing after
-/// a failed restore helper).
+/// True when a WinShell host process from `install_dir` currently owns the
+/// shell taskbar window in this session (used to decide whether explorer
+/// needs rescuing after a failed restore helper). Under the single-exe layout
+/// other `win-shell.exe` modes must not be mistaken for the active host.
 pub fn shell_host_running(install_dir: &Path) -> bool {
-    let expected = install_dir.join("win-shell-host.exe");
+    let class: Vec<u16> = "Shell_TrayWnd\0".encode_utf16().collect();
+    let Ok(hwnd) = (unsafe { FindWindowW(PCWSTR(class.as_ptr()), PCWSTR::null()) }) else {
+        return false;
+    };
+    let mut pid = 0u32;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid == 0 {
+        return false;
+    }
     let Some(session) = current_session_id() else {
         return false;
     };
-    list_processes().into_iter().any(|proc| {
-        if !proc.name.eq_ignore_ascii_case("win-shell-host.exe") {
-            return false;
-        }
-        let mut sid = 0u32;
-        if unsafe { ProcessIdToSessionId(proc.pid, &mut sid) }.is_err() || sid != session {
-            return false;
-        }
-        proc.path
-            .as_ref()
-            .map(|path| same_process_path(path, &expected))
-            .unwrap_or(false)
-    })
+    let mut owner_session = 0u32;
+    if unsafe { ProcessIdToSessionId(pid, &mut owner_session) }.is_err()
+        || owner_session != session
+    {
+        return false;
+    }
+    let Some(path) = process_image_path(pid) else {
+        return false;
+    };
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if !name.eq_ignore_ascii_case("win-shell.exe") && !name.eq_ignore_ascii_case("win-shell-host.exe")
+    {
+        return false;
+    }
+    same_process_path(&path, &install_dir.join(name))
 }
 
 // ---------------------------------------------------------------------------
@@ -2174,7 +2212,7 @@ fn helper_apply(
         .filter(|entry| entry.path().is_file())
         .filter_map(|entry| entry.file_name().into_string().ok())
         .collect();
-    selection.validate_features(&available)?;
+    selection.validate_files(&available)?;
 
     let shell_backup = shell_backup_path(state_dir);
     let taskmgr_backup = taskmgr_backup_path(state_dir);
@@ -2197,7 +2235,10 @@ fn helper_apply(
             services_backup.display()
         ));
     }
-    if shell && !list_processes_by_name("win-shell-host.exe").is_empty() {
+    if shell
+        && (!list_processes_by_name("win-shell.exe").is_empty()
+            || !list_processes_by_name("win-shell-host.exe").is_empty())
+    {
         return Err(
             "检测到已有 WinShell 外壳进程在运行；请先退出该外壳后再执行接管，未做任何修改"
                 .to_string(),
@@ -2300,7 +2341,7 @@ fn helper_apply(
 
     let mut host_pid = 0u32;
     if shell {
-        let host_exe = install_dir.join("win-shell-host.exe");
+        let host_exe = install_dir.join("win-shell.exe");
         let token = explorer_token
             .as_ref()
             .ok_or_else(|| "缺少普通用户令牌".to_string());
@@ -2311,7 +2352,7 @@ fn helper_apply(
                 return Err(with_rollback_note(err, failures));
             }
         };
-        let launch = launch_process_with_token(token, &host_exe, &install_dir, &[]);
+        let launch = launch_process_with_token(token, &host_exe, &install_dir, &["host"]);
         let (pid, process) = match launch {
             Ok(value) => value,
             Err(err) => {
@@ -2570,7 +2611,7 @@ fn helper_restore(
     // Elevated cleanup: the non-elevated uninstaller may not be allowed to
     // terminate a higher-integrity host/watchdog/UI app, and killing the host
     // before the original Shell registration is restored would make Winlogon
-    // restart the still-registered win-shell-host.exe in a loop. Stop every
+    // restart the still-registered win-shell.exe host in a loop. Stop every
     // WinShell process from the install directory only after the restore
     // operations above succeeded; the uninstaller then launches Explorer and
     // removes the now-unlocked binaries.
@@ -2666,18 +2707,24 @@ mod tests {
             task_manager: true,
             services: Vec::new(),
         };
-        let files_only = vec!["win-files.exe".to_string()];
+        let files_only = [ComponentId::Files];
         let err = selection.validate_features(&files_only).unwrap_err();
         assert!(err.contains("桌面与任务栏外壳"), "unexpected: {err}");
-
-        let all_files = vec![
-            "win-files.exe".to_string(),
-            "win-taskmgr.exe".to_string(),
-            "win-start.exe".to_string(),
-            "win-shell-host.exe".to_string(),
-            "win-shell-launcher.exe".to_string(),
-        ];
-        selection.validate_features(&all_files).unwrap();
+        selection
+            .validate_features(&[ComponentId::Host, ComponentId::Files, ComponentId::Taskmgr])
+            .unwrap();
+        // The shared exe alone cannot prove taskmgr is installed.
+        assert!(
+            TakeoverSelection {
+                task_manager: true,
+                ..TakeoverSelection::default()
+            }
+            .validate_features(&[ComponentId::Files])
+            .is_err()
+        );
+        let available = vec!["win-shell.exe".to_string(), "win-shell-launcher.exe".to_string()];
+        selection.validate_files(&available).unwrap();
+        assert!(selection.validate_files(&["win-shell.exe".to_string()]).is_err());
     }
 
     #[test]
@@ -2763,8 +2810,7 @@ mod tests {
         // Uninstall host while Files and Task Manager remain: snapshot (shell +
         // folder verbs) must both be restored, and win-files.exe stays on disk.
         let remaining_components = vec![ComponentId::Files, ComponentId::Taskmgr];
-        let remaining_files = vec!["win-files.exe".to_string(), "win-taskmgr.exe".to_string()];
-        let plan = plan_uninstall_restore(&record, &remaining_components, &remaining_files);
+        let plan = plan_uninstall_restore(&record, &remaining_components);
         assert_eq!(plan.actions, vec![RestoreAction::Shell]);
         assert!(plan.restart_explorer);
         assert_eq!(
@@ -2776,25 +2822,14 @@ mod tests {
         // Uninstall files only while host and Task Manager remain: shared
         // win-files stays, nothing is restored.
         let remaining_components = vec![ComponentId::Host, ComponentId::Taskmgr];
-        let remaining_files = vec![
-            "win-files.exe".to_string(),
-            "win-shell-host.exe".to_string(),
-            "win-shell-launcher.exe".to_string(),
-            "win-taskmgr.exe".to_string(),
-        ];
-        let plan = plan_uninstall_restore(&record, &remaining_components, &remaining_files);
+        let plan = plan_uninstall_restore(&record, &remaining_components);
         assert!(plan.actions.is_empty());
         assert_eq!(plan.updated_record, record.canonical());
 
         // Uninstall taskmgr only: taskmgr IFEO restored, shell/files and
         // services kept while other components remain.
         let remaining_components = vec![ComponentId::Host, ComponentId::Files];
-        let remaining_files = vec![
-            "win-files.exe".to_string(),
-            "win-shell-host.exe".to_string(),
-            "win-shell-launcher.exe".to_string(),
-        ];
-        let plan = plan_uninstall_restore(&record, &remaining_components, &remaining_files);
+        let plan = plan_uninstall_restore(&record, &remaining_components);
         assert_eq!(plan.actions, vec![RestoreAction::TaskManager]);
         assert!(!plan.restart_explorer);
         assert_eq!(
@@ -2804,7 +2839,7 @@ mod tests {
         assert_eq!(plan.updated_record.services, vec![OptionalService::WSearch]);
 
         // Final component removal restores everything.
-        let plan = plan_uninstall_restore(&record, &[], &[]);
+        let plan = plan_uninstall_restore(&record, &[]);
         assert_eq!(
             plan.actions,
             vec![
@@ -2823,8 +2858,7 @@ mod tests {
             services: Vec::new(),
         };
         let remaining_components = vec![ComponentId::Taskmgr];
-        let remaining_files = vec!["win-taskmgr.exe".to_string()];
-        let plan = plan_uninstall_restore(&record, &remaining_components, &remaining_files);
+        let plan = plan_uninstall_restore(&record, &remaining_components);
         assert_eq!(plan.actions, vec![RestoreAction::Files]);
         assert!(!plan.restart_explorer);
         assert!(plan.updated_record.is_empty());

@@ -1041,7 +1041,8 @@ pub fn is_internal_shell_tray_entry(entry: &win_sysinfo::tray_icons::TrayIconEnt
         .to_ascii_lowercase();
     if matches!(
         exe.as_str(),
-        "win-start.exe"
+        "win-shell.exe"
+            | "win-start.exe"
             | "win-shell-host.exe"
             | "win-shell-launcher.exe"
             | "win-shell-watchdog.exe"

@@ -1,4 +1,5 @@
 [package]
+autobins = false
 name = "win-start"
 description = "Rust Start menu aligned with Windows 11 26H2: 858×890 panel, inline category/grid/list all-apps, two-column search, account/power flyouts and pinned context menu."
 version.workspace = true
@@ -24,5 +25,5 @@ windows = { workspace = true, features = [
     "Win32_UI_Shell_Common",
 ] }
 
-[build-dependencies]
-embed-resource = "3.0.12"
+[lib]
+path = "src/main.rs"

@@ -101,12 +101,13 @@ fn capture_native_start_layout() {
     let _ = (&script_path, &output_path);
 }
 
-use crate::components::{ComponentId, needed_files};
+use crate::components::{ComponentId, LEGACY_GUI_FILES, needed_files};
 use crate::install::{
     InstallSummary, find_running_processes, install_selected, resolve_install_dir,
 };
 use crate::manifest::{
-    InstallManifest, build_after_install, canonical_components, load_manifest, save_manifest,
+    InstallManifest, ManifestLayout, build_after_install, canonical_components,
+    legacy_gui_files_to_cleanup, load_manifest, save_manifest, sha256_file,
 };
 use crate::payload;
 use crate::restore_point::{self, RestorePointInfo};
@@ -168,11 +169,7 @@ fn preflight_install(
         .unwrap_or_default();
     all_components.extend_from_slice(selected);
     let merged_components = canonical_components(&all_components);
-    let merged_files: Vec<String> = needed_files(&merged_components)
-        .iter()
-        .map(|name| (*name).to_string())
-        .collect();
-    takeover_selection.validate_features(&merged_files)?;
+    takeover_selection.validate_features(&merged_components)?;
 
     // Check the embedded payload last: manifest and selection errors are more
     // actionable and must not be shadowed by a bare workspace build that has
@@ -227,7 +224,15 @@ fn preflight_install(
     // During an active-takeover upgrade the elevated restore helper stops all
     // WinShell processes from the install directory before any file is written.
     if !upgrade_active {
-        let running = find_running_processes(&install_dir, &files);
+        let mut guard_files: Vec<&str> = files.clone();
+        if existing
+            .as_ref()
+            .is_some_and(|manifest| manifest.layout == ManifestLayout::Legacy)
+            && files.contains(&"win-shell.exe")
+        {
+            guard_files.extend_from_slice(LEGACY_GUI_FILES);
+        }
+        let running = find_running_processes(&install_dir, &guard_files);
         if !running.is_empty() {
             return Err(format!(
                 "以下程序正在运行，请先关闭后重试：{}",
@@ -236,6 +241,42 @@ fn preflight_install(
         }
     }
     Ok(existing)
+}
+
+fn cleanup_legacy_gui_files(
+    install_dir: &Path,
+    existing: &InstallManifest,
+) -> Result<usize, String> {
+    let mut removed = 0usize;
+    for recorded in legacy_gui_files_to_cleanup(existing) {
+        let path = install_dir.join(&recorded.name);
+        let metadata = match std::fs::symlink_metadata(&path) {
+            Ok(metadata) => metadata,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => {
+                return Err(format!(
+                    "检查旧版程序 {} 失败：{err}；旧版本接管已恢复，请关闭占用该文件的程序后重新运行安装器",
+                    path.display()
+                ));
+            }
+        };
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            continue;
+        }
+        let (sha256, size) = sha256_file(&path)?;
+        if sha256 != recorded.sha256 || size != recorded.size {
+            // User-modified or replaced file: leave it untouched.
+            continue;
+        }
+        std::fs::remove_file(&path).map_err(|err| {
+            format!(
+                "删除旧版程序 {} 失败：{err}；旧版本接管已恢复，请关闭占用该文件的程序后重新运行安装器",
+                path.display()
+            )
+        })?;
+        removed += 1;
+    }
+    Ok(removed)
 }
 
 fn restore_point_disabled_for_test() -> bool {
@@ -439,6 +480,24 @@ where
     let summary = install_selected(selected, install_dir_raw, |message, step, total| {
         progress(message, step, total)
     })?;
+
+    // Migrating from a legacy five-exe manifest to the single win-shell.exe
+    // layout: remove old GUI binaries only after verifying their recorded
+    // hash/size, and before rewriting the manifest drops those records.
+    if summary.files.iter().any(|name| name == "win-shell.exe")
+        && let Some(old) = existing.as_ref()
+        && old.layout == ManifestLayout::Legacy
+    {
+        progress("正在清理旧版独立可执行文件", 96, 100);
+        let removed = cleanup_legacy_gui_files(&summary.install_dir, old)?;
+        if removed > 0 {
+            progress(
+                &format!("已清理 {removed} 个旧版独立可执行文件"),
+                96,
+                100,
+            );
+        }
+    }
 
     progress("正在校验并登记安装文件", 97, 100);
     let manifest_without_takeover = build_after_install(
@@ -644,12 +703,12 @@ mod tests {
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("win-taskmgr.exe"), "payload").unwrap();
+        std::fs::write(dir.join("win-shell.exe"), "payload").unwrap();
         let existing = build_after_install(
             &dir,
             None,
             &[ComponentId::Taskmgr],
-            &["win-taskmgr.exe".to_string()],
+            &["win-shell.exe".to_string()],
             TakeoverRecord {
                 features: vec![takeover::TakeoverFeature::TaskManager],
                 services: Vec::new(),
@@ -658,10 +717,10 @@ mod tests {
         .unwrap();
         save_manifest(&dir, &existing).unwrap();
         // A bare workspace test build (`cargo test` without a staged
-        // `target/installer-payload`) cannot embed taskmgr.exe; only assert the
-        // payload guard in that case. Full upgrade behaviour is exercised when
-        // the payload is present (as in scripts/build-installer.ps1 output).
-        if !payload::has_payload("win-taskmgr.exe") {
+        // `target/installer-payload`) cannot embed win-shell.exe; only assert
+        // the payload guard in that case. Full upgrade behaviour is exercised
+        // when the payload is present (as in scripts/build-installer.ps1 output).
+        if !payload::has_payload("win-shell.exe") {
             let err = preflight_install(
                 &[ComponentId::Taskmgr],
                 dir.to_string_lossy().as_ref(),

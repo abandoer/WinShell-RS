@@ -22,7 +22,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW,
     EnumWindows, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindowRect,
-    GetWindowThreadProcessId, IsIconic, KBDLLHOOKSTRUCT, RegisterClassW, SW_RESTORE, SW_SHOW,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, KBDLLHOOKSTRUCT, RegisterClassW, SW_RESTORE, SW_SHOW,
     SetForegroundWindow, SetWindowsHookExW, ShowWindow, ShowWindowAsync, TranslateMessage,
     UnhookWindowsHookEx, WH_KEYBOARD_LL, WINDOW_EX_STYLE, WINDOW_STYLE, WM_KEYDOWN, WM_KEYUP,
     WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW,
@@ -128,6 +128,7 @@ struct WindowQuery<'a> {
     class: &'a str,
     pid: u32,
     exe_name: Option<String>,
+    title_contains: Option<&'a str>,
     found: HWND,
 }
 
@@ -149,6 +150,15 @@ unsafe extern "system" fn enum_window(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let class = String::from_utf16_lossy(&cls[..len as usize]);
     if class != ctx.class {
         return BOOL(1);
+    }
+    if let Some(expected_title) = ctx.title_contains {
+        let mut title = [0u16; 256];
+        let title_len = unsafe { GetWindowTextW(hwnd, &mut title) };
+        if title_len <= 0
+            || !String::from_utf16_lossy(&title[..title_len as usize]).contains(expected_title)
+        {
+            return BOOL(1);
+        }
     }
     let mut rect = RECT::default();
     let rect_ok = unsafe { GetWindowRect(hwnd, &mut rect) }.is_ok();
@@ -206,6 +216,7 @@ fn find_taskmgr_window() -> HWND {
         class: "Zed::Window",
         pid: target,
         exe_name: None,
+        title_contains: None,
         found: HWND::default(),
     };
     let res = unsafe { EnumWindows(Some(enum_window), LPARAM(&mut ctx as *mut _ as isize)) };
@@ -226,11 +237,12 @@ fn find_window_for_current_exe() -> HWND {
                 .to_string_lossy()
                 .to_ascii_lowercase()
         })
-        .unwrap_or_else(|| "win-taskmgr.exe".to_string());
+        .unwrap_or_else(|| crate::WIN_SHELL_EXE.to_string());
     let mut ctx = WindowQuery {
         class: "Zed::Window",
         pid: 0,
         exe_name: Some(exe),
+        title_contains: Some("任务管理器"),
         found: HWND::default(),
     };
     unsafe {
@@ -446,24 +458,12 @@ impl Drop for SingletonGuard {
     }
 }
 
-/// Acquires a per-executable-name mutex. Returns `None` when another instance of
-/// the same executable already holds it.
+/// Acquires the session-wide Task Manager singleton mutex.
+///
+/// Only the Task Manager mode calls this (including `win-shell.exe taskmgr`);
+/// other modes of the shared executable never acquire it.
 pub fn try_singleton() -> Option<SingletonGuard> {
-    let exe = std::env::current_exe()
-        .ok()
-        .map(|p| {
-            p.file_name()
-                .unwrap_or_default()
-                .to_string_lossy()
-                .to_ascii_lowercase()
-        })
-        .unwrap_or_else(|| "win-taskmgr.exe".to_string());
-    // Only the real win-taskmgr.exe enforces the singleton; renamed copies used
-    // as GUI test fixtures keep their independent multi-process behaviour.
-    if exe != "win-taskmgr.exe" {
-        return Some(SingletonGuard(HANDLE::default()));
-    }
-    let name = wide(&format!("Local\\win-shell-rs-taskmgr-{exe}"));
+    let name = wide("Local\\win-shell-rs-taskmgr");
     let handle = match unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) } {
         Ok(handle) => handle,
         Err(_) => return Some(SingletonGuard(HANDLE::default())),

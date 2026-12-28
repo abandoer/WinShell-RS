@@ -2566,7 +2566,18 @@ impl TaskManagerApp {
                             let result = std::env::current_exe()
                                 .map_err(|err| err.raw_os_error().unwrap_or(1) as u32)
                                 .and_then(|path| {
-                                    open_path_as_admin_with_args(&path, "--page processes")
+                                    let is_multi = path
+                                        .file_name()
+                                        .and_then(|name| name.to_str())
+                                        .is_some_and(|name| {
+                                            name.eq_ignore_ascii_case(win_sysinfo::WIN_SHELL_EXE)
+                                        });
+                                    let args = if is_multi {
+                                        "taskmgr --page processes"
+                                    } else {
+                                        "--page processes"
+                                    };
+                                    open_path_as_admin_with_args(&path, args)
                                 });
                             this.action_message = Some(match result {
                                 Ok(()) => ActionMessage {
@@ -2730,7 +2741,15 @@ impl TaskManagerApp {
 // Entry point
 // ---------------------------------------------------------------------------
 
-fn main() {
+pub fn run() {
+    let startup_args: Vec<String> = win_sysinfo::app_args();
+    if startup_args.iter().skip(1).any(|arg| arg == "--help" || arg == "-h") {
+        println!("win-shell.exe taskmgr — 任务管理器");
+        println!(
+            "用法: win-shell.exe taskmgr [--page processes|performance|app-history|startup|users|details|services|settings] [--new-task <命令>]"
+        );
+        return;
+    }
     // Single-instance Task Manager: a second launch (e.g. Ctrl+Shift+Esc via
     // IFEO or the Start menu) restores and focuses the existing window instead
     // of opening another copy.
@@ -2758,7 +2777,7 @@ fn main() {
             winui_core::apply_theme_with(cx, &theme);
 
             // Optional `--page <name>` for development / screenshots (default: Processes).
-            let args: Vec<String> = std::env::args().collect();
+            let args: Vec<String> = win_sysinfo::app_args();
             let initial_page = args
                 .iter()
                 .position(|arg| arg == "--page")

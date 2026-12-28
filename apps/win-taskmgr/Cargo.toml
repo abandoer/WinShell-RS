@@ -1,4 +1,5 @@
 [package]
+autobins = false
 name = "win-taskmgr"
 description = "Rust Task Manager (Win11 26H2 layout baseline): live processes, performance charts, details and material diagnostics."
 version.workspace = true
@@ -12,5 +13,5 @@ win-sysinfo = { path = "../../crates/win-sysinfo" }
 win-fs = { path = "../../crates/win-fs" }
 winui-core = { path = "../../crates/winui-core" }
 
-[build-dependencies]
-embed-resource = "3.0.12"
+[lib]
+path = "src/main.rs"

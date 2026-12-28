@@ -24,7 +24,7 @@ if ($manifestText -notmatch ('name="WinShell\.RS\.Installer"\s+version="' + [reg
 Write-Host "WinShell-RS version: $version"
 
 Write-Host '[1/4] Building release component executables...'
-& $cargo build --release -p win-files -p win-taskmgr -p win-start -p win-island -p win-shell-host -p win-shell-install -p win-shell-launcher -p win-shell-watchdog -p win-taskmgr-install -p win-shellhook
+& $cargo build --release -p win-shell -p win-shell-install -p win-shell-launcher -p win-shell-watchdog -p win-taskmgr-install -p win-shellhook
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 Write-Host '[2/4] Building 32-bit WH_SHELL hook bridge (x86 flash support)...'
@@ -37,11 +37,7 @@ if (Test-Path -LiteralPath $payload) { Remove-Item -LiteralPath $payload -Recurs
 New-Item -ItemType Directory -Force -Path $payload | Out-Null
 
 $exeFiles = @(
-    'win-files.exe',
-    'win-taskmgr.exe',
-    'win-start.exe',
-    'win-island.exe',
-    'win-shell-host.exe',
+    'win-shell.exe',
     'win-shell-install.exe',
     'win-shell-launcher.exe',
     'win-shell-watchdog.exe',

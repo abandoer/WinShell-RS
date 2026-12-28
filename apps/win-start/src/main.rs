@@ -4124,7 +4124,7 @@ impl Render for StartMenuApp {
     }
 }
 fn parse_args() -> Result<StartOptions, String> {
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = win_sysinfo::app_args();
     let mut options = StartOptions::default();
     let mut index = 1;
     while index < args.len() {
@@ -4183,9 +4183,9 @@ fn parse_args() -> Result<StartOptions, String> {
                 options.monitor = Some((left, top, right, bottom, scale));
             }
             "--help" | "-h" => {
-                println!("win-start — 开始菜单");
+                println!("win-shell.exe start — 开始菜单");
                 println!(
-                    "用法: win-start [--all-apps] [--view categories|grid|list] [--search] [--query <关键词>] [--stay-open] [--tray] [--hidden] [--monitor left,top,right,bottom,scale]"
+                    "用法: win-shell.exe start [--all-apps] [--view categories|grid|list] [--search] [--query <关键词>] [--stay-open] [--tray] [--hidden] [--monitor left,top,right,bottom,scale]"
                 );
                 println!("  --all-apps   以列表视图打开内联“全部”区（历史参数兼容）");
                 println!("  --view       指定“全部”区初始视图：categories / grid / list");
@@ -4239,7 +4239,7 @@ fn acquire_start_tray_mutex() -> bool {
     }
 }
 
-fn main() {
+pub fn run() {
     let options = match parse_args() {
         Ok(options) => options,
         Err(message) => {
@@ -4247,7 +4247,10 @@ fn main() {
             std::process::exit(2);
         }
     };
-    if std::env::args().any(|arg| arg == "--help" || arg == "-h") {
+    if win_sysinfo::app_args()
+        .iter()
+        .any(|arg| arg == "--help" || arg == "-h")
+    {
         return;
     }
     if options.tray_mode && !options.stay_open && !acquire_start_tray_mutex() {

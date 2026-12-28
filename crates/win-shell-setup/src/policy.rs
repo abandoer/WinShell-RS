@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 /// What the watchdog should do after observing a host exit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WatchdogAction {
-    /// Relaunch `win-shell-host.exe`.
+    /// Relaunch `win-shell.exe` (host mode).
     RestartHost,
     /// Too many crashes in the window: run the restore path and bring back
     /// `explorer.exe`.

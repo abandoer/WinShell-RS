@@ -4,6 +4,7 @@
 //! expands it into a tabbed card; leaving auto-collapses unless the user pinned
 //! it. All state lives in one local JSON file and all tabs work offline.
 
+#[path = "platform.rs"]
 mod platform;
 
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -12,7 +13,7 @@ use gpui_kit::*;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use win_island::{
+use crate::{
     ClipItem, IslandData, LocalNow, Reminder, SearchEntry, SearchEntry as Entry, add_shelf_paths,
     build_search_index, data_dir, export_shelf_item, format_date_zh, load_data, log_line,
     now_local, parse_reminder, push_clipboard, push_recent, save_data, search_entries, stamp_parts,
@@ -535,7 +536,7 @@ impl IslandApp {
     }
 
     fn launch_entry(&mut self, entry: SearchEntry) {
-        match win_island::launch_search_entry(&entry) {
+        match crate::launch_search_entry(&entry) {
             Ok(()) => {
                 push_recent(&mut self.data, &entry.title, &entry.target);
                 self.save();
@@ -1399,7 +1400,7 @@ impl IslandApp {
                     cell.unwrap_or(0)
                 );
                 let has_reminder = cell.is_some_and(|d| {
-                    let day = win_island::days_from_civil(self.cal_year, self.cal_month, d);
+                    let day = crate::days_from_civil(self.cal_year, self.cal_month, d);
                     self.data
                         .reminders
                         .iter()
@@ -2229,8 +2230,8 @@ impl Render for IslandApp {
     }
 }
 
-fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+pub fn run() {
+    let args: Vec<String> = win_sysinfo::app_args().into_iter().skip(1).collect();
     let mut initial_tab = None;
     let mut i = 0;
     while i < args.len() {
@@ -2244,7 +2245,7 @@ fn main() {
         if args[i] == "--help" || args[i] == "-h" {
             println!("WinShell Island — 顶部灵动岛");
             println!(
-                "用法: win-island [--tab music|search|calendar|notes|shelf|controls|tasks|tools]"
+                "用法: win-shell.exe island [--tab music|search|calendar|notes|shelf|controls|tasks|tools]"
             );
             return;
         }

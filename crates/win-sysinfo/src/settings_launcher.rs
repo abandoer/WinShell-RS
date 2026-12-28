@@ -10,7 +10,7 @@
 //! keyboard hook) dropped keyboard input.
 //!
 //! The launcher below maps the supported `ms-settings:` pages to
-//! `win-shell-host.exe --settings <page>` and spawns that window directly.
+//! `win-shell.exe host --settings <page>` and spawns that window directly.
 //! The spawn itself is non-blocking; callers never wait for the child. When the
 //! shell host cannot be located (for example WinShell components were used as a
 //! portable app beside native Explorer) the original URI is handed to a
@@ -94,15 +94,21 @@ fn host_exe_path() -> Option<PathBuf> {
         }
     }
     let current = std::env::current_exe().ok()?;
-    if current
+    let name = current
         .file_name()
         .and_then(|name| name.to_str())
-        .is_some_and(|name| name.eq_ignore_ascii_case("win-shell-host.exe"))
-    {
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if name == crate::WIN_SHELL_EXE || name == "win-shell-host.exe" {
         return Some(current);
     }
-    let sibling = current.parent()?.join("win-shell-host.exe");
-    sibling.is_file().then_some(sibling)
+    let dir = current.parent()?;
+    let multi = dir.join(crate::WIN_SHELL_EXE);
+    if multi.is_file() {
+        return Some(multi);
+    }
+    let legacy = dir.join("win-shell-host.exe");
+    legacy.is_file().then_some(legacy)
 }
 
 /// Spawns the WinShell Settings window on `page` without waiting for it.
@@ -110,7 +116,15 @@ pub fn spawn_settings_app(page: &str) -> Result<(), u32> {
     let page = page.trim();
     let page = if page.is_empty() { "home" } else { page };
     let host = host_exe_path().ok_or(2u32)?;
-    Command::new(&host)
+    let mut command = Command::new(&host);
+    let is_multi = host
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case(crate::WIN_SHELL_EXE));
+    if is_multi {
+        command.arg("host");
+    }
+    command
         .arg("--settings")
         .arg(page)
         .creation_flags(CREATE_NO_WINDOW)
@@ -121,7 +135,7 @@ pub fn spawn_settings_app(page: &str) -> Result<(), u32> {
 
 /// Opens an `ms-settings:` URI without blocking the caller.
 ///
-/// Preferred path: spawn `win-shell-host.exe --settings <page>`.
+/// Preferred path: spawn `win-shell.exe host --settings <page>`.
 /// Fallback (host not installed beside the caller): dispatch the original URI
 /// on a detached thread so a 45 s UWP timeout can never freeze the UI or the
 /// GPUI background executor.

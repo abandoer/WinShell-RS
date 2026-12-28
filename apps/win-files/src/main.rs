@@ -4911,9 +4911,16 @@ impl FileExplorerApp {
                 }
                 "n" => {
                     if let Ok(exe) = std::env::current_exe() {
+                        let is_multi = exe
+                            .file_name()
+                            .and_then(|name| name.to_str())
+                            .is_some_and(|name| name.eq_ignore_ascii_case(win_sysinfo::WIN_SHELL_EXE));
                         let mut cmd = std::process::Command::new(exe);
                         use std::os::windows::process::CommandExt;
                         cmd.creation_flags(0x0800_0000);
+                        if is_multi {
+                            cmd.arg("files");
+                        }
                         let tab = &self.tabs[self.active];
                         if tab.special.is_none() {
                             cmd.arg("--path").arg(&tab.path);
@@ -11095,8 +11102,15 @@ fn partition_initial_targets(args: &[String]) -> (Vec<PathBuf>, Vec<String>) {
     (dirs, external)
 }
 
-fn main() {
-    let startup_args: Vec<String> = std::env::args().collect();
+pub fn run() {
+    let startup_args: Vec<String> = win_sysinfo::app_args();
+    if startup_args.iter().skip(1).any(|arg| arg == "--help" || arg == "-h") {
+        println!("win-shell.exe files — 文件资源管理器");
+        println!(
+            "用法: win-shell.exe files [--path <目录>]... [--this-pc] [--recycle-bin] [--open-with <文件>]"
+        );
+        return;
+    }
     if let Some(target) = open_with_picker::parse_open_with_arg(&startup_args) {
         open_with_picker::run(target);
         return;
@@ -11132,7 +11146,7 @@ fn main() {
 
             // Optional repeated `--path <dir>` for development / screenshots: the first
             // path is the initial tab and each additional path opens one more tab.
-            let args: Vec<String> = std::env::args().collect();
+            let args: Vec<String> = win_sysinfo::app_args();
             let (initial_paths, external_targets) = partition_initial_targets(&args);
             // Without --path the Explorer opens the "此电脑" page like clicking This PC.
             // `--recycle-bin` opens the Recycle Bin page directly (used by the desktop

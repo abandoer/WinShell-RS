@@ -1,4 +1,5 @@
 [package]
+autobins = false
 name = "win-files"
 description = "Rust File Explorer (Win11 26H2 layout baseline): navigation pane, command bar, breadcrumbs, details view."
 version.workspace = true
@@ -12,5 +13,5 @@ win-fs = { path = "../../crates/win-fs" }
 win-sysinfo = { path = "../../crates/win-sysinfo" }
 winui-core = { path = "../../crates/winui-core" }
 
-[build-dependencies]
-embed-resource = "3.0.12"
+[lib]
+path = "src/main.rs"

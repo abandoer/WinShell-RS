@@ -13,15 +13,42 @@ use std::path::{Path, PathBuf};
 use sha2::{Digest, Sha256};
 
 use crate::components::{
-    ALL_COMPONENTS, ComponentId, FILE_ORDER, is_known_legacy_shortcut, legacy_shortcut_allowed,
-    needed_files, parse_component,
+    ALL_COMPONENTS, ComponentId, FILE_ORDER, LEGACY_GUI_FILES, is_known_legacy_shortcut,
+    legacy_shortcut_allowed, needed_files, needed_files_legacy, parse_component,
 };
 use crate::takeover::{
     OptionalService, TakeoverFeature, TakeoverRecord, UninstallTakeoverPlan, plan_uninstall_restore,
 };
 
 pub const MANIFEST_FILE_NAME: &str = ".winshell-install-manifest.tsv";
-const HEADER: &str = "WINSHELL_INSTALL_MANIFEST_V1";
+const HEADER: &str = "WINSHELL_INSTALL_MANIFEST_V2";
+const HEADER_LEGACY: &str = "WINSHELL_INSTALL_MANIFEST_V1";
+
+/// V1 manifests describe the old five-executable layout; V2 records the
+/// single `win-shell.exe` layout. Keeping the distinction lets upgrades,
+/// partial uninstalls and legacy shortcut cleanup recognize both safely.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ManifestLayout {
+    Legacy,
+    #[default]
+    SingleExe,
+}
+
+impl ManifestLayout {
+    fn header(self) -> &'static str {
+        match self {
+            Self::Legacy => HEADER_LEGACY,
+            Self::SingleExe => HEADER,
+        }
+    }
+
+    fn required_files(self, components: &[ComponentId]) -> Vec<&'static str> {
+        match self {
+            Self::Legacy => needed_files_legacy(components),
+            Self::SingleExe => needed_files(components),
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ShortcutRootKind {
@@ -69,6 +96,7 @@ pub struct InstalledShortcut {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct InstallManifest {
+    pub layout: ManifestLayout,
     pub components: Vec<ComponentId>,
     pub files: Vec<InstalledFile>,
     pub shortcuts: Vec<InstalledShortcut>,
@@ -136,6 +164,7 @@ fn parse_manifest(text: &str) -> Result<InstallManifest, String> {
     let mut takeover_features: Vec<TakeoverFeature> = Vec::new();
     let mut takeover_services: Vec<OptionalService> = Vec::new();
     let mut saw_header = false;
+    let mut layout = ManifestLayout::SingleExe;
 
     for (index, raw_line) in text.lines().enumerate() {
         let line = raw_line.trim_end_matches('\r');
@@ -144,9 +173,11 @@ fn parse_manifest(text: &str) -> Result<InstallManifest, String> {
             if line.trim().is_empty() {
                 continue;
             }
-            if line != HEADER {
-                return Err("缺少或无法识别清单头".to_string());
-            }
+            layout = match line {
+                HEADER => ManifestLayout::SingleExe,
+                HEADER_LEGACY => ManifestLayout::Legacy,
+                _ => return Err("缺少或无法识别清单头".to_string()),
+            };
             saw_header = true;
             continue;
         }
@@ -240,7 +271,7 @@ fn parse_manifest(text: &str) -> Result<InstallManifest, String> {
         return Err("未记录任何已安装组件".to_string());
     }
     let components = canonical_components(&components);
-    let required_files = needed_files(&components);
+    let required_files = layout.required_files(&components);
     // Older releases wrote manifests before newer component files existed
     // (for example win-island.exe was added to Host after the first public
     // installer). Treat absent records as untracked legacy files instead of a
@@ -277,15 +308,20 @@ fn parse_manifest(text: &str) -> Result<InstallManifest, String> {
     if takeover.has_feature(TakeoverFeature::Shell) && !components.contains(&ComponentId::Host) {
         return Err("清单记录了 Shell 接管，但未安装桌面与任务栏外壳组件".to_string());
     }
-    if takeover.has_feature(TakeoverFeature::FileManager) && !files.contains_key("win-files.exe") {
-        return Err("清单记录了文件管理器接管，但缺少 win-files.exe".to_string());
-    }
-    if takeover.has_feature(TakeoverFeature::TaskManager) && !files.contains_key("win-taskmgr.exe")
+    if takeover.has_feature(TakeoverFeature::FileManager)
+        && !components.contains(&ComponentId::Files)
+        && !components.contains(&ComponentId::Host)
     {
-        return Err("清单记录了任务管理器接管，但缺少 win-taskmgr.exe".to_string());
+        return Err("清单记录了文件管理器接管，但未安装文件资源管理器或桌面与任务栏外壳组件".to_string());
+    }
+    if takeover.has_feature(TakeoverFeature::TaskManager)
+        && !components.contains(&ComponentId::Taskmgr)
+    {
+        return Err("清单记录了任务管理器接管，但未安装任务管理器组件".to_string());
     }
 
     Ok(InstallManifest {
+        layout,
         components,
         files: ordered_files,
         shortcuts: ordered_shortcuts,
@@ -296,14 +332,14 @@ fn parse_manifest(text: &str) -> Result<InstallManifest, String> {
 fn serialize_manifest(manifest: &InstallManifest) -> String {
     let components = canonical_components(&manifest.components);
     let mut output = String::new();
-    output.push_str(HEADER);
+    output.push_str(manifest.layout.header());
     output.push('\n');
     for component in &components {
         output.push_str("component=");
         output.push_str(component.id());
         output.push('\n');
     }
-    let required_files = needed_files(&components);
+    let required_files = manifest.layout.required_files(&components);
     for name in &required_files {
         if let Some(file) = manifest.files.iter().find(|entry| entry.name == *name) {
             use std::fmt::Write as _;
@@ -406,11 +442,26 @@ pub fn build_after_install(
     }
     all_components.extend_from_slice(selected);
     let components = canonical_components(&all_components);
+    let switching_to_single_exe = written_files.iter().any(|name| name == "win-shell.exe");
+    let layout = if switching_to_single_exe {
+        ManifestLayout::SingleExe
+    } else {
+        existing
+            .map(|manifest| manifest.layout)
+            .unwrap_or(ManifestLayout::SingleExe)
+    };
 
-    let required_files = needed_files(&components);
+    let required_files = layout.required_files(&components);
     let mut file_map: BTreeMap<String, InstalledFile> = BTreeMap::new();
     if let Some(existing) = existing {
         for file in &existing.files {
+            // Switching from the legacy five-exe layout to single-exe drops
+            // every old GUI executable record; the caller deletes those files
+            // after verifying their recorded hashes.
+            if layout == ManifestLayout::SingleExe && LEGACY_GUI_FILES.contains(&file.name.as_str())
+            {
+                continue;
+            }
             file_map.insert(file.name.clone(), file.clone());
         }
     }
@@ -454,26 +505,50 @@ pub fn build_after_install(
     let shortcuts = Vec::new();
 
     let takeover = takeover.canonical();
-    if takeover.has_feature(TakeoverFeature::Shell) && !components.contains(&ComponentId::Host) {
-        return Err("接管桌面与任务栏外壳需要同时安装桌面与任务栏外壳组件".to_string());
-    }
-    if takeover.has_feature(TakeoverFeature::FileManager)
-        && !files.iter().any(|file| file.name == "win-files.exe")
-    {
-        return Err("接管文件管理器需要安装 win-files.exe".to_string());
-    }
-    if takeover.has_feature(TakeoverFeature::TaskManager)
-        && !files.iter().any(|file| file.name == "win-taskmgr.exe")
-    {
-        return Err("接管任务管理器需要安装 win-taskmgr.exe".to_string());
-    }
+    validate_takeover_components(&components, &takeover)?;
 
     Ok(InstallManifest {
+        layout,
         components,
         files,
         shortcuts,
         takeover,
     })
+}
+
+fn validate_takeover_components(
+    components: &[ComponentId],
+    takeover: &TakeoverRecord,
+) -> Result<(), String> {
+    if takeover.has_feature(TakeoverFeature::Shell) && !components.contains(&ComponentId::Host) {
+        return Err("接管桌面与任务栏外壳需要同时安装桌面与任务栏外壳组件".to_string());
+    }
+    if takeover.has_feature(TakeoverFeature::FileManager)
+        && !components.contains(&ComponentId::Files)
+        && !components.contains(&ComponentId::Host)
+    {
+        return Err("接管文件管理器需要安装文件资源管理器或桌面与任务栏外壳组件".to_string());
+    }
+    if takeover.has_feature(TakeoverFeature::TaskManager)
+        && !components.contains(&ComponentId::Taskmgr)
+    {
+        return Err("接管任务管理器需要安装任务管理器组件".to_string());
+    }
+    Ok(())
+}
+
+/// Legacy GUI executables recorded by `manifest` that must be removed after a
+/// safe hash check when upgrading to the single-executable layout.
+pub fn legacy_gui_files_to_cleanup(manifest: &InstallManifest) -> Vec<InstalledFile> {
+    if manifest.layout != ManifestLayout::Legacy {
+        return Vec::new();
+    }
+    manifest
+        .files
+        .iter()
+        .filter(|file| LEGACY_GUI_FILES.contains(&file.name.as_str()))
+        .cloned()
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -517,7 +592,7 @@ pub fn plan_uninstall(
         .copied()
         .filter(|id| !targets.contains(id))
         .collect();
-    let remaining_files = needed_files(&remaining_components);
+    let remaining_files = manifest.layout.required_files(&remaining_components);
     let files_to_remove: Vec<InstalledFile> = manifest
         .files
         .iter()
@@ -529,15 +604,7 @@ pub fn plan_uninstall(
     // write the updated manifest with no shortcut records.
     let shortcuts_to_remove: Vec<InstalledShortcut> = manifest.shortcuts.clone();
 
-    let remaining_file_names: Vec<String> = remaining_files
-        .iter()
-        .map(|name| (*name).to_string())
-        .collect();
-    let takeover_plan = plan_uninstall_restore(
-        &manifest.takeover,
-        &remaining_components,
-        &remaining_file_names,
-    );
+    let takeover_plan = plan_uninstall_restore(&manifest.takeover, &remaining_components);
     let updated_manifest = if remaining_components.is_empty() {
         None
     } else {
@@ -552,6 +619,7 @@ pub fn plan_uninstall(
             }
         }
         Some(InstallManifest {
+            layout: manifest.layout,
             components: remaining_components.clone(),
             files,
             shortcuts: Vec::new(),
@@ -594,15 +662,37 @@ mod tests {
         build_after_install(dir, None, components, &written, TakeoverRecord::default()).unwrap()
     }
 
+    fn sample_legacy_manifest(dir: &Path, components: &[ComponentId]) -> InstallManifest {
+        let mut files = Vec::new();
+        for name in needed_files_legacy(components) {
+            fs::write(dir.join(name), format!("legacy-{name}")).unwrap();
+            let (sha256, size) = sha256_file(&dir.join(name)).unwrap();
+            files.push(InstalledFile {
+                name: name.to_string(),
+                sha256,
+                size,
+            });
+        }
+        let manifest = InstallManifest {
+            layout: ManifestLayout::Legacy,
+            components: canonical_components(components),
+            files,
+            shortcuts: Vec::new(),
+            takeover: TakeoverRecord::default(),
+        };
+        save_manifest(dir, &manifest).unwrap();
+        load_manifest(dir).unwrap().expect("legacy manifest loads")
+    }
+
     fn legacy_manifest_text(
         components: &[ComponentId],
         shortcuts: &[(&str, &str, &str)],
     ) -> String {
-        let mut out = format!("{HEADER}\n");
+        let mut out = format!("{HEADER_LEGACY}\n");
         for id in canonical_components(components) {
             out.push_str(&format!("component={}\n", id.id()));
         }
-        for name in needed_files(components) {
+        for name in needed_files_legacy(components) {
             out.push_str(&format!("file={name}\t{}\t{}\n", "0".repeat(64), 1));
         }
         for (root, name, target) in shortcuts {
@@ -622,14 +712,16 @@ mod tests {
             loaded.components,
             vec![ComponentId::Files, ComponentId::Taskmgr]
         );
-        assert_eq!(loaded.files.len(), 2);
+        assert_eq!(loaded.files.len(), 1);
+        assert_eq!(loaded.files[0].name, "win-shell.exe");
         assert!(
             loaded.shortcuts.is_empty(),
             "new installs create no shortcuts"
         );
-        let (hash, size) = sha256_file(&dir.join("win-files.exe")).unwrap();
+        let (hash, size) = sha256_file(&dir.join("win-shell.exe")).unwrap();
         assert_eq!(hash.len(), 64);
-        assert_eq!(size, "payload-win-files.exe".len() as u64);
+        assert_eq!(size, "payload-win-shell.exe".len() as u64);
+        assert_eq!(manifest.layout, ManifestLayout::SingleExe);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -645,6 +737,7 @@ mod tests {
             ],
         );
         let manifest = parse_manifest(&text).expect("legacy manifest should load");
+        assert_eq!(manifest.layout, ManifestLayout::Legacy);
         assert_eq!(manifest.shortcuts.len(), 3);
         let plan = plan_uninstall(&manifest, &[ComponentId::Files], false).unwrap();
         assert_eq!(plan.shortcuts_to_remove.len(), 3);
@@ -677,8 +770,15 @@ mod tests {
         save_manifest(&dir, &manifest).unwrap();
         let path = manifest_path(&dir);
         let text = fs::read_to_string(&path).unwrap();
-        fs::write(&path, text.replace("win-files.exe", "..\\evil.exe")).unwrap();
+        fs::write(&path, text.replace("win-shell.exe", "..\\evil.exe")).unwrap();
         assert!(load_manifest(&dir).is_err());
+
+        // A V2 manifest cannot smuggle legacy GUI file records back in.
+        let bad_legacy_file = format!(
+            "{HEADER}\ncomponent=files\nfile=win-files.exe\t{}\t1\n",
+            "0".repeat(64)
+        );
+        assert!(parse_manifest(&bad_legacy_file).is_err());
 
         fs::write(&path, "garbage").unwrap();
         assert!(load_manifest(&dir).is_err());
@@ -734,18 +834,30 @@ mod tests {
 
         // Files-only manifest with Shell takeover must be rejected.
         let files_dir = temp_dir("takeover-mismatch");
-        fs::write(files_dir.join("win-files.exe"), "payload").unwrap();
+        fs::write(files_dir.join("win-shell.exe"), "payload").unwrap();
         let files_only = build_after_install(
             &files_dir,
             None,
             &[ComponentId::Files],
-            &["win-files.exe".to_string()],
+            &["win-shell.exe".to_string()],
             TakeoverRecord {
                 features: vec![TakeoverFeature::Shell],
                 services: Vec::new(),
             },
         );
         assert!(files_only.is_err());
+        // Shared win-shell.exe does not let Files claim Task Manager takeover.
+        let taskmgr_mismatch = build_after_install(
+            &files_dir,
+            None,
+            &[ComponentId::Files],
+            &["win-shell.exe".to_string()],
+            TakeoverRecord {
+                features: vec![TakeoverFeature::TaskManager],
+                services: Vec::new(),
+            },
+        );
+        assert!(taskmgr_mismatch.is_err());
         let _ = fs::remove_dir_all(&files_dir);
 
         // Uninstall Host while Files remains restores the Shell snapshot and
@@ -783,23 +895,27 @@ mod tests {
         let plan = plan_uninstall(&manifest, &[ComponentId::Host], false).unwrap();
         assert_eq!(plan.target_components, vec![ComponentId::Host]);
         assert_eq!(plan.remaining_components, vec![ComponentId::Files]);
-        // Host and files share win-files.exe / win-start.exe: only host-only
-        // files are removed.
+        // Host and files share win-shell.exe; only host-only files are removed.
         assert!(
             !plan
                 .files_to_remove
                 .iter()
-                .any(|f| f.name == "win-files.exe")
+                .any(|f| f.name == "win-shell.exe")
         );
         assert!(
             plan.files_to_remove
                 .iter()
-                .any(|f| f.name == "win-shell-host.exe")
+                .any(|f| f.name == "win-shell-launcher.exe")
         );
         assert!(
             plan.files_to_remove
                 .iter()
-                .any(|f| f.name == "win-start.exe")
+                .any(|f| f.name == "win_shellhook.dll")
+        );
+        assert!(
+            plan.files_to_remove
+                .iter()
+                .any(|f| f.name == "restore-shell.ps1")
         );
         let updated = plan.updated_manifest.unwrap();
         assert_eq!(updated.components, vec![ComponentId::Files]);
@@ -833,7 +949,8 @@ mod tests {
             ComponentId::Start,
             ComponentId::Tools,
         ];
-        let full = sample_manifest(&dir, &all);
+        let full = sample_legacy_manifest(&dir, &all);
+        assert_eq!(full.layout, ManifestLayout::Legacy);
         // Reproduce the real pre-island manifest: every old record is valid,
         // win-island.exe simply did not exist yet (neither on disk nor in the
         // manifest).
@@ -844,6 +961,7 @@ mod tests {
         let loaded = load_manifest(&dir)
             .unwrap()
             .expect("legacy manifest must load");
+        assert_eq!(loaded.layout, ManifestLayout::Legacy);
         assert_eq!(loaded.files.len(), full.files.len() - 1);
         assert!(
             !loaded
@@ -856,6 +974,7 @@ mod tests {
         // manifest lacks the newly introduced Host file record.
         let plan = plan_uninstall(&loaded, &[ComponentId::Files], false).unwrap();
         let updated = plan.updated_manifest.expect("remaining host manifest");
+        assert_eq!(updated.layout, ManifestLayout::Legacy);
         assert!(
             !updated
                 .files
@@ -863,9 +982,10 @@ mod tests {
                 .any(|file| file.name == "win-island.exe")
         );
 
-        // Partial upgrade that does not install Host: missing record stays
-        // untracked/absent and the rewritten manifest still round-trips.
+        // Partial upgrade that still writes a legacy exe (no win-shell.exe)
+        // keeps legacy layout and leaves missing records untracked/absent.
         let written_taskmgr = vec!["win-taskmgr.exe".to_string()];
+        fs::write(dir.join("win-taskmgr.exe"), "new-taskmgr-payload").unwrap();
         let partial = build_after_install(
             &dir,
             Some(&loaded),
@@ -874,6 +994,7 @@ mod tests {
             TakeoverRecord::default(),
         )
         .unwrap();
+        assert_eq!(partial.layout, ManifestLayout::Legacy);
         assert!(
             !partial
                 .files
@@ -886,8 +1007,8 @@ mod tests {
             partial.components
         );
 
-        // If the missing file is already present on disk (partial upgrade not
-        // touching Host), the builder adopts and hashes it.
+        // If the missing legacy file is already present on disk (partial
+        // upgrade not touching Host), the builder adopts and hashes it.
         fs::write(dir.join("win-island.exe"), "island-payload").unwrap();
         let written_tools: Vec<String> = needed_files(&[ComponentId::Tools])
             .iter()
@@ -901,6 +1022,7 @@ mod tests {
             TakeoverRecord::default(),
         )
         .unwrap();
+        assert_eq!(adopted.layout, ManifestLayout::Legacy);
         assert!(
             adopted
                 .files
@@ -908,8 +1030,11 @@ mod tests {
                 .any(|file| file.name == "win-island.exe")
         );
 
-        // Full upgrade writes all files including win-island.exe and records it.
-        fs::write(dir.join("win-island.exe"), "new-island-payload").unwrap();
+        // Full upgrade writes win-shell.exe + helpers and switches to V2:
+        // legacy GUI records are dropped and the manifest reloads as SingleExe.
+        for name in needed_files(&all) {
+            fs::write(dir.join(name), format!("new-{name}-payload")).unwrap();
+        }
         let written_all: Vec<String> = needed_files(&all)
             .iter()
             .map(|name| (*name).to_string())
@@ -922,21 +1047,39 @@ mod tests {
             TakeoverRecord::default(),
         )
         .unwrap();
-        let island = upgraded
-            .files
-            .iter()
-            .find(|file| file.name == "win-island.exe")
-            .expect("upgraded manifest tracks win-island.exe");
-        assert_eq!(island.size, "new-island-payload".len() as u64);
-        save_manifest(&dir, &upgraded).unwrap();
-        let reloaded = load_manifest(&dir).unwrap().expect("upgraded manifest");
-        assert_eq!(reloaded.files.len(), full.files.len());
+        assert_eq!(upgraded.layout, ManifestLayout::SingleExe);
         assert!(
-            reloaded
+            upgraded
                 .files
                 .iter()
-                .any(|file| file.name == "win-island.exe")
+                .any(|file| file.name == "win-shell.exe")
         );
+        assert!(
+            !upgraded
+                .files
+                .iter()
+                .any(|file| LEGACY_GUI_FILES.contains(&file.name.as_str()))
+        );
+        save_manifest(&dir, &upgraded).unwrap();
+        let reloaded = load_manifest(&dir).unwrap().expect("upgraded manifest");
+        assert_eq!(reloaded.layout, ManifestLayout::SingleExe);
+        assert_eq!(reloaded.files.len(), needed_files(&all).len());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn legacy_gui_cleanup_only_lists_legacy_manifests() {
+        let dir = temp_dir("legacy-cleanup");
+        let legacy = sample_legacy_manifest(&dir, &[ComponentId::Host]);
+        let cleanup = legacy_gui_files_to_cleanup(&legacy);
+        let names: Vec<&str> = cleanup.iter().map(|file| file.name.as_str()).collect();
+        assert!(names.contains(&"win-shell-host.exe"));
+        assert!(names.contains(&"win-files.exe"));
+        assert!(names.contains(&"win-island.exe"));
+        assert!(!names.contains(&"win-shell-install.exe"));
+
+        let new = sample_manifest(&dir, &[ComponentId::Host]);
+        assert!(legacy_gui_files_to_cleanup(&new).is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 }

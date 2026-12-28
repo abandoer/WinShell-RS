@@ -813,14 +813,8 @@ fn desktop_label(name: &str, color: Rgba) -> AnyElement {
 
 fn spawn_win_files_flag(flag: &str) -> Result<(), String> {
     let current = std::env::current_exe().map_err(|err| format!("无法定位当前程序：{err}"))?;
-    let dir = current
-        .parent()
-        .ok_or_else(|| "无法定位 win-files.exe 所在目录".to_string())?;
-    let target = dir.join("win-files.exe");
-    if !target.is_file() {
-        return Err(format!("未找到 {}", target.display()));
-    }
-    hidden_command(&target)
+    hidden_command(&current)
+        .arg("files")
         .arg(flag)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -830,16 +824,10 @@ fn spawn_win_files_flag(flag: &str) -> Result<(), String> {
         .map_err(|err| err.to_string())
 }
 
-fn spawn_sibling_exe(name: &str) -> Result<(), String> {
+fn spawn_mode(mode: &str) -> Result<(), String> {
     let current = std::env::current_exe().map_err(|err| format!("无法定位当前程序：{err}"))?;
-    let dir = current
-        .parent()
-        .ok_or_else(|| format!("无法定位 {name} 所在目录"))?;
-    let target = dir.join(name);
-    if !target.is_file() {
-        return Err(format!("未找到 {}", target.display()));
-    }
-    hidden_command(&target)
+    hidden_command(&current)
+        .arg(mode)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -870,18 +858,12 @@ fn ensure_start_prewarmed(rect: ScreenRect, scale: f32) {
     let Ok(current) = std::env::current_exe() else {
         return;
     };
-    let Some(dir) = current.parent() else {
-        return;
-    };
-    let target = dir.join("win-start.exe");
-    if !target.is_file() {
-        return;
-    }
     let monitor = format!(
         "{},{},{},{},{:.3}",
         rect.left, rect.top, rect.right, rect.bottom, scale
     );
-    let _ = hidden_command(&target)
+    let _ = hidden_command(&current)
+        .arg("start")
         .arg("--tray")
         .arg("--no-tray-icon")
         .arg("--hidden")
@@ -5462,6 +5444,7 @@ struct PinnedTaskbarApp {
     label: String,
     shortcut: PathBuf,
     target_exe_name: Option<String>,
+    shortcut_arguments: String,
     is_explorer: bool,
     icon_path: PathBuf,
 }
@@ -5472,7 +5455,10 @@ impl PinnedTaskbarApp {
             .file_stem()
             .map(|stem| stem.to_string_lossy().to_string())
             .unwrap_or_default();
-        let target = win_sysinfo::desktop_style::resolve_shortcut_target(&shortcut);
+        let (target, shortcut_arguments) =
+            win_sysinfo::desktop_style::resolve_shortcut_details(&shortcut)
+                .map(|(target, arguments)| (Some(target), arguments))
+                .unwrap_or((None, String::new()));
         let target_exe_name = target
             .as_ref()
             .and_then(|path| path.file_name())
@@ -5498,27 +5484,49 @@ impl PinnedTaskbarApp {
             label,
             shortcut,
             target_exe_name,
+            shortcut_arguments,
             is_explorer,
             icon_path,
         }
     }
 
+    fn window_is_win_files(window: &ShellWindow) -> bool {
+        let Some(name) = window
+            .exe_path
+            .as_ref()
+            .and_then(|path| path.file_name())
+            .and_then(|name| name.to_str())
+        else {
+            return false;
+        };
+        name.eq_ignore_ascii_case("win-files.exe")
+            || (name.eq_ignore_ascii_case("win-shell.exe")
+                && window.title.contains("文件资源管理器"))
+    }
+
     fn window_matches_pinned_app(&self, window: &ShellWindow) -> bool {
         if self.is_explorer {
-            return window
-                .exe_path
-                .as_ref()
-                .and_then(|path| path.file_name())
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.eq_ignore_ascii_case("win-files.exe"));
+            return Self::window_is_win_files(window);
         }
         self.target_exe_name.as_deref().is_some_and(|exe_name| {
-            window
+            let name_matches = window
                 .exe_path
                 .as_ref()
                 .and_then(|path| path.file_name())
                 .and_then(|name| name.to_str())
-                .is_some_and(|name| name.eq_ignore_ascii_case(exe_name))
+                .is_some_and(|name| name.eq_ignore_ascii_case(exe_name));
+            if !name_matches {
+                return false;
+            }
+            if exe_name.eq_ignore_ascii_case("win-shell.exe") {
+                return win_sysinfo::shell_windows::shell_mode_from_shortcut_arguments(
+                    &self.shortcut_arguments,
+                )
+                .is_some_and(|mode| {
+                    win_sysinfo::shell_windows::shell_window_mode(window) == Some(mode)
+                });
+            }
+            true
         })
     }
 
@@ -8099,17 +8107,6 @@ impl TaskbarApp {
             cx.notify();
             return;
         };
-        let Some(dir) = current.parent() else {
-            self.set_status("无法定位 shell 所在目录");
-            cx.notify();
-            return;
-        };
-        let start_exe = dir.join("win-start.exe");
-        if !start_exe.exists() {
-            self.set_status("未找到同目录的 win-start.exe");
-            cx.notify();
-            return;
-        }
         self.start_pressed_at = Some(now);
         let monitor_arg = format!(
             "{},{},{},{},{}",
@@ -8120,7 +8117,8 @@ impl TaskbarApp {
             scale
         );
         taskbar_log(&format!("start-click spawn monitor={monitor_arg}"));
-        match hidden_command(&start_exe)
+        match hidden_command(&current)
+            .arg("start")
             .arg("--tray")
             .arg("--no-tray-icon")
             .arg("--monitor")
@@ -8195,7 +8193,7 @@ impl TaskbarApp {
             A::SystemAbout => win_sysinfo::settings_launcher::spawn_settings_app("about")
                 .map_err(|code| format!("错误 {code}")),
             A::FileExplorer => spawn_win_files_flag("--this-pc"),
-            A::TaskManager => spawn_sibling_exe("win-taskmgr.exe"),
+            A::TaskManager => spawn_mode("taskmgr"),
             A::Search => {
                 self.search_button_click(cx);
                 Ok(())
@@ -8284,17 +8282,6 @@ impl TaskbarApp {
             cx.notify();
             return;
         };
-        let Some(dir) = current.parent() else {
-            self.set_status("无法定位 shell 所在目录");
-            cx.notify();
-            return;
-        };
-        let start_exe = dir.join("win-start.exe");
-        if !start_exe.exists() {
-            self.set_status("未找到同目录的 win-start.exe");
-            cx.notify();
-            return;
-        }
         self.start_pressed_at = Some(now);
         let monitor_arg = format!(
             "{},{},{},{},{}",
@@ -8306,9 +8293,10 @@ impl TaskbarApp {
         );
         taskbar_log(&format!(
             "search-click target=spawn exe=\"{}\" monitor={monitor_arg}",
-            start_exe.display()
+            current.display()
         ));
-        match hidden_command(&start_exe)
+        match hidden_command(&current)
+            .arg("start")
             .arg("--tray")
             .arg("--no-tray-icon")
             .arg("--search")
@@ -8502,7 +8490,7 @@ impl TaskbarApp {
                     taskbar_log("taskbar-menu action=taskmanager ok=true dry_run=true");
                     self.set_status("已打开任务管理器（演练）");
                 } else {
-                    let result = spawn_sibling_exe("win-taskmgr.exe").or_else(|sibling_err| {
+                    let result = spawn_mode("taskmgr").or_else(|sibling_err| {
                         win_sysinfo::launch_new_task("taskmgr.exe")
                             .map_err(|code| format!("{sibling_err}；系统任务管理器错误 {code}"))
                     });
@@ -8672,17 +8660,56 @@ impl TaskbarApp {
             }
             Some(TaskbarWindowMenuAction::PinToTaskbar) => {
                 let exe = windows.iter().find_map(|window| window.exe_path.clone());
-                match exe {
-                    Some(exe) => match win_sysinfo::desktop_style::pin_taskbar_executable(&exe) {
+                let primary = windows.first();
+                let is_shell_exe = exe
+                    .as_ref()
+                    .and_then(|path| path.file_name())
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.eq_ignore_ascii_case("win-shell.exe"));
+                let shell_mode = is_shell_exe
+                    .then(|| {
+                        primary.and_then(win_sysinfo::shell_windows::shell_window_mode)
+                    })
+                    .flatten();
+                let arguments = shell_mode
+                    .and_then(win_sysinfo::shell_windows::shell_mode_shortcut_arguments)
+                    .unwrap_or("");
+                let display_stem = match shell_mode {
+                    Some("files") => Some("WinShell 文件资源管理器"),
+                    Some("taskmgr") => Some("WinShell 任务管理器"),
+                    Some("settings") => Some("WinShell 设置"),
+                    Some("island") => Some("WinShell 灵动岛"),
+                    _ => None,
+                };
+                let pin_result = match exe {
+                    Some(_) if is_shell_exe && shell_mode.is_none() => {
+                        self.set_status("无法固定：未识别的 WinShell 窗口模式");
+                        None
+                    }
+                    Some(exe) => Some((
+                        exe.clone(),
+                        win_sysinfo::desktop_style::pin_taskbar_shortcut(
+                            &exe,
+                            arguments,
+                            display_stem,
+                        ),
+                    )),
+                    None => {
+                        self.set_status("无法固定：未找到应用的可执行文件路径");
+                        None
+                    }
+                };
+                if let Some((exe, result)) = pin_result {
+                    match result {
                         Ok(shortcut) => {
                             taskbar_log(&format!(
-                                "window-menu pin ok=true exe=\"{}\" shortcut=\"{}\"",
+                                "window-menu pin ok=true exe=\"{}\" args=\"{}\" shortcut=\"{}\"",
                                 exe.display(),
+                                arguments,
                                 shortcut.display()
                             ));
                             self.reload_pinned_apps();
-                            let label = windows
-                                .first()
+                            let label = primary
                                 .map(|window| window.title.clone())
                                 .unwrap_or_default();
                             self.set_status(format!("已固定到任务栏：{label}"));
@@ -8694,9 +8721,6 @@ impl TaskbarApp {
                             ));
                             self.set_status(format!("固定到任务栏失败（错误 {code}）"));
                         }
-                    },
-                    None => {
-                        self.set_status("无法固定：未找到应用的可执行文件路径");
                     }
                 }
             }
@@ -8990,12 +9014,7 @@ impl TaskbarApp {
             {
                 continue;
             }
-            let key = window
-                .exe_path
-                .as_ref()
-                .map(|path| path.to_string_lossy().to_ascii_lowercase())
-                .filter(|key| !key.is_empty())
-                .unwrap_or_else(|| format!("pid:{}", window.pid));
+            let key = win_sysinfo::shell_windows::taskbar_group_key(window);
             if let Some((_, members)) = groups.iter_mut().find(|(existing, _)| *existing == key) {
                 members.push(window.clone());
             } else {
@@ -14247,7 +14266,7 @@ fn parse_args() -> Result<HostOptions, String> {
         dock: win_sysinfo::desktop_style::taskbar_dock_edge(),
         ..HostOptions::default()
     };
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let args: Vec<String> = win_sysinfo::app_args().into_iter().skip(1).collect();
     let mut index = 0usize;
     while index < args.len() {
         match args[index].as_str() {
@@ -14271,9 +14290,9 @@ fn parse_args() -> Result<HostOptions, String> {
                 }
             }
             "--help" | "-h" => {
-                println!("win-shell-host — 桌面与任务栏外壳");
+                println!("win-shell.exe host — 桌面与任务栏外壳");
                 println!(
-                    "用法: win-shell-host [--dock bottom|top|left|right] [--reserve-work-area]"
+                    "用法: win-shell.exe [host] [--dock bottom|top|left|right] [--reserve-work-area]"
                 );
                 println!(
                     "  --dock bottom|top|left|right  覆盖任务栏停靠边缘（默认读取任务栏位置设置）"
@@ -14662,12 +14681,15 @@ fn should_wait_as_shell_placeholder(parent_name: Option<&str>) -> bool {
     }
 }
 
-fn main() {
+pub fn run() {
     if let Some(page) = settings_ui::settings_page_from_args() {
         settings_ui::run(page);
         return;
     }
-    if std::env::args().any(|arg| arg == "--help" || arg == "-h") {
+    if win_sysinfo::app_args()
+        .iter()
+        .any(|arg| arg == "--help" || arg == "-h")
+    {
         let _ = parse_args();
         return;
     }

@@ -7,15 +7,11 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 
 const PAYLOAD_FILES: &[&str] = &[
-    "win-files.exe",
-    "win-taskmgr.exe",
-    "win-start.exe",
-    "win-shell-host.exe",
+    "win-shell.exe",
     "win-shell-install.exe",
     "win-shell-launcher.exe",
     "win-shell-watchdog.exe",
     "win-taskmgr-install.exe",
-    "win-island.exe",
     "win_shellhook.dll",
     "win-shellhook32.exe",
     "win_shellhook32.dll",
