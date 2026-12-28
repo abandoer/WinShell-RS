@@ -23,13 +23,13 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, POINT, RECT};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
     TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GUITHREADINFO, GetClassNameW, GetForegroundWindow, GetGUIThreadInfo,
+    EnumWindows, GUITHREADINFO, GetClassNameW, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
     GetWindowRect, HWND_TOP, IsWindow, IsWindowVisible, SW_SHOWNORMAL, SWP_NOSIZE, SWP_SHOWWINDOW,
     SetForegroundWindow, SetWindowPos, ShowWindow,
 };
@@ -130,11 +130,11 @@ pub fn local_foreground_owner() -> Option<isize> {
 /// Snapshot of the currently existing `Open With` windows, captured before
 /// `ShellExecuteExW` so the watcher only considers windows created by the
 /// launch that follows.
-pub(crate) struct OpenWithSnapshot {
+pub struct OpenWithSnapshot {
     hwnds: Vec<isize>,
 }
 
-pub(crate) fn snapshot_for_launch() -> OpenWithSnapshot {
+pub fn snapshot_for_launch() -> OpenWithSnapshot {
     OpenWithSnapshot {
         hwnds: collect_open_with_windows(),
     }
@@ -263,7 +263,7 @@ unsafe extern "system" fn enum_open_with_window(hwnd: HWND, lparam: LPARAM) -> B
 /// `before` must be the result of [`snapshot_for_launch`] captured before
 /// `ShellExecuteExW` was invoked.  `owner` is the HWND passed to the shell
 /// execute call, used to pick the monitor the chooser should appear on.
-pub(crate) fn watch_new_open_with(before: OpenWithSnapshot, owner: Option<isize>) {
+pub fn watch_new_open_with(before: OpenWithSnapshot, owner: Option<isize>) {
     let _ = std::thread::Builder::new()
         .name("open-with-guard".into())
         .spawn(move || watch_loop(before.hwnds, owner));
@@ -402,18 +402,17 @@ fn record_correction(corrections: &mut HashMap<isize, (Instant, u32)>, hwnd: isi
     entry.1 = entry.1.saturating_add(1);
 }
 
-/// A window is reachable when enough of it intersects at least one monitor:
-/// at least 240 px wide (or its full width when narrower) and 120 px tall (or
-/// its full height when shorter), so both the title bar and content are
-/// visible and clickable.
+/// A window is reachable when most of it (at least 85% of its area) is inside
+/// one monitor. A top-left parking offset can still leave a 240x120 clickable
+/// patch visible while the dialog is mostly off-screen; ratio-based checking
+/// catches that case.
 fn rect_is_accessible_on_monitors(rect: RectI, monitors: &[RectI]) -> bool {
-    let width = rect.width();
-    let height = rect.height();
+    let width = rect.width() as i64;
+    let height = rect.height() as i64;
     if width <= 0 || height <= 0 {
         return false;
     }
-    let need_w = width.min(240) as i64;
-    let need_h = height.min(120) as i64;
+    let area = width * height;
     monitors.iter().any(|monitor| {
         let left = rect.left.max(monitor.left);
         let top = rect.top.max(monitor.top);
@@ -421,12 +420,13 @@ fn rect_is_accessible_on_monitors(rect: RectI, monitors: &[RectI]) -> bool {
         let bottom = rect.bottom.min(monitor.bottom);
         let visible_w = (right - left).max(0) as i64;
         let visible_h = (bottom - top).max(0) as i64;
-        visible_w >= need_w && visible_h >= need_h
+        visible_w * visible_h * 100 >= area * 85
     })
 }
 
-fn pick_target_monitor(
+fn pick_target_monitor_at(
     owner_rect: Option<RectI>,
+    cursor: Option<(i32, i32)>,
     monitors: &[MonitorInfo],
 ) -> Option<&MonitorInfo> {
     if let Some(owner_rect) = owner_rect
@@ -446,10 +446,28 @@ fn pick_target_monitor(
     {
         return Some(monitor);
     }
+    if let Some((x, y)) = cursor
+        && let Some(monitor) = monitors.iter().find(|m| {
+            x >= m.rect.left && x < m.rect.right && y >= m.rect.top && y < m.rect.bottom
+        })
+    {
+        return Some(monitor);
+    }
     monitors
         .iter()
         .find(|m| m.primary)
         .or_else(|| monitors.first())
+}
+
+fn pick_target_monitor(
+    owner_rect: Option<RectI>,
+    monitors: &[MonitorInfo],
+) -> Option<&MonitorInfo> {
+    let mut point = POINT::default();
+    let cursor = unsafe { GetCursorPos(&mut point) }
+        .ok()
+        .map(|_| (point.x, point.y));
+    pick_target_monitor_at(owner_rect, cursor, monitors)
 }
 
 fn axis_center(
@@ -1062,6 +1080,18 @@ mod tests {
             bottom: 824,
         };
         assert!(!rect_is_accessible_on_monitors(mostly_offscreen, &monitors));
+        // Top-left parking offset: 240x120+ still visible, but most of the
+        // dialog is outside the screen.
+        let top_left_offscreen = RectI {
+            left: -200,
+            top: -150,
+            right: 248,
+            bottom: 474,
+        };
+        assert!(!rect_is_accessible_on_monitors(
+            top_left_offscreen,
+            &monitors
+        ));
     }
 
     #[test]
@@ -1082,11 +1112,17 @@ mod tests {
             right: 3700,
             bottom: 900,
         });
-        let target = pick_target_monitor(owner_on_secondary, &monitors).unwrap();
+        let target = pick_target_monitor_at(owner_on_secondary, None, &monitors).unwrap();
         assert_eq!(centered_on_monitor(dialog, target), (2656, 228));
 
-        let target = pick_target_monitor(None, &monitors).unwrap();
+        let target = pick_target_monitor_at(None, None, &monitors).unwrap();
         assert_eq!(centered_on_monitor(dialog, target), (736, 228));
+
+        // Context-menu launches use a hidden popup owner; when its rect is
+        // unusable the monitor under the cursor (where the menu was opened)
+        // must win over the primary monitor.
+        let target = pick_target_monitor_at(None, Some((3000, 400)), &monitors).unwrap();
+        assert_eq!(centered_on_monitor(dialog, target), (2656, 228));
     }
 
     #[test]

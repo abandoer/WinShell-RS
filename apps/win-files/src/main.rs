@@ -760,7 +760,7 @@ struct FileExplorerApp {
     this_pc_icon_cache: RefCell<HashMap<PathBuf, Option<Arc<Image>>>>,
     /// Shell namespace icons (Home / Gallery / This PC / Network) extracted at
     /// 32px so the 16px sidebar renders the authentic Windows 11 icons.
-    special_icon_cache: RefCell<HashMap<&'static str, Option<Arc<Image>>>>,
+    special_icon_cache: RefCell<HashMap<String, Option<Arc<Image>>>>,
     action_input: Entity<InputState>,
     address_input: Entity<InputState>,
     address_editing: bool,
@@ -1306,15 +1306,25 @@ impl FileExplorerApp {
     }
 
     fn special_icon_for(&self, parsing: &'static str) -> Option<Arc<Image>> {
-        if let Some(cached) = self.special_icon_cache.borrow().get(parsing) {
+        let recycle_empty = (parsing == "shell:RecycleBinFolder").then(win_fs::recycle_bin_is_empty);
+        let cache_key = match recycle_empty {
+            Some(empty) => format!("{parsing}|empty={empty}"),
+            None => parsing.to_string(),
+        };
+        if let Some(cached) = self.special_icon_cache.borrow().get(&cache_key) {
             return cached.clone();
         }
-        let image = win_fs::extract_parsing_name_icon_png(parsing, 32)
+        let png = match recycle_empty {
+            Some(empty) => win_fs::recycle_bin_icon_png(empty, 32)
+                .or_else(|_| win_fs::extract_parsing_name_icon_png(parsing, 32)),
+            None => win_fs::extract_parsing_name_icon_png(parsing, 32),
+        };
+        let image = png
             .ok()
             .map(|png| Arc::new(Image::from_bytes(ImageFormat::Png, png)));
         self.special_icon_cache
             .borrow_mut()
-            .insert(parsing, image.clone());
+            .insert(cache_key, image.clone());
         image
     }
 

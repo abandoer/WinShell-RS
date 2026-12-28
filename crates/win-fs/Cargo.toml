@@ -7,6 +7,7 @@ description = "Filesystem data layer for the Rust File Explorer: listing, sortin
 
 [dependencies]
 png = "0.18"
+win-sysinfo = { path = "../win-sysinfo" }
 windows-core = { version = "0.101.0", default-features = false, features = ["std", "proc-macros"] }
 windows = { workspace = true, features = [
     "Win32_Foundation",

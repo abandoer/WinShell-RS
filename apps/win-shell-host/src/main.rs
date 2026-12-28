@@ -3222,6 +3222,12 @@ impl DesktopApp {
         if !self.icons_enabled {
             return;
         }
+        let recycle_empty = win_fs::recycle_bin_is_empty();
+        if self.recycle_icon_empty != Some(recycle_empty) {
+            self.recycle_icon_empty = Some(recycle_empty);
+            self.icon_cache.borrow_mut().clear();
+            desktop_log(&format!("recycle-state empty={recycle_empty} after=refresh"));
+        }
         self.desktop_entries = load_desktop_entries();
         self.selected_desktop
             .retain(|path| self.desktop_entries.iter().any(|entry| &entry.path == path));

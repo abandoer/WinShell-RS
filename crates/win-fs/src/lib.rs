@@ -1276,16 +1276,32 @@ fn dir_has_recycle_files(dir: &Path) -> bool {
     false
 }
 
-/// True when `dir` contains at least one Shell-visible Recycle Bin item
-/// record (`$I*` metadata file). Orphan `$R*` payloads or empty directories
-/// left behind by locked/failed deletes are not Shell items and must not keep
-/// the Recycle Bin shown as non-empty forever.
+/// True when `dir` contains at least one Shell-visible Recycle Bin item:
+/// a parseable `$I*` metadata record paired with its `$R*` payload. Orphan
+/// `$I*` records (for example leftovers from Explorer's own "empty" command)
+/// and orphan `$R*` payloads are not Shell items and must not keep the bin/icon
+/// "full".
 fn dir_has_recycle_items(dir: &Path) -> bool {
-    scan_dir_entries(dir, "$I*")
-        .into_iter()
-        .any(|(name, attrs, _, _)| {
-            attrs & FILE_ATTRIBUTE_DIRECTORY.0 == 0 && strip_recycle_prefix(&name, "$I").is_some()
-        })
+    for (name, attrs, _, _) in scan_dir_entries(dir, "$I*") {
+        if attrs & FILE_ATTRIBUTE_DIRECTORY.0 != 0 {
+            continue;
+        }
+        let Some(suffix) = strip_recycle_prefix(&name, "$I") else {
+            continue;
+        };
+        let payload = dir.join(format!("$R{suffix}"));
+        if std::fs::metadata(&payload).is_err() {
+            continue;
+        }
+        if std::fs::read(dir.join(&name))
+            .ok()
+            .and_then(|bytes| parse_recycle_info(&bytes))
+            .is_some()
+        {
+            return true;
+        }
+    }
+    false
 }
 
 /// Resolves the SID-level directories that actually contain `$I*`/`$R*`
@@ -3489,6 +3505,12 @@ fn invoke_shell_context_command(
             nShow: SW_SHOWNORMAL.0,
             ..Default::default()
         };
+        // Context-menu "打开方式" / "选择其他应用" launches the system
+        // OpenWith.exe dialog directly from the Shell menu, bypassing
+        // win_sysinfo::open_path. Watch that launch too so its off-screen
+        // parking position is centered on the monitor hosting the menu.
+        let open_with_before = win_sysinfo::open_with::snapshot_for_launch();
+        win_sysinfo::open_with::watch_new_open_with(open_with_before, Some(hwnd.0 as isize));
         ctx.InvokeCommand(&info as *const CMINVOKECOMMANDINFOEX as *const CMINVOKECOMMANDINFO)
             .map_err(|err| err.code().0 as u32)
     }
@@ -3621,6 +3643,11 @@ pub struct ShellBackgroundMenuState {
 struct ShellContextMenuBuild {
     ctx: IContextMenu,
     keepalive: Option<IShellView>,
+    /// First selected item for an item menu. The native "打开方式" verb
+    /// launches OpenWith.exe, which on Windows 11 26H2 can show only the
+    /// "仅一次 / 始终" buttons with an empty application list under WinShell;
+    /// intercept it and open WinShell's own chooser instead.
+    open_with_path: Option<PathBuf>,
 }
 
 enum ShellMenuOutcome {
@@ -3662,6 +3689,11 @@ const ITEM_CMD_DELETE: u32 = 0x7D51;
 /// item-array `IContextMenu` mis-resolves the numeric Properties offset to the
 /// desktop ("此项目的属性未知"), so the host opens the property sheet itself.
 const ITEM_CMD_PROPERTIES: u32 = 0x7D52;
+/// Host-handled command ID for the item menu's "打开方式" / "选择其他应用"
+/// verb. The system OpenWith.exe chooser can render only its footer buttons
+/// with no applications while WinShell replaces Explorer, so the host opens
+/// its built-in chooser instead.
+const ITEM_CMD_OPEN_WITH: u32 = 0x7D53;
 
 /// Maps the stable host command IDs from the rebuilt view background menu to
 /// a host-side action. `desktop` distinguishes the desktop's sort field order
@@ -3853,46 +3885,108 @@ fn is_delete_item_label(label: &str) -> bool {
     zh_multi || en_multi
 }
 
-fn is_properties_item_label(label: &str) -> bool {
+fn menu_label_stem(label: &str) -> String {
     let normalized = normalized_menu_label(label);
     let head = normalized.split('\t').next().unwrap_or_default();
-    let stem = head
-        .split(['(', '（'])
+    head.split(['(', '（'])
         .next()
         .unwrap_or(head)
-        .trim_end_matches('.');
-    matches!(stem, "属性" | "屬性" | "properties")
+        .trim_end_matches('.')
+        .to_string()
 }
 
-/// Rewrites the native item menu's Delete and Properties verbs into host
-/// commands. Delete must use the owning file manager's recycle-bin pipeline and
-/// undo history; Properties must be opened by the host because the raw
-/// `IContextMenu` numeric verb targets the desktop folder instead of the item.
+fn is_properties_item_label(label: &str) -> bool {
+    matches!(
+        menu_label_stem(label).as_str(),
+        "属性" | "屬性" | "properties"
+    )
+}
+
+fn is_open_with_item_label(label: &str) -> bool {
+    matches!(
+        menu_label_stem(label).as_str(),
+        "打开方式" | "開啟方式" | "openwith"
+    )
+}
+
+fn is_choose_another_app_label(label: &str) -> bool {
+    let normalized = normalized_menu_label(label);
+    let head = normalized
+        .split(['\t', '…'])
+        .next()
+        .unwrap_or_default()
+        .split(['(', '（'])
+        .next()
+        .unwrap_or_default()
+        .trim_end_matches('.');
+    matches!(
+        head,
+        "选择其他应用" | "選擇其他應用" | "chooseanotherapp" | "moreapps" | "lookforanotherapp"
+    )
+}
+
+unsafe fn rewrite_menu_item_id(
+    menu: HMENU,
+    index: i32,
+    host_id: u32,
+) -> bool {
+    let info = MENUITEMINFOW {
+        cbSize: size_of::<MENUITEMINFOW>() as u32,
+        fMask: MIIM_ID,
+        wID: host_id,
+        ..Default::default()
+    };
+    unsafe { SetMenuItemInfoW(menu, index as u32, true, &info) }.is_ok()
+}
+
+/// Rewrites the native item menu's host-handled verbs:
+/// - Delete must use the owning file manager's recycle-bin pipeline and undo
+///   history, so it is only rewritten when `intercept_delete` is true.
+/// - Properties must be opened by the host because the raw `IContextMenu`
+///   numeric verb targets the desktop folder instead of the item.
+/// - Open With / Choose another app must use WinShell's built-in chooser,
+///   because system OpenWith.exe can render an empty app list with only the
+///   "仅一次 / 始终" footer while WinShell replaces Explorer.
+///
 /// Returns true when at least one item was rewritten.
-unsafe fn rewrite_item_menu_commands(menu: HMENU) -> bool {
+unsafe fn rewrite_item_menu_commands(menu: HMENU, intercept_delete: bool) -> bool {
     let mut rewrote = false;
     unsafe {
         let count = GetMenuItemCount(Some(menu));
         for index in 0..count {
-            if !GetSubMenu(menu, index).0.is_null() {
+            let label = menu_label(menu, index);
+            let submenu = GetSubMenu(menu, index);
+            if !submenu.0.is_null() {
+                if is_open_with_item_label(&label) {
+                    let sub_count = GetMenuItemCount(Some(submenu));
+                    for sub_index in 0..sub_count {
+                        if !GetSubMenu(submenu, sub_index).0.is_null() {
+                            continue;
+                        }
+                        let sub_label = menu_label(submenu, sub_index);
+                        if is_choose_another_app_label(&sub_label)
+                            && rewrite_menu_item_id(submenu, sub_index, ITEM_CMD_OPEN_WITH)
+                        {
+                            rewrote = true;
+                        }
+                    }
+                }
                 continue;
             }
-            let label = menu_label(menu, index);
-            let host_id = if is_delete_item_label(&label) {
+            let host_id = if is_open_with_item_label(&label) {
+                ITEM_CMD_OPEN_WITH
+            } else if !intercept_delete {
+                continue;
+            } else if is_delete_item_label(&label) {
                 ITEM_CMD_DELETE
             } else if is_properties_item_label(&label) {
                 ITEM_CMD_PROPERTIES
             } else {
                 continue;
             };
-            let info = MENUITEMINFOW {
-                cbSize: size_of::<MENUITEMINFOW>() as u32,
-                fMask: MIIM_ID,
-                wID: host_id,
-                ..Default::default()
-            };
-            let _ = SetMenuItemInfoW(menu, index as u32, true, &info);
-            rewrote = true;
+            if rewrite_menu_item_id(menu, index, host_id) {
+                rewrote = true;
+            }
         }
     }
     rewrote
@@ -4304,6 +4398,7 @@ fn present_shell_context_menu(
     let ShellContextMenuBuild {
         ctx,
         keepalive: _keepalive,
+        open_with_path,
     } = build;
     unsafe {
         host.ctx3 = ctx.cast::<IContextMenu3>().ok();
@@ -4324,8 +4419,8 @@ fn present_shell_context_menu(
             }
             if let Some((desktop, state)) = background {
                 prepare_background_menu(menu, desktop, state);
-            } else if intercept_item_delete {
-                let _ = rewrite_item_menu_commands(menu);
+            } else {
+                let _ = rewrite_item_menu_commands(menu, intercept_item_delete);
             }
             let cmd =
                 track_popup_menu_following_right_click(menu, 0x0102, popup_x, popup_y, hwnd) as u32;
@@ -4334,6 +4429,12 @@ fn present_shell_context_menu(
                     && let Some(action) = background_menu_action(cmd, desktop)
                 {
                     return Ok(Some(ShellMenuOutcome::Background(action)));
+                }
+                if cmd == ITEM_CMD_OPEN_WITH {
+                    if let Some(path) = open_with_path.as_deref() {
+                        let _ = win_sysinfo::open_with::launch_app_chooser(path);
+                    }
+                    return Ok(None);
                 }
                 if cmd == ITEM_CMD_DELETE {
                     return Ok(Some(ShellMenuOutcome::Item(ShellItemAction::Delete)));
@@ -4446,6 +4547,7 @@ pub fn show_shell_context_menu(paths: &[PathBuf], screen_x: i32, screen_y: i32) 
             build_shell_items_context_menu(paths).map(|ctx| ShellContextMenuBuild {
                 ctx,
                 keepalive: None,
+                open_with_path: paths.first().cloned(),
             })
         },
     )
@@ -4477,6 +4579,7 @@ pub fn run_shell_items_context_menu(
             build_shell_items_context_menu(paths).map(|ctx| ShellContextMenuBuild {
                 ctx,
                 keepalive: None,
+                open_with_path: paths.first().cloned(),
             })
         },
     )?;
@@ -4507,6 +4610,7 @@ unsafe fn build_view_background_context_menu(
             return Ok(ShellContextMenuBuild {
                 ctx,
                 keepalive: Some(view),
+                open_with_path: None,
             });
         }
         let ctx: IContextMenu = folder
@@ -4515,6 +4619,7 @@ unsafe fn build_view_background_context_menu(
         Ok(ShellContextMenuBuild {
             ctx,
             keepalive: None,
+            open_with_path: None,
         })
     }
 }
@@ -5020,19 +5125,14 @@ pub fn recycle_bin_item_count() -> Option<i64> {
 /// True when the Recycle Bin has no items. Honors the isolated fixture root
 /// (`WIN_SHELL_RECYCLE_ROOT`) used by verification tests.
 pub fn recycle_bin_is_empty() -> bool {
-    if std::env::var_os("WIN_SHELL_RECYCLE_ROOT").is_some() {
-        return list_recycle_bin().is_empty();
-    }
-    // Fast path for UI polling: inspect `$I*` item records in discovered
+    // Fast path for UI polling: inspect `$I*`/`$R*` pairs in discovered
     // Recycle Bin directories. `SHQueryRecycleBinW(NULL)` enumerates every
     // drive and can stall for tens of seconds on disconnected/removable media.
     !recycle_bin_has_item_records()
 }
 
-/// True when any discovered Recycle Bin directory has a Shell-visible `$I*`
-/// item record. Orphan `$R*` payloads or leftover `$R*` directories left by
-/// locked/failed deletes are not Shell items and must not keep the bin/icon
-/// "full" after it was emptied.
+/// True when any discovered Recycle Bin directory has a Shell-visible item
+/// (`$I*` metadata paired with `$R*` payload).
 fn recycle_bin_has_item_records() -> bool {
     for root in recycle_bin_roots() {
         if dir_has_recycle_items(&root) {
@@ -6397,7 +6497,21 @@ mod tests {
         assert!(!recycle_bin_has_item_records());
         assert!(recycle_bin_is_empty());
 
-        // A real item record makes the bin non-empty again.
+        // Explorer's own "empty" can also leave orphan `$I` metadata records
+        // (no matching `$R` payload), including zero-byte records. Those are
+        // not visible Shell items either and must not keep the icon "full".
+        write_test_recycle_info(
+            &sid.join("$IORPHAN_INFO.bin"),
+            r"C:\Work\ghost.bin",
+            4,
+            ticks,
+        );
+        std::fs::write(sid.join("$IZERO.tsv"), b"").unwrap();
+        assert!(!dir_has_recycle_items(&sid));
+        assert!(!recycle_bin_has_item_records());
+        assert!(recycle_bin_is_empty());
+
+        // A real item record paired with its payload makes the bin non-empty.
         write_test_recycle_info(&sid.join("$IREAL.bin"), r"C:\Work\real.bin", 4, ticks);
         std::fs::write(sid.join("$RREAL.bin"), b"real").unwrap();
         assert!(dir_has_recycle_items(&sid));
@@ -7012,23 +7126,63 @@ mod tests {
         assert!(is_properties_item_label("Properties"));
         assert!(!is_properties_item_label("还原以前的版本(&V)"));
         assert!(!is_properties_item_label("自定义文件夹(&F)..."));
+        assert!(is_open_with_item_label("打开方式(H)"));
+        assert!(is_open_with_item_label("開啟方式(&H)"));
+        assert!(is_open_with_item_label("Open &with"));
+        assert!(!is_open_with_item_label("在记事本中编辑"));
+        assert!(is_choose_another_app_label("选择其他应用"));
+        assert!(is_choose_another_app_label("选择其他应用(&A)..."));
+        assert!(is_choose_another_app_label("Choose another app"));
 
         unsafe {
             use windows::Win32::UI::WindowsAndMessaging::{
-                CreatePopupMenu, DestroyMenu, GetMenuItemID,
+                CreatePopupMenu, DestroyMenu, GetMenuItemID, GetSubMenu,
             };
             let top = CreatePopupMenu().unwrap();
+            append_labeled_item(top, MF_STRING, 110, "打开方式(H)");
             append_labeled_item(top, MF_STRING, 109, "打开(&O)");
             append_labeled_item(top, MF_STRING, 20, "属性(&R)");
             append_labeled_item(top, MF_STRING, 18, "删除(&D)");
             append_labeled_item(top, MF_STRING, 101, "使用火绒安全粉碎文件");
             append_labeled_item(top, MF_STRING, 120, "删除并清空回收站");
-            assert!(rewrite_item_menu_commands(top));
-            assert_eq!(GetMenuItemID(top, 0), 109);
-            assert_eq!(GetMenuItemID(top, 1), ITEM_CMD_PROPERTIES);
-            assert_eq!(GetMenuItemID(top, 2), ITEM_CMD_DELETE);
-            assert_eq!(GetMenuItemID(top, 3), 101);
-            assert_eq!(GetMenuItemID(top, 4), 120);
+            assert!(rewrite_item_menu_commands(top, true));
+            assert_eq!(GetMenuItemID(top, 0), ITEM_CMD_OPEN_WITH);
+            assert_eq!(GetMenuItemID(top, 1), 109);
+            assert_eq!(GetMenuItemID(top, 2), ITEM_CMD_PROPERTIES);
+            assert_eq!(GetMenuItemID(top, 3), ITEM_CMD_DELETE);
+            assert_eq!(GetMenuItemID(top, 4), 101);
+            assert_eq!(GetMenuItemID(top, 5), 120);
+            let _ = DestroyMenu(top);
+
+            // Desktop callers do not intercept Delete/Properties, but Open
+            // With is still rerouted so it never opens the broken native
+            // OpenWith.exe chooser under WinShell.
+            let top = CreatePopupMenu().unwrap();
+            append_labeled_item(top, MF_STRING, 110, "打开方式(H)");
+            append_labeled_item(top, MF_STRING, 20, "属性(&R)");
+            append_labeled_item(top, MF_STRING, 18, "删除(&D)");
+            assert!(rewrite_item_menu_commands(top, false));
+            assert_eq!(GetMenuItemID(top, 0), ITEM_CMD_OPEN_WITH);
+            assert_eq!(GetMenuItemID(top, 1), 20);
+            assert_eq!(GetMenuItemID(top, 2), 18);
+            let _ = DestroyMenu(top);
+
+            // Legacy cascading Open With menu: reroute its "Choose another
+            // app" leaf to WinShell's chooser as well.
+            let top = CreatePopupMenu().unwrap();
+            let sub = CreatePopupMenu().unwrap();
+            append_labeled_item(sub, MF_STRING, 201, "记事本");
+            append_labeled_item(sub, MF_STRING, 202, "选择其他应用(&A)...");
+            let _ = windows::Win32::UI::WindowsAndMessaging::AppendMenuW(
+                top,
+                MF_POPUP,
+                sub.0 as usize,
+                PCWSTR(wide_menu_text("打开方式(H)").as_ptr()),
+            );
+            assert!(rewrite_item_menu_commands(top, true));
+            let rewritten_sub = GetSubMenu(top, 0);
+            assert_eq!(GetMenuItemID(rewritten_sub, 0), 201);
+            assert_eq!(GetMenuItemID(rewritten_sub, 1), ITEM_CMD_OPEN_WITH);
             let _ = DestroyMenu(top);
         }
     }
