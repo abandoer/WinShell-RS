@@ -11086,6 +11086,66 @@ fn normalize_lexical(path: &Path) -> PathBuf {
     }
 }
 
+fn resolve_cli_path(raw: &str, cwd: &Path) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || Path::new(trimmed).is_absolute()
+        || trimmed.contains("://")
+        || trimmed.to_ascii_lowercase().starts_with("shell:")
+    {
+        return trimmed.to_string();
+    }
+    cwd.join(trimmed).to_string_lossy().into_owned()
+}
+
+/// Resolves relative `--path` / `--open-with` values before the process leaves
+/// the caller's working directory, so detaching the inherited cwd cannot break
+/// relative command-line targets.
+fn absolutize_path_args(args: &mut [String], cwd: Option<&Path>) {
+    let Some(cwd) = cwd else {
+        return;
+    };
+    let mut index = 1;
+    while index + 1 < args.len() {
+        let flag = args[index].clone();
+        if flag == "--path" || flag == "--open-with" {
+            args[index + 1] = resolve_cli_path(&args[index + 1], cwd);
+            index += 2;
+        } else {
+            index += 1;
+        }
+    }
+}
+
+fn neutral_working_directory() -> PathBuf {
+    let windows = std::env::var_os("SystemRoot")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let system32 = windows.join("System32");
+    if system32.is_dir() {
+        system32
+    } else if windows.is_dir() {
+        windows
+    } else {
+        PathBuf::from("C:\\")
+    }
+}
+
+/// Drops the working directory inherited from whatever application launched
+/// Explorer. Windows keeps an open handle to a process's current directory,
+/// which prevents apps installed under that directory (for example a
+/// `D:\Doubao\app` updater) from renaming/replacing their own folder while an
+/// Explorer window is open.
+fn release_inherited_working_directory() {
+    let target = neutral_working_directory();
+    let already_detached = std::env::current_dir()
+        .map(|cwd| cwd == target)
+        .unwrap_or(false);
+    if !already_detached {
+        let _ = std::env::set_current_dir(&target);
+    }
+}
+
 /// Splits repeated `--path <target>` arguments into existing directories
 /// (rendered inside WinShell Explorer) and non-directory targets (URLs,
 /// `shell:` namespace items, `.html`/`.url`/`.lnk` files or nonexistent paths)
@@ -11113,7 +11173,9 @@ fn partition_initial_targets(args: &[String]) -> (Vec<PathBuf>, Vec<String>) {
 }
 
 pub fn run() {
-    let startup_args: Vec<String> = win_sysinfo::app_args();
+    let mut startup_args: Vec<String> = win_sysinfo::app_args();
+    let initial_cwd = std::env::current_dir().ok();
+    absolutize_path_args(&mut startup_args, initial_cwd.as_deref());
     if startup_args.iter().skip(1).any(|arg| arg == "--help" || arg == "-h") {
         println!("win-shell.exe files — 文件资源管理器");
         println!(
@@ -11122,12 +11184,14 @@ pub fn run() {
         return;
     }
     if let Some(target) = open_with_picker::parse_open_with_arg(&startup_args) {
+        release_inherited_working_directory();
         open_with_picker::run(target);
         return;
     }
+    release_inherited_working_directory();
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
-        .run(|cx| {
+        .run(move |cx| {
             gpui_kit::init(cx);
 
             let mut theme = ShellTheme::detect_for(BackdropMode::MicaAlt);
@@ -11156,7 +11220,7 @@ pub fn run() {
 
             // Optional repeated `--path <dir>` for development / screenshots: the first
             // path is the initial tab and each additional path opens one more tab.
-            let args: Vec<String> = win_sysinfo::app_args();
+            let args: Vec<String> = startup_args;
             let (initial_paths, external_targets) = partition_initial_targets(&args);
             // Without --path the Explorer opens the "此电脑" page like clicking This PC.
             // `--recycle-bin` opens the Recycle Bin page directly (used by the desktop
@@ -11216,10 +11280,38 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        ContextMenuKind, FileExplorerApp, NativeContextMenuRequest, SpecialView, is_wsl_unc_path,
-        native_context_menu_request_for, nav_path_label, optional_nav_visibility,
-        partition_initial_targets, select_icon_font_for_fonts_dir,
+        ContextMenuKind, FileExplorerApp, NativeContextMenuRequest, SpecialView,
+        absolutize_path_args, is_wsl_unc_path, native_context_menu_request_for, nav_path_label,
+        optional_nav_visibility, partition_initial_targets, resolve_cli_path,
+        select_icon_font_for_fonts_dir,
     };
+
+    #[test]
+    fn relative_cli_paths_are_resolved_before_working_directory_detaches() {
+        use std::path::Path;
+        let cwd = Path::new(r"D:\Doubao\app");
+        let mut args = vec![
+            "win-shell.exe".to_string(),
+            "files".to_string(),
+            "--path".to_string(),
+            r"docs\demo".to_string(),
+            "--path".to_string(),
+            r"C:\Windows".to_string(),
+            "--path".to_string(),
+            "https://example.com/".to_string(),
+            "--path".to_string(),
+            "shell:AppsFolder".to_string(),
+            "--open-with".to_string(),
+            "note.txt".to_string(),
+        ];
+        absolutize_path_args(&mut args, Some(cwd));
+        assert_eq!(Path::new(&args[3]), cwd.join(r"docs\demo"));
+        assert_eq!(Path::new(&args[5]), Path::new(r"C:\Windows"));
+        assert_eq!(args[7], "https://example.com/");
+        assert_eq!(args[9], "shell:AppsFolder");
+        assert_eq!(Path::new(&args[11]), cwd.join("note.txt"));
+        assert_eq!(resolve_cli_path("", cwd), "");
+    }
 
     #[test]
     fn nav_path_label_names_wsl_unc_share() {

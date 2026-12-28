@@ -763,8 +763,13 @@ pub fn show_seconds_in_system_clock() -> bool {
         != 0
 }
 
-fn parse_taskbar_aligned_left(raw: Option<u32>) -> bool {
-    raw == Some(0)
+fn parse_taskbar_aligned_left(raw: Option<u32>, windows_build: u32) -> bool {
+    match raw {
+        Some(value) => value == 0,
+        // Windows 10 has no TaskbarAl value and defaults to left-aligned;
+        // Windows 11 (build 22000+) defaults to centered.
+        None => windows_build > 0 && windows_build < 22000,
+    }
 }
 
 fn parse_taskbar_button_visible(raw: Option<u32>) -> bool {
@@ -773,10 +778,13 @@ fn parse_taskbar_button_visible(raw: Option<u32>) -> bool {
 
 /// Taskbar icon alignment (`Advanced\TaskbarAl`; 0 = left, 1 = center).
 pub fn taskbar_aligned_left() -> bool {
-    parse_taskbar_aligned_left(reg_dword(
-        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
-        "TaskbarAl",
-    ))
+    parse_taskbar_aligned_left(
+        reg_dword(
+            "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+            "TaskbarAl",
+        ),
+        crate::windows_build_number(),
+    )
 }
 
 /// Whether the taskbar search button is shown. WinShell stores its own
@@ -2075,9 +2083,13 @@ mod tests {
 
     #[test]
     fn taskbar_settings_defaults_follow_windows_11() {
-        assert!(parse_taskbar_aligned_left(Some(0)));
-        assert!(!parse_taskbar_aligned_left(Some(1)));
-        assert!(!parse_taskbar_aligned_left(None));
+        assert!(parse_taskbar_aligned_left(Some(0), 22000));
+        assert!(!parse_taskbar_aligned_left(Some(1), 22000));
+        assert!(!parse_taskbar_aligned_left(None, 22000));
+        assert!(!parse_taskbar_aligned_left(None, 0));
+        // Windows 10 / Server 2022 default to left-aligned taskbar and Start.
+        assert!(parse_taskbar_aligned_left(None, 19045));
+        assert!(parse_taskbar_aligned_left(None, 20348));
         assert!(!parse_taskbar_button_visible(Some(0)));
         assert!(parse_taskbar_button_visible(Some(1)));
         assert!(parse_taskbar_button_visible(None));

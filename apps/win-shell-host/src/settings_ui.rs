@@ -5759,7 +5759,7 @@ impl SettingsApp {
                 "settings-taskbar-align",
                 IC_DISPLAY,
                 "任务栏对齐方式",
-                "更改任务栏图标在屏幕上的对齐方式".into(),
+                "更改开始菜单与任务栏图标的对齐方式（Windows 10 默认左对齐，Windows 11 默认居中）".into(),
                 align_label.into(),
                 |this, cx| this.toggle_taskbar_alignment(cx),
             ))

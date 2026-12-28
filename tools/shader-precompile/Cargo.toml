@@ -1,7 +1,7 @@
 [package]
 name = "shader-precompile"
 description = "Compiles gpui's HLSL shaders to .cso via D3DCompile (d3dcompiler_47.dll) so gpui can build without the Windows SDK's fxc.exe."
-version = "0.3.1"
+version = "0.3.2"
 edition = "2024"
 publish = false
 

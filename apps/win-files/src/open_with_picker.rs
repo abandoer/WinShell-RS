@@ -13,7 +13,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::{Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use win_sysinfo::open_with::{AppChoice, AppChoiceKind};
+use win_sysinfo::open_with::AppChoice;
 use winui_core::{
     BackdropMode, ShellPalette, ShellTheme, SurfaceMode, ThemeVariant, themed_rgb, themed_rgba,
 };
@@ -212,17 +212,11 @@ impl OpenWithPicker {
 impl Render for OpenWithPicker {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
-        let dark = p.variant == ThemeVariant::Dark;
-        let surface = if dark {
-            themed_rgb(0x202020)
-        } else {
-            themed_rgb(0xf7f7f7)
-        };
-        let selected_bg = if dark {
-            themed_rgba(0xffffff26)
-        } else {
-            themed_rgba(0x00000018)
-        };
+        // Resolved palette tokens already follow Windows' current app mode
+        // (AppsUseLightTheme); remapping a light literal through themed_rgb
+        // would turn a light surface into dark text color.
+        let surface = p.surface;
+        let selected_bg = p.card_strong;
         let row_icon_diameter = 32.0;
 
         let mut list = v_flex()
@@ -296,9 +290,7 @@ impl Render for OpenWithPicker {
                     .rounded(px(6.))
                     .cursor_pointer()
                     .when(is_selected, |row| row.bg(selected_bg))
-                    .when(!is_selected, |row| {
-                        row.hover(|style| style.bg(themed_rgba(0xffffff10)))
-                    })
+                    .when(!is_selected, |row| row.hover(move |style| style.bg(p.card)))
                     .child(row_icon)
                     .child(
                         v_flex()
@@ -311,18 +303,6 @@ impl Render for OpenWithPicker {
                                     .text_color(rgb(p.text))
                                     .truncate()
                                     .child(choice.ui_name.clone()),
-                            )
-                            .when(
-                                !matches!(choice.kind, AppChoiceKind::Executable),
-                                |name_column| {
-                                    name_column.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(p.text_muted))
-                                            .truncate()
-                                            .child(choice.handler_id.clone()),
-                                    )
-                                },
                             ),
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {

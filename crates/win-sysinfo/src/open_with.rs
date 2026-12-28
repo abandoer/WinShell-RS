@@ -653,6 +653,29 @@ fn friendly_fallback_name(handler_id: &str) -> String {
     }
 }
 
+fn looks_like_path_name(name: &str) -> bool {
+    let trimmed = name.trim().trim_matches('"');
+    trimmed.contains('\\')
+        || trimmed.contains('/')
+        || trimmed.to_ascii_lowercase().ends_with(".exe")
+}
+
+/// Shell handlers normally return a friendly UI name, but the `shell:AppsFolder`
+/// fallback on Windows 10 / Server 2022 returns the executable path for
+/// unpackaged apps. Prefer the exe's FileDescription and finally its stem so
+/// the picker never displays a raw path as the app name.
+fn friendly_app_name(raw_name: &str, executable_or_id: &str) -> String {
+    let raw = raw_name.trim();
+    if !raw.is_empty() && !looks_like_path_name(raw) {
+        return raw.to_string();
+    }
+    let candidate = executable_or_id.trim().trim_matches('"');
+    crate::file_description(candidate)
+        .map(|name| name.trim().to_string())
+        .filter(|name| !name.is_empty() && !looks_like_path_name(name))
+        .unwrap_or_else(|| friendly_fallback_name(candidate))
+}
+
 fn query_assoc_command(ext: &str) -> Option<String> {
     use windows::Win32::UI::Shell::{ASSOCF_NOTRUNCATE, ASSOCSTR_COMMAND, AssocQueryStringW};
     let ext_w = wide_str(ext);
@@ -752,8 +775,8 @@ pub fn list_app_choices(path: &std::path::Path) -> Vec<AppChoice> {
                     .unwrap_or_default()
                     .trim()
                     .to_string();
-                if ui_name.is_empty() {
-                    ui_name = friendly_fallback_name(&handler_id);
+                if ui_name.is_empty() || looks_like_path_name(&ui_name) {
+                    ui_name = friendly_app_name(&ui_name, &handler_id);
                 }
                 let mut icon_source = String::new();
                 let mut icon_index = -1i32;
@@ -803,11 +826,7 @@ pub fn list_app_choices(path: &std::path::Path) -> Vec<AppChoice> {
             if !seen.insert(key) {
                 continue;
             }
-            let ui_name = if entry.name.trim().is_empty() {
-                friendly_fallback_name(target)
-            } else {
-                entry.name.trim().to_string()
-            };
+            let ui_name = friendly_app_name(&entry.name, target);
             choices.push(AppChoice {
                 ui_name,
                 handler_id: target.to_string(),
@@ -1196,6 +1215,21 @@ mod tests {
         let (x, y) = centered_on_monitor(taller, &m);
         assert_eq!(x, 660);
         assert_eq!(y, 0);
+    }
+
+    #[test]
+    fn path_like_app_names_fall_back_to_friendly_name() {
+        assert!(looks_like_path_name(r"C:\Windows\System32\mspaint.exe"));
+        assert!(looks_like_path_name("\"C:/Tools/notepad.exe\""));
+        assert!(!looks_like_path_name("画图"));
+        assert_eq!(
+            friendly_app_name("画图", r"C:\Windows\System32\mspaint.exe"),
+            "画图"
+        );
+        assert_eq!(
+            friendly_app_name(r"C:\Missing\MyTool.exe", r"C:\Missing\MyTool.exe"),
+            "MyTool"
+        );
     }
 
     #[test]

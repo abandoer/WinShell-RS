@@ -137,7 +137,9 @@ pub fn start_menu_logical_height_on_monitor(
 
 /// Logical top-left origin of the Start panel on the taskbar monitor for the
 /// given dock edge. The panel height shrinks when the logical monitor is
-/// shorter than the native 890-DIP layout.
+/// shorter than the native 890-DIP layout. Follows the current taskbar
+/// alignment: centered on Windows 11 default, left-anchored on Windows 10
+/// default or when the user selects left alignment.
 pub fn start_logical_origin_on_monitor_for_dock(
     dock: crate::appbar::DockEdge,
     left: i32,
@@ -145,6 +147,26 @@ pub fn start_logical_origin_on_monitor_for_dock(
     right: i32,
     bottom: i32,
     scale: f32,
+) -> (f32, f32) {
+    start_logical_origin_on_monitor_for_dock_aligned(
+        dock,
+        left,
+        top,
+        right,
+        bottom,
+        scale,
+        crate::desktop_style::taskbar_aligned_left(),
+    )
+}
+
+pub fn start_logical_origin_on_monitor_for_dock_aligned(
+    dock: crate::appbar::DockEdge,
+    left: i32,
+    top: i32,
+    right: i32,
+    bottom: i32,
+    scale: f32,
+    align_left: bool,
 ) -> (f32, f32) {
     use crate::appbar::DockEdge;
     let scale = if scale.is_finite() && scale > 0.25 {
@@ -161,8 +183,9 @@ pub fn start_logical_origin_on_monitor_for_dock(
     let menu_w = START_MENU_LOGICAL_W;
     let menu_h = start_menu_logical_height_for_dock(dock, left, top, right, bottom, scale);
     let centered_x = logical_left + ((logical_w - menu_w) / 2.0).max(0.0);
+    let horizontal_x = if align_left { logical_left } else { centered_x };
     let (x, y) = match dock {
-        DockEdge::Top => (centered_x, logical_top + bar + gap),
+        DockEdge::Top => (horizontal_x, logical_top + bar + gap),
         DockEdge::Left => (
             logical_left + bar + gap,
             (logical_top + logical_h - menu_h - gap).max(logical_top),
@@ -172,7 +195,7 @@ pub fn start_logical_origin_on_monitor_for_dock(
             (logical_top + logical_h - menu_h - gap).max(logical_top),
         ),
         DockEdge::Bottom => (
-            centered_x,
+            horizontal_x,
             (logical_top + logical_h - bar - menu_h - gap).max(logical_top),
         ),
     };
@@ -657,15 +680,15 @@ fn place_hwnd_on_monitor(hwnd: HWND, target: StartMonitorTarget, dock: crate::ap
     let mon_w = (target.right - target.left).max(client_w);
     let max_x = (target.right - client_w).max(target.left);
     let max_y = (target.bottom - client_h).max(target.top);
+    let align_left = crate::desktop_style::taskbar_aligned_left();
+    let horizontal_x = if align_left {
+        target.left
+    } else {
+        target.left + (mon_w - client_w) / 2
+    };
     let (raw_x, raw_y) = match dock {
-        DockEdge::Bottom => (
-            target.left + (mon_w - client_w) / 2,
-            target.bottom - taskbar_h - client_h - gap,
-        ),
-        DockEdge::Top => (
-            target.left + (mon_w - client_w) / 2,
-            target.top + taskbar_h + gap,
-        ),
+        DockEdge::Bottom => (horizontal_x, target.bottom - taskbar_h - client_h - gap),
+        DockEdge::Top => (horizontal_x, target.top + taskbar_h + gap),
         DockEdge::Left => (
             target.left + taskbar_h + gap,
             target.bottom - client_h - gap,
@@ -1484,50 +1507,88 @@ mod tests {
 
     #[test]
     fn start_origin_is_bottom_centered_on_each_monitor_scale() {
+        use crate::appbar::DockEdge;
+        let centered = |left, top, right, bottom, scale| {
+            start_logical_origin_on_monitor_for_dock_aligned(
+                DockEdge::Bottom,
+                left,
+                top,
+                right,
+                bottom,
+                scale,
+                false,
+            )
+        };
         // 1920x1080 @ 100%: 858x890 panel centred, flush with the 48px taskbar.
-        let (x, y) = start_logical_origin_on_monitor(0, 0, 1920, 1080, 1.0);
+        let (x, y) = centered(0, 0, 1920, 1080, 1.0);
         assert_eq!((x, y), (531.0, 142.0));
         // Secondary 1920x1080 to the right: origin shifts by the full monitor width.
-        let (x, y) = start_logical_origin_on_monitor(1920, 0, 3840, 1080, 1.0);
+        let (x, y) = centered(1920, 0, 3840, 1080, 1.0);
         assert_eq!((x, y), (2451.0, 142.0));
         // 2400x1350 physical @ 125% is a 1920x1080 logical monitor: same logical origin.
-        let (x, y) = start_logical_origin_on_monitor(0, 0, 2400, 1350, 1.25);
+        let (x, y) = centered(0, 0, 2400, 1350, 1.25);
         assert!(
             (x - 531.0).abs() < 0.01 && (y - 142.0).abs() < 0.01,
             "got {x},{y}"
         );
         // 2880x1620 physical @ 150% and 3840x2160 physical @ 200% both map to
         // the same 1920x1080 logical monitor and therefore the same origin.
-        let (x, y) = start_logical_origin_on_monitor(0, 0, 2880, 1620, 1.5);
+        let (x, y) = centered(0, 0, 2880, 1620, 1.5);
         assert!(
             (x - 531.0).abs() < 0.01 && (y - 142.0).abs() < 0.01,
             "150%: got {x},{y}"
         );
-        let (x, y) = start_logical_origin_on_monitor(0, 0, 3840, 2160, 2.0);
+        let (x, y) = centered(0, 0, 3840, 2160, 2.0);
         assert!(
             (x - 531.0).abs() < 0.01 && (y - 142.0).abs() < 0.01,
             "200%: got {x},{y}"
         );
         // Invalid scale falls back to 1.0 instead of producing NaN/infinity.
-        let (x, y) = start_logical_origin_on_monitor(0, 0, 1920, 1080, f32::NAN);
+        let (x, y) = centered(0, 0, 1920, 1080, f32::NAN);
         assert_eq!((x, y), (531.0, 142.0));
     }
 
     #[test]
     fn start_origin_follows_other_taskbar_edges() {
         use crate::appbar::DockEdge;
-        let top = start_logical_origin_on_monitor_for_dock(DockEdge::Top, 0, 0, 1920, 1080, 1.0);
+        let origin = |dock, left, top, right, bottom, scale| {
+            start_logical_origin_on_monitor_for_dock_aligned(
+                dock, left, top, right, bottom, scale, false,
+            )
+        };
+        let top = origin(DockEdge::Top, 0, 0, 1920, 1080, 1.0);
         assert_eq!(top, (531.0, 48.0));
-        let left = start_logical_origin_on_monitor_for_dock(DockEdge::Left, 0, 0, 1920, 1080, 1.0);
+        let left = origin(DockEdge::Left, 0, 0, 1920, 1080, 1.0);
         assert_eq!(left, (48.0, 190.0));
-        let right =
-            start_logical_origin_on_monitor_for_dock(DockEdge::Right, 0, 0, 1920, 1080, 1.0);
+        let right = origin(DockEdge::Right, 0, 0, 1920, 1080, 1.0);
         assert_eq!(right, (1014.0, 190.0));
-        let hidpi = start_logical_origin_on_monitor_for_dock(DockEdge::Left, 0, 0, 2880, 1620, 1.5);
+        let hidpi = origin(DockEdge::Left, 0, 0, 2880, 1620, 1.5);
         assert!(
             (hidpi.0 - 48.0).abs() < 0.01 && (hidpi.1 - 190.0).abs() < 0.01,
             "got {hidpi:?}"
         );
+        // Left-aligned taskbar (Windows 10 default) anchors the Start panel to
+        // the left edge for horizontal docks; vertical docks keep their edge.
+        let bottom_left = start_logical_origin_on_monitor_for_dock_aligned(
+            DockEdge::Bottom,
+            0,
+            0,
+            1920,
+            1080,
+            1.0,
+            true,
+        );
+        assert_eq!(bottom_left, (0.0, 142.0));
+        let top_left = start_logical_origin_on_monitor_for_dock_aligned(
+            DockEdge::Top,
+            0,
+            0,
+            1920,
+            1080,
+            1.0,
+            true,
+        );
+        assert_eq!(top_left, (0.0, 48.0));
     }
 
     #[test]
@@ -1538,8 +1599,26 @@ mod tests {
             start_menu_logical_height_on_monitor(0, 0, 1366, 768, 1.0),
             720.0
         );
-        let (x, y) = start_logical_origin_on_monitor(0, 0, 1366, 768, 1.0);
+        let (x, y) = start_logical_origin_on_monitor_for_dock_aligned(
+            DockEdge::Bottom,
+            0,
+            0,
+            1366,
+            768,
+            1.0,
+            false,
+        );
         assert_eq!((x, y), (254.0, 0.0));
+        let (x, y) = start_logical_origin_on_monitor_for_dock_aligned(
+            DockEdge::Bottom,
+            0,
+            0,
+            1366,
+            768,
+            1.0,
+            true,
+        );
+        assert_eq!((x, y), (0.0, 0.0));
         // 1280x720 @100% -> 672.
         assert_eq!(
             start_menu_logical_height_on_monitor(0, 0, 1280, 720, 1.0),
@@ -1565,8 +1644,15 @@ mod tests {
             start_menu_logical_height_for_dock(DockEdge::Left, 0, 0, 1366, 768, 1.0),
             768.0
         );
-        let left_small =
-            start_logical_origin_on_monitor_for_dock(DockEdge::Left, 0, 0, 1366, 768, 1.0);
+        let left_small = start_logical_origin_on_monitor_for_dock_aligned(
+            DockEdge::Left,
+            0,
+            0,
+            1366,
+            768,
+            1.0,
+            false,
+        );
         assert_eq!(left_small, (48.0, 0.0));
     }
 
