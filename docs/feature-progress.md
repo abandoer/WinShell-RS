@@ -87,6 +87,7 @@
 | #133 | 审计右下角托盘点击/拖动/闪烁现状 | 已完成 | 对照 Win11 原生行为定位：拖动重排缺失、点击非箭头误弹浮层、消息闪烁缺失 |
 | #135 | 修复托盘图标拖动、消息闪烁与点击热区 | 已完成 | 托盘/溢出区真实拖动重排与跨区移动持久化；`HSHELL_FLASH` + 图标帧/`NIF_INFO` 注意力 450ms 橙色闪烁；仅 chevron 打开隐藏图标浮层；点击/前台清除闪烁；TEST-PC 隐藏桌面 debug 与 release 全通过（14/14 + inject/click clear） |
 | #134 | 测试、远端隐藏桌面验证与打包交付 | 已完成 | `cargo test --workspace` 278 passed +1 ignored、clippy 0 源码警告；release installer 99,178,835 字节 / `76F1443D…F0D`，已上传交付 |
+| #209 | 修复文件管理器子进程继承父进程工作目录 | 待办 | 现象：从豆包等应用内启动 `win-shell.exe files`（旧版 `win-files.exe`）后，文件管理器继承了调用方的工作目录（如 `D:\Doubao\app`），导致豆包更新器重命名 `D:\Doubao\app` 时触发 `ReplaceFile failed` / `ERROR_SHARING_VIOLATION(32)`，更新失败。修复：启动文件管理器时显式设置独立的工作目录（不继承父进程 cwd）；回归“从任意应用启动文件管理器并关闭后，不锁定原应用安装目录，目标应用可正常更新”。下次修复文件管理器时一并处理。 |
 
 ---
 
