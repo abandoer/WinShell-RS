@@ -217,12 +217,27 @@ fn write_atomic(dest: &Path, bytes: &[u8]) -> Result<(), String> {
         return Err(format!("写入 {} 失败：{err}", dest.display()));
     }
     // `std::fs::rename` uses MoveFileExW(MOVEFILE_REPLACE_EXISTING) on Windows:
-    // the old file stays untouched if replacement fails.
-    if let Err(err) = fs::rename(&tmp, dest) {
-        let _ = fs::remove_file(&tmp);
-        return Err(format!("保存 {} 失败：{err}", dest.display()));
+    // the old file stays untouched if replacement fails. The previous WinShell
+    // host can still be tearing down its WH_SHELL hook (or Defender/antivirus
+    // can hold a newly started explorer's DLL briefly) right after shell
+    // restore, so retry transient access/sharing failures for a short window.
+    for attempt in 0..20 {
+        match fs::rename(&tmp, dest) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                let retryable = (err.kind() == std::io::ErrorKind::PermissionDenied
+                    || matches!(err.raw_os_error(), Some(5 | 32 | 33)))
+                    && attempt < 19;
+                if retryable {
+                    std::thread::sleep(std::time::Duration::from_millis(150));
+                    continue;
+                }
+                let _ = fs::remove_file(&tmp);
+                return Err(format!("保存 {} 失败：{err}", dest.display()));
+            }
+        }
     }
-    Ok(())
+    unreachable!("rename retry loop always returns")
 }
 
 pub(crate) fn known_folder(csidl: u32) -> Result<PathBuf, String> {

@@ -90,14 +90,14 @@ cd <repo>
 
 > 以下步骤涉及 HKLM 注册表，请确认第 1 节应急恢复路径可用。每一步失败时先恢复再重试。
 
-### 4.1 任务管理器 IFEO 接管（管理员终端）
+### 4.1 任务管理器按用户 App Paths 接管（0.3.7，普通终端即可；清理旧版全机 IFEO 时需管理员）
 
 1. 只读检查：`.\target\release\win-taskmgr-install.exe status`。
 2. 安装：`.\target\release\win-taskmgr-install.exe install`
-   - 预期：输出“已保存原状态备份 …”“已设置 IFEO Debugger = …”；`%LOCALAPPDATA%\win-shell-rs\taskmgr-ifeo-backup.txt` 存在；按 `Ctrl+Shift+Esc` 或运行 `taskmgr.exe` 打开的是自定义 `win-taskmgr.exe`。
-   - **重复安装保护（本轮新增）**：保持已安装状态再运行一次 `win-taskmgr-install.exe install`，预期拒绝并提示“备份文件已存在…”，**不得**修改备份文件或 `Debugger` 值（原始系统状态不能丢）。
-3. 恢复：在终端运行 `pwsh -ExecutionPolicy Bypass -File scripts\restore-taskmgr.ps1 -Launch`（自动请求 UAC），或已有管理员终端运行 `scripts\restore-taskmgr.cmd -Launch`；预期：恢复原 `Debugger`（原本不存在则删除值并清理空键）、删除备份文件、打开系统原版任务管理器；再次 `status` 显示无备份、未指向 `win-taskmgr`。
-4. 若步骤 2 失败：不要手动删备份先运行恢复脚本；若备份缺失或损坏，新版 `uninstall` 会拒绝自动删除非 `win-taskmgr` 的第三方 `Debugger` 并保留备份（单测已覆盖）。
+   - 预期：输出“已保存原状态备份 …”“已设置按用户 App Paths = …\win-taskmgr-launcher.exe”；`%LOCALAPPDATA%\win-shell-rs\taskmgr-ifeo-backup.txt` 为 V2 三行格式；`HKLM\...\IFEO\taskmgr.exe\Debugger` 不存在（旧版 WinShell 占用会被清理，第三方调试器不动）；ShellExecute / 开始菜单 / 运行打开 `taskmgr.exe` 启动 `win-shell.exe taskmgr`；在 WinShell 外壳运行时，直接 CreateProcess 由 Host 会话守卫接管，`Ctrl+Shift+Esc` 由 `win-start` 全局钩子接管；其他 Windows 账户不受影响。
+   - **重复安装保护**：保持已安装状态再运行一次 `win-taskmgr-install.exe install`，预期拒绝并提示“备份文件已存在…”，**不得**修改备份文件或 `App Paths` 值（原始系统状态不能丢）。
+3. 恢复：在终端运行 `pwsh -ExecutionPolicy Bypass -File scripts\restore-taskmgr.ps1 -Launch`（自动请求 UAC），或已有管理员终端运行 `scripts\restore-taskmgr.cmd -Launch`；预期：恢复原 `App Paths`（原本不存在则删除值并清理空键）、删除 `win-taskmgr-launcher.exe` 与备份文件、打开系统原版任务管理器；旧版两行 `debugger_existed` 备份仍按旧版 IFEO 原样恢复；再次 `status` 显示无备份、未指向 `win-taskmgr-launcher`。
+4. 若步骤 2 失败：不要手动删备份先运行恢复脚本；若备份缺失或损坏，新版 `uninstall` 会拒绝自动删除第三方 `App Paths`/`Debugger` 并保留备份（单测已覆盖）。
 
 ### 4.2 整壳设置（文件夹路由 + Shell + IFEO）
 
@@ -120,7 +120,7 @@ cd <repo>
 
 ## 6. 本轮修复专项核对（已由单测覆盖，人工至少走 1 遍 4.1/4.2）
 
-- [ ] `win-taskmgr-install`：重复安装拒绝且不覆盖备份；损坏备份/缺失备份遇到第三方 Debugger 时拒绝删除并保留备份；原本无 Debugger 安装失败时回滚清理刚生成的备份；恢复只接受我们写入的 `win-taskmgr.exe` 接管值（自动化测试 6 项通过）。
+- [ ] `win-taskmgr-install`：重复安装拒绝且不覆盖备份；损坏备份/缺失备份遇到第三方 App Paths/Debugger 时拒绝删除并保留备份；安装失败回滚清理刚生成的备份与 launcher；旧版两行 `debugger_existed` 备份按 IFEO 恢复、V2 三行备份按 App Paths 恢复（自动化测试 7 项通过）。
 - [ ] `win-shell-setup::save_snapshot`：已存在备份时 `create_new` 拒绝覆盖（单测 `save_snapshot_refuses_to_overwrite_existing_file`）。
 - [ ] `win-files` OLE 拖拽：`DROPEFFECT_NONE` 分支不再删除任何源路径；只有 `DROPEFFECT_MOVE` 才清理仍存在的源项；取消拖拽保留全部文件（人工按 3.1 拖拽专项验证）。
 - [ ] `win-fs` 复制/移动：目标位于源目录自身/后代（含大小写变体）统一返回错误 87，不允许递归自复制；覆盖已存在目标文件改为 `rename` 原子替换，失败不删除原目标（单测 `copy_and_move_into_case_variant_descendant_are_rejected` 通过）。

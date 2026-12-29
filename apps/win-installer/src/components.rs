@@ -123,7 +123,10 @@ impl ComponentId {
         match self {
             // All GUI modes share one statically-linked win-shell.exe; the mode
             // token selects files / taskmgr / start / island / host at startup.
-            Self::Files | Self::Taskmgr | Self::Start => &["win-shell.exe"],
+            // Taskmgr also ships the small launcher so the per-user
+            // `App Paths\taskmgr.exe` entry has a no-argument mode entry.
+            Self::Files | Self::Start => &["win-shell.exe"],
+            Self::Taskmgr => &["win-shell.exe", "win-shell-launcher.exe"],
             Self::Host => &[
                 "win-shell.exe",
                 "win_shellhook.dll",

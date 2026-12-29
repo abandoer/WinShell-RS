@@ -2,13 +2,17 @@
 //!
 //! The guided installer copies components first, then elevates itself once
 //! (`--takeover-helper`) to apply the selected takeover items atomically:
-//! * Shell: per-user Shell policy + explorer IFEO, launch `win-shell.exe host`
+//! * Shell: per-user Shell policy + per-user explorer App Paths redirect,
+//!   launch `win-shell.exe host`
 //!   with the interactive user's token, verify its desktop/taskbar windows and
 //!   `Shell_TrayWnd`, then end the native `explorer.exe` in the same session.
 //! * File manager: folder default verbs / background verb routed to
 //!   `win-shell.exe files`.
-//! * Task manager: `taskmgr.exe` IFEO debugger routed to
-//!   `win-shell.exe taskmgr` with an existing-compatible backup format.
+//! * Task manager: per-user `HKCU\...\App Paths\taskmgr.exe` redirected to
+//!   an installed `win-taskmgr-launcher.exe` copy (same launcher binary,
+//!   filename selects `win-shell.exe taskmgr`); a legacy HKLM IFEO backup from
+//!   older versions is still restored on upgrade/uninstall and any stale
+//!   WinShell-owned HKLM IFEO value is cleaned up.
 //! * Optional services: record start type + running state, stop and disable
 //!   WSearch / SysMain / DiagTrack / WerSvc.
 //!
@@ -62,7 +66,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, PCWSTR, PWSTR};
 
-use win_shell_setup::plan::quote_exe;
 use win_shell_setup::{
     PlanFeatures, RegValueData, RegistryBase, install_confirmed_production_for, load_snapshot,
     restore_confirmed_production,
@@ -81,7 +84,11 @@ const WMI_TERMINATE_TIMEOUT: Duration = Duration::from_secs(20);
 const HRESULT_CANCELLED_UAC: u32 = 0x8007_04C7;
 const TASKMGR_IFEO_KEY: &str =
     r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe";
+const TASKMGR_APP_PATH_KEY: &str =
+    r"Software\Microsoft\Windows\CurrentVersion\App Paths\taskmgr.exe";
+const TASKMGR_LAUNCHER_FILE: &str = "win-taskmgr-launcher.exe";
 const SERVICES_BACKUP_HEADER: &str = "WINSHELL_SERVICES_BACKUP_V1";
+const TASKMGR_BACKUP_HEADER_V2: &str = "WINSHELL_TASKMGR_BACKUP_V2";
 const TASKMGR_BACKUP_HEADER_EXISTED: &str = "debugger_existed=1";
 const TASKMGR_BACKUP_HEADER_ABSENT: &str = "debugger_existed=0";
 
@@ -136,7 +143,7 @@ impl TakeoverFeature {
         match self {
             Self::Shell => &["win-shell.exe", "win-shell-launcher.exe"],
             Self::FileManager => &["win-shell.exe"],
-            Self::TaskManager => &["win-shell.exe"],
+            Self::TaskManager => &["win-shell.exe", "win-shell-launcher.exe"],
         }
     }
 
@@ -651,17 +658,39 @@ pub fn selection_restore_actions(selection: &TakeoverSelection) -> Vec<RestoreAc
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct TaskmgrBackup {
-    debugger_existed: bool,
-    debugger: String,
+enum TaskmgrBackup {
+    /// Pre-0.3.6 global HKLM IFEO backup format (kept so upgrades and uninstall
+    /// can restore the machine to the exact pre-takeover state).
+    Legacy { debugger_existed: bool, debugger: String },
+    /// Per-user `HKCU\...\App Paths\taskmgr.exe` default value backup.
+    PerUser {
+        app_path_existed: bool,
+        app_path: String,
+    },
 }
 
 fn encode_taskmgr_backup(backup: &TaskmgrBackup) -> String {
-    format!(
-        "debugger_existed={}\ndebugger={}\n",
-        if backup.debugger_existed { 1 } else { 0 },
-        backup.debugger
-    )
+    match backup {
+        TaskmgrBackup::Legacy {
+            debugger_existed,
+            debugger,
+        } => format!(
+            "{}\ndebugger={}\n",
+            if *debugger_existed {
+                TASKMGR_BACKUP_HEADER_EXISTED
+            } else {
+                TASKMGR_BACKUP_HEADER_ABSENT
+            },
+            debugger
+        ),
+        TaskmgrBackup::PerUser {
+            app_path_existed,
+            app_path,
+        } => format!(
+            "{TASKMGR_BACKUP_HEADER_V2}\napp_path_existed={}\napp_path={app_path}\n",
+            if *app_path_existed { 1 } else { 0 }
+        ),
+    }
 }
 
 fn parse_taskmgr_backup(text: &str) -> Result<TaskmgrBackup, String> {
@@ -671,6 +700,32 @@ fn parse_taskmgr_backup(text: &str) -> Result<TaskmgrBackup, String> {
         .map(|line| line.trim_end_matches('\r'))
         .filter(|line| !line.is_empty())
         .collect();
+    if lines.first().copied() == Some(TASKMGR_BACKUP_HEADER_V2) {
+        if lines.len() != 3 {
+            return Err("任务管理器接管备份格式错误（V2 应为三行）".to_string());
+        }
+        let existed = match lines[1] {
+            "app_path_existed=1" => true,
+            "app_path_existed=0" => false,
+            _ => return Err("任务管理器接管备份缺少 app_path_existed 标志".to_string()),
+        };
+        let Some(app_path) = lines[2].strip_prefix("app_path=") else {
+            return Err("任务管理器接管备份缺少 app_path 字段".to_string());
+        };
+        if app_path.contains(['\r', '\n']) {
+            return Err("任务管理器接管备份包含非法换行".to_string());
+        }
+        if existed && app_path.is_empty() {
+            return Err("任务管理器接管备份记录了空的原 App Paths 值".to_string());
+        }
+        if !existed && !app_path.is_empty() {
+            return Err("任务管理器接管备份标志与原值不一致".to_string());
+        }
+        return Ok(TaskmgrBackup::PerUser {
+            app_path_existed: existed,
+            app_path: app_path.to_string(),
+        });
+    }
     if lines.len() != 2 {
         return Err("任务管理器接管备份格式错误（应为两行）".to_string());
     }
@@ -691,7 +746,7 @@ fn parse_taskmgr_backup(text: &str) -> Result<TaskmgrBackup, String> {
     if !existed && !debugger.is_empty() {
         return Err("任务管理器接管备份标志与原值不一致".to_string());
     }
-    Ok(TaskmgrBackup {
+    Ok(TaskmgrBackup::Legacy {
         debugger_existed: existed,
         debugger: debugger.to_string(),
     })
@@ -1417,13 +1472,19 @@ fn wait_shell_tray_ready(pid: u32, process: &OwnedHandle, timeout: Duration) -> 
         if process_exited(process) {
             return Err("WinShell 外壳在接管托盘区域前退出".to_string());
         }
-        if !session_pids_by_name("explorer.exe").is_empty() {
-            return Err("原生 explorer.exe 在接管过程中重新出现".to_string());
-        }
+        // Shell_TrayWnd ownership is the authoritative handoff signal.
+        // Transient `explorer.exe /factory,... -Embedding` DCOM servers (and
+        // native explorer re-entry) may appear while the host initializes;
+        // the host's native explorer guard terminates those, and they do not
+        // own Shell_TrayWnd. Only report explorer re-entry if the host fails
+        // to acquire the tray before the deadline.
         if shell_tray_window_owned_by(pid) {
             return Ok(());
         }
         if Instant::now() >= deadline {
+            if !session_pids_by_name("explorer.exe").is_empty() {
+                return Err("原生 explorer.exe 在接管过程中重新出现".to_string());
+            }
             return Err("等待 WinShell 外壳注册 Shell_TrayWnd 超时".to_string());
         }
         std::thread::sleep(Duration::from_millis(150));
@@ -1729,60 +1790,280 @@ fn restore_services_from_backup(backup_path: &Path, remove_backup: bool) -> Resu
 }
 
 // ---------------------------------------------------------------------------
-// Taskmgr IFEO
+// Taskmgr per-user App Paths takeover (legacy HKLM IFEO restore kept)
 // ---------------------------------------------------------------------------
 
-fn read_taskmgr_debugger() -> Result<Option<String>, String> {
-    let base = RegistryBase::hklm();
-    match base
-        .read(TASKMGR_IFEO_KEY, "Debugger")
-        .map_err(|code| format!("读取任务管理器 IFEO 原值失败（Win32 错误 {code}）"))?
+fn read_taskmgr_app_path() -> Result<Option<String>, String> {
+    match RegistryBase::hkcu()
+        .read(TASKMGR_APP_PATH_KEY, "")
+        .map_err(|code| format!("读取任务管理器 App Paths 原值失败（Win32 错误 {code}）"))?
     {
         None => Ok(None),
         Some(RegValueData::Sz(text)) => Ok(Some(text)),
-        Some(RegValueData::ExpandSz(_))
-        | Some(RegValueData::Dword(_))
-        | Some(RegValueData::Binary { .. }) => Err(
-            "任务管理器 IFEO 的 Debugger 原值不是 REG_SZ 字符串，无法安全备份，已中止".to_string(),
+        Some(_) => Err(
+            "任务管理器 App Paths 原值不是 REG_SZ 字符串，无法安全备份，已中止".to_string(),
         ),
     }
 }
 
-fn taskmgr_debugger_command(install_dir: &Path) -> String {
-    format!("{} taskmgr", quote_exe(&install_dir.join("win-shell.exe")))
+fn taskmgr_debugger_points_to_ours(value: &str) -> bool {
+    let trimmed = value.trim_start();
+    let (exe, rest) = if let Some(rest) = trimmed.strip_prefix('"') {
+        let Some(end) = rest.find('"') else {
+            return false;
+        };
+        (&rest[..end], &rest[end + 1..])
+    } else {
+        match trimmed.split_once(char::is_whitespace) {
+            Some((exe, rest)) => (exe, rest),
+            None => (trimmed, ""),
+        }
+    };
+    if exe.is_empty() {
+        return false;
+    }
+    let Some(name) = Path::new(exe).file_name().and_then(|name| name.to_str()) else {
+        return false;
+    };
+    if name.eq_ignore_ascii_case("win-taskmgr.exe") {
+        return true;
+    }
+    name.eq_ignore_ascii_case("win-shell.exe")
+        && rest
+            .split_whitespace()
+            .next()
+            .is_some_and(|mode| mode.eq_ignore_ascii_case("taskmgr"))
 }
 
-fn apply_taskmgr_ifeo(install_dir: &Path, backup_path: &Path) -> Result<(), String> {
+/// Removes a leftover WinShell-owned HKLM IFEO `Debugger` value (from older
+/// versions or the standalone legacy tool). Third-party debuggers are left
+/// untouched; an empty IFEO key is pruned only after our value is removed.
+fn cleanup_stale_global_taskmgr_ifeo() -> Result<bool, String> {
+    let base = RegistryBase::hklm();
+    let value = match base
+        .read(TASKMGR_IFEO_KEY, "Debugger")
+        .map_err(|code| format!("读取任务管理器 IFEO 设置失败（Win32 错误 {code}）"))?
+    {
+        Some(RegValueData::Sz(text)) | Some(RegValueData::ExpandSz(text)) => text,
+        Some(_) | None => return Ok(false),
+    };
+    if !taskmgr_debugger_points_to_ours(&value) {
+        return Ok(false);
+    }
+    base.delete_value(TASKMGR_IFEO_KEY, "Debugger")
+        .map_err(|code| format!("清理旧版任务管理器全机 IFEO 失败（Win32 错误 {code}）"))?;
+    base.delete_key_if_empty(TASKMGR_IFEO_KEY);
+    Ok(true)
+}
+
+fn taskmgr_launcher_path(install_dir: &Path) -> PathBuf {
+    install_dir.join(TASKMGR_LAUNCHER_FILE)
+}
+
+fn files_identical(left: &Path, right: &Path) -> Result<bool, String> {
+    let left_meta = fs::metadata(left)
+        .map_err(|err| format!("读取 {} 元数据失败：{err}", left.display()))?;
+    let right_meta = fs::metadata(right)
+        .map_err(|err| format!("读取 {} 元数据失败：{err}", right.display()))?;
+    if left_meta.len() != right_meta.len() {
+        return Ok(false);
+    }
+    let left_bytes =
+        fs::read(left).map_err(|err| format!("读取 {} 失败：{err}", left.display()))?;
+    let right_bytes =
+        fs::read(right).map_err(|err| format!("读取 {} 失败：{err}", right.display()))?;
+    Ok(left_bytes == right_bytes)
+}
+
+fn install_taskmgr_launcher_copy(install_dir: &Path) -> Result<PathBuf, String> {
+    let source = install_dir.join("win-shell-launcher.exe");
+    let source_meta = fs::metadata(&source).map_err(|err| {
+        format!(
+            "安装目录缺少 win-shell-launcher.exe（{}）：{err}；请先安装任务管理器或桌面外壳组件",
+            source.display()
+        )
+    })?;
+    if !source_meta.is_file() {
+        return Err(format!(
+            "任务管理器入口来源不是普通文件：{}",
+            source.display()
+        ));
+    }
+    let dest = taskmgr_launcher_path(install_dir);
+    match fs::metadata(&dest) {
+        Ok(meta) => {
+            if !meta.is_file() {
+                return Err(format!(
+                    "任务管理器入口目标已存在且不是普通文件：{}",
+                    dest.display()
+                ));
+            }
+            if files_identical(&source, &dest)? {
+                return Ok(dest);
+            }
+            return Err(format!(
+                "安装目录已存在内容不同的 {}，无法安全写入任务管理器入口；请先移除该文件后重试",
+                dest.display()
+            ));
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(format!(
+                "检查任务管理器入口目标 {} 失败：{err}",
+                dest.display()
+            ));
+        }
+    }
+    let temp = install_dir.join(format!(
+        ".{TASKMGR_LAUNCHER_FILE}.{}.tmp",
+        std::process::id()
+    ));
+    let _ = fs::remove_file(&temp);
+    if let Err(err) = fs::copy(&source, &temp) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("复制任务管理器入口失败：{err}"));
+    }
+    if let Err(err) = fs::rename(&temp, &dest) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!(
+            "写入任务管理器入口 {} 失败：{err}",
+            dest.display()
+        ));
+    }
+    Ok(dest)
+}
+
+fn remove_taskmgr_launcher(install_dir: &Path) -> Result<(), String> {
+    let path = taskmgr_launcher_path(install_dir);
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(format!(
+            "删除任务管理器入口 {} 失败：{err}",
+            path.display()
+        )),
+    }
+}
+
+fn write_taskmgr_app_path(value: &str) -> Result<(), String> {
+    RegistryBase::hkcu()
+        .write(
+            TASKMGR_APP_PATH_KEY,
+            "",
+            &RegValueData::Sz(value.to_string()),
+        )
+        .map_err(|code| format!("写入任务管理器 App Paths 失败（Win32 错误 {code}）"))
+}
+
+fn restore_taskmgr_per_user_registry(backup: &TaskmgrBackup) -> Result<(), String> {
+    match backup {
+        TaskmgrBackup::PerUser {
+            app_path_existed,
+            app_path,
+        } => {
+            let base = RegistryBase::hkcu();
+            if *app_path_existed {
+                base.write(
+                    TASKMGR_APP_PATH_KEY,
+                    "",
+                    &RegValueData::Sz(app_path.clone()),
+                )
+                .map_err(|code| {
+                    format!("恢复任务管理器 App Paths 失败（Win32 错误 {code}）")
+                })?;
+            } else {
+                base.delete_value(TASKMGR_APP_PATH_KEY, "")
+                    .map_err(|code| {
+                        format!("删除任务管理器 App Paths 失败（Win32 错误 {code}）")
+                    })?;
+                base.delete_key_if_empty(TASKMGR_APP_PATH_KEY);
+            }
+            Ok(())
+        }
+        TaskmgrBackup::Legacy {
+            debugger_existed,
+            debugger,
+        } => {
+            let base = RegistryBase::hklm();
+            if *debugger_existed {
+                base.write(
+                    TASKMGR_IFEO_KEY,
+                    "Debugger",
+                    &RegValueData::Sz(debugger.clone()),
+                )
+                .map_err(|code| format!("恢复任务管理器 IFEO 失败（Win32 错误 {code}）"))?;
+            } else {
+                base.delete_value(TASKMGR_IFEO_KEY, "Debugger")
+                    .map_err(|code| format!("删除任务管理器 IFEO 失败（Win32 错误 {code}）"))?;
+                base.delete_key_if_empty(TASKMGR_IFEO_KEY);
+            }
+            Ok(())
+        }
+    }
+}
+
+fn apply_taskmgr_takeover(install_dir: &Path, backup_path: &Path) -> Result<(), String> {
     if backup_path.exists() {
         return Err(format!(
             "任务管理器接管备份已存在：{}；请先恢复原设置后再重试",
             backup_path.display()
         ));
     }
-    let key_existed = RegistryBase::hklm().key_exists(TASKMGR_IFEO_KEY);
-    let previous = read_taskmgr_debugger()?;
-    let backup = TaskmgrBackup {
-        debugger_existed: previous.is_some(),
-        debugger: previous.unwrap_or_default(),
+    let source = install_dir.join("win-shell-launcher.exe");
+    if !source.is_file() {
+        return Err(format!(
+            "安装目录缺少 win-shell-launcher.exe（{}），无法接管任务管理器",
+            source.display()
+        ));
+    }
+    let dest = taskmgr_launcher_path(install_dir);
+    if dest.exists() {
+        let meta = fs::metadata(&dest)
+            .map_err(|err| format!("检查任务管理器入口 {} 失败：{err}", dest.display()))?;
+        if !meta.is_file() || !files_identical(&source, &dest)? {
+            return Err(format!(
+                "安装目录已存在内容不同的 {}，无法安全写入任务管理器入口；请先移除该文件后重试",
+                dest.display()
+            ));
+        }
+    }
+    let previous = read_taskmgr_app_path()?;
+    let backup = TaskmgrBackup::PerUser {
+        app_path_existed: previous.is_some(),
+        app_path: previous.unwrap_or_default(),
     };
     write_new_private_file(backup_path, &encode_taskmgr_backup(&backup))?;
-    let target = taskmgr_debugger_command(install_dir);
-    if let Err(code) =
-        RegistryBase::hklm().write(TASKMGR_IFEO_KEY, "Debugger", &RegValueData::Sz(target))
-    {
+    if let Err(err) = install_taskmgr_launcher_copy(install_dir) {
         let _ = fs::remove_file(backup_path);
-        if !key_existed {
-            RegistryBase::hklm().delete_key_if_empty(TASKMGR_IFEO_KEY);
-        }
-        return Err(format!(
-            "写入任务管理器 IFEO 失败（Win32 错误 {code}）{}",
-            takeover_ifeo_hint(code)
-        ));
+        return Err(err);
+    }
+    let dest_arg = dest.to_string_lossy().into_owned();
+    if let Err(err) = write_taskmgr_app_path(&dest_arg) {
+        let _ = remove_taskmgr_launcher(install_dir);
+        let _ = fs::remove_file(backup_path);
+        return Err(err);
+    }
+    if let Err(err) = cleanup_stale_global_taskmgr_ifeo() {
+        return match restore_taskmgr_per_user_registry(&backup) {
+            Ok(()) => {
+                let _ = remove_taskmgr_launcher(install_dir);
+                let _ = fs::remove_file(backup_path);
+                Err(err)
+            }
+            Err(restore_err) => Err(format!(
+                "{err}；回滚任务管理器 App Paths 失败：{restore_err}；备份文件已保留：{}",
+                backup_path.display()
+            )),
+        };
     }
     Ok(())
 }
 
-fn restore_taskmgr_ifeo(backup_path: &Path, remove_backup: bool) -> Result<(), String> {
+fn restore_taskmgr_takeover(
+    backup_path: &Path,
+    install_dir: &Path,
+    remove_backup: bool,
+) -> Result<(), String> {
     let text = fs::read_to_string(backup_path).map_err(|err| {
         format!(
             "读取任务管理器接管备份 {} 失败：{err}",
@@ -1790,18 +2071,13 @@ fn restore_taskmgr_ifeo(backup_path: &Path, remove_backup: bool) -> Result<(), S
         )
     })?;
     let backup = parse_taskmgr_backup(&text)?;
-    let base = RegistryBase::hklm();
-    if backup.debugger_existed {
-        base.write(
-            TASKMGR_IFEO_KEY,
-            "Debugger",
-            &RegValueData::Sz(backup.debugger),
-        )
-        .map_err(|code| format!("恢复任务管理器 IFEO 失败（Win32 错误 {code}）"))?;
-    } else {
-        base.delete_value(TASKMGR_IFEO_KEY, "Debugger")
-            .map_err(|code| format!("删除任务管理器 IFEO 失败（Win32 错误 {code}）"))?;
-        base.delete_key_if_empty(TASKMGR_IFEO_KEY);
+    match &backup {
+        TaskmgrBackup::Legacy { .. } => restore_taskmgr_per_user_registry(&backup)?,
+        TaskmgrBackup::PerUser { .. } => {
+            restore_taskmgr_per_user_registry(&backup)?;
+            remove_taskmgr_launcher(install_dir)?;
+            cleanup_stale_global_taskmgr_ifeo()?;
+        }
     }
     if remove_backup {
         fs::remove_file(backup_path).map_err(|err| {
@@ -2092,22 +2368,15 @@ pub fn shell_host_running(install_dir: &Path) -> bool {
 // Helper entry points (elevated process)
 // ---------------------------------------------------------------------------
 
-/// Environment flag enabling Shell policy takeover without `explorer.exe` IFEO
-/// for machines whose security HIPS blocks IFEO registry writes.
+/// Environment flag enabling Shell policy takeover without the per-user
+/// explorer command-line redirect (App Paths entry) for machines whose
+/// security software blocks the registry writes.
 pub const SHELL_NO_IFEO_ENV: &str = "WINSHELL_INSTALLER_SHELL_NO_IFEO";
 
 pub fn shell_no_ifeo_requested() -> bool {
     std::env::var(SHELL_NO_IFEO_ENV)
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         .unwrap_or(false)
-}
-
-pub fn takeover_ifeo_hint(code: u32) -> String {
-    if code == 5 {
-        "（IFEO 写入被系统/安全软件拒绝：若机器运行火绒 HipsDaemon 或 360 等 HIPS 主动防御，其会拦截 Image File Execution Options Debugger 修改（即使管理员权限亦然）。请在安全软件中放行本安装器与 WinShell 目录或临时关闭注册表/IFEO 保护后重试；Shell 接管也可加 `--shell-no-ifeo` 使用不写 explorer IFEO 的策略接管模式）".to_string()
-    } else {
-        String::new()
-    }
 }
 
 pub fn try_run_helper(args: &[String]) -> Option<i32> {
@@ -2161,7 +2430,7 @@ fn run_restore_helper_cli(args: &[String]) -> i32 {
 }
 
 /// Removes the `\\?\` prefix that `fs::canonicalize` adds on Windows. Registry
-/// values (folder verbs, Shell policy, IFEO debugger) must use ordinary drive
+/// values (folder verbs, Shell policy, App Paths launcher) must use ordinary drive
 /// or UNC paths so Explorer and Windows logon can execute them.
 fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
     let text = path.to_string_lossy();
@@ -2271,7 +2540,9 @@ fn helper_apply(
         if applied_shell && let Err(err) = restore_confirmed_production(&shell_backup) {
             failures.push(err.to_string());
         }
-        if applied_taskmgr && let Err(err) = restore_taskmgr_ifeo(&taskmgr_backup, true) {
+        if applied_taskmgr
+            && let Err(err) = restore_taskmgr_takeover(&taskmgr_backup, &install_dir, true)
+        {
             failures.push(err);
         }
         if (applied_services || services_backup.exists())
@@ -2292,7 +2563,7 @@ fn helper_apply(
         let features = PlanFeatures {
             shell,
             file_manager,
-            explorer_ifeo: !(shell && shell_no_ifeo),
+            explorer_routing: !(shell && shell_no_ifeo),
         };
         match install_confirmed_production_for(&install_dir, &shell_backup, features) {
             Ok(outcome) => {
@@ -2308,7 +2579,12 @@ fn helper_apply(
                 // If the backup is still present, some registry writes may
                 // remain; restore from that snapshot before returning.
                 applied_shell = shell_backup.exists();
-                let failures = rollback(applied_shell, false, false, explorer_token.as_ref());
+                let failures = rollback(
+                    applied_shell,
+                    false,
+                    false,
+                    explorer_token.as_ref(),
+                );
                 return Err(with_rollback_note(
                     format!("写入 Shell/文件夹注册表失败：{err}"),
                     failures,
@@ -2318,8 +2594,14 @@ fn helper_apply(
     }
 
     if task_manager {
-        if let Err(err) = apply_taskmgr_ifeo(&install_dir, &taskmgr_backup) {
-            let failures = rollback(applied_shell, false, false, explorer_token.as_ref());
+        if let Err(err) = apply_taskmgr_takeover(&install_dir, &taskmgr_backup) {
+            let taskmgr_may_be_dirty = applied_taskmgr || taskmgr_backup.exists();
+            let failures = rollback(
+                applied_shell,
+                taskmgr_may_be_dirty,
+                false,
+                explorer_token.as_ref(),
+            );
             return Err(with_rollback_note(err, failures));
         }
         applied_taskmgr = true;
@@ -2376,7 +2658,6 @@ fn helper_apply(
             );
             return Err(with_rollback_note(err, failures));
         }
-
         // End native explorer in this session only. If any explorer remains or
         // the host dies, roll back and bring explorer back with the user token.
         let explorer_pids = session_pids_by_name("explorer.exe");
@@ -2445,7 +2726,7 @@ fn helper_apply(
     if shell {
         parts.push(format!("已切换桌面/任务栏/开始菜单（host PID {host_pid}）"));
         if shell_no_ifeo {
-            parts.push("已按 --shell-no-ifeo 模式跳过 explorer IFEO（兼容 HIPS 拦截）".to_string());
+            parts.push("已按 --shell-no-ifeo 模式跳过 explorer 命令行重定向（兼容安全软件拦截）".to_string());
         }
     }
     Ok(parts.join("；"))
@@ -2583,7 +2864,7 @@ fn helper_restore(
         if skip_taskmgr {
             summary_parts.push("任务管理器接管此前已恢复".to_string());
         } else {
-            restore_taskmgr_ifeo(&taskmgr_backup, false)?;
+            restore_taskmgr_takeover(&taskmgr_backup, install_dir, false)?;
             write_restore_marker(state_dir, RestoreAction::TaskManager)?;
             fs::remove_file(&taskmgr_backup).map_err(|err| {
                 format!(
@@ -2729,26 +3010,74 @@ mod tests {
 
     #[test]
     fn taskmgr_backup_round_trip_and_strict_parse() {
-        let existed = TaskmgrBackup {
-            debugger_existed: true,
-            debugger: r#""C:\Tools\dbg.exe""#.to_string(),
+        let existed = TaskmgrBackup::PerUser {
+            app_path_existed: true,
+            app_path: r#""C:\Tools\old-taskmgr.exe""#.to_string(),
         };
         assert_eq!(
             parse_taskmgr_backup(&encode_taskmgr_backup(&existed)).unwrap(),
             existed
         );
-        let absent = TaskmgrBackup {
-            debugger_existed: false,
-            debugger: String::new(),
+        let absent = TaskmgrBackup::PerUser {
+            app_path_existed: false,
+            app_path: String::new(),
         };
         assert_eq!(
             parse_taskmgr_backup(&encode_taskmgr_backup(&absent)).unwrap(),
             absent
         );
+        // Legacy 0.3.5 and earlier IFEO backups remain readable for upgrade/uninstall.
+        let legacy = TaskmgrBackup::Legacy {
+            debugger_existed: true,
+            debugger: r#""C:\Tools\dbg.exe""#.to_string(),
+        };
+        assert_eq!(
+            parse_taskmgr_backup(&encode_taskmgr_backup(&legacy)).unwrap(),
+            legacy
+        );
+        let legacy_absent = TaskmgrBackup::Legacy {
+            debugger_existed: false,
+            debugger: String::new(),
+        };
+        assert_eq!(
+            parse_taskmgr_backup(&encode_taskmgr_backup(&legacy_absent)).unwrap(),
+            legacy_absent
+        );
         assert!(parse_taskmgr_backup("debugger_existed=2\ndebugger=\n").is_err());
         assert!(parse_taskmgr_backup("debugger_existed=1\n").is_err());
         assert!(parse_taskmgr_backup("debugger_existed=0\ndebugger=x\n").is_err());
         assert!(parse_taskmgr_backup("debugger_existed=1\ndebugger=x\nextra=1\n").is_err());
+        assert!(parse_taskmgr_backup("WINSHELL_TASKMGR_BACKUP_V2\n").is_err());
+        assert!(
+            parse_taskmgr_backup(
+                "WINSHELL_TASKMGR_BACKUP_V2\napp_path_existed=0\napp_path=x\n"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_taskmgr_backup(
+                "WINSHELL_TASKMGR_BACKUP_V2\napp_path_existed=1\napp_path=\n"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_taskmgr_backup(
+                "WINSHELL_TASKMGR_BACKUP_V2\napp_path_existed=1\napp_path=x\nextra=1\n"
+            )
+            .is_err()
+        );
+        assert!(taskmgr_debugger_points_to_ours(
+            r#""C:\Program Files\WinShell-RS\win-shell.exe" taskmgr "C:\Windows\System32\taskmgr.exe""#
+        ));
+        assert!(taskmgr_debugger_points_to_ours(
+            r#""C:\Old\win-taskmgr.exe""#
+        ));
+        assert!(!taskmgr_debugger_points_to_ours(
+            r#""C:\Program Files\WinShell-RS\win-shell.exe" files"#
+        ));
+        assert!(!taskmgr_debugger_points_to_ours(
+            r#""C:\Tools\dbg.exe" --marker win-taskmgr.exe"#
+        ));
     }
 
     #[test]

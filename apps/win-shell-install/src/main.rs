@@ -44,7 +44,7 @@ const USAGE: &str = "\
   --backup <path>       覆盖备份文件路径（默认 %LOCALAPPDATA%\\win-shell-rs\\shell-backup.txt）
   --exe-dir <dir>       目标 exe 所在目录（默认当前可执行文件所在目录）
 安全说明:
-  未指定 --confirm-production 时，真实生产安装/恢复会被拒绝；生产 install 需要管理员权限（写 HKLM IFEO）。
+  未指定 --confirm-production 时，真实生产安装/恢复会被拒绝；生产 install/restore 需要管理员权限（旧版备份恢复仍可能包含 HKLM 项）。
   生产 install 前会检查 win-shell.exe / win-shell-launcher.exe 均存在，并先写完整备份。";
 
 fn usage_error(message: &str) -> i32 {
@@ -140,7 +140,7 @@ fn run(parsed: &CliArgs) -> Result<i32, String> {
         );
     }
     let exe_dir = parsed.exe_dir.clone().unwrap_or_else(default_exe_dir);
-    // Registry entries (Shell value, folder verbs, IFEO) need an absolute path:
+    // Registry entries (Shell value, folder verbs, App Paths) need an absolute path:
     // a relative --exe-dir would otherwise be resolved against an unpredictable
     // working directory at login / Explorer invocation time.
     let exe_dir = if exe_dir.is_relative() {

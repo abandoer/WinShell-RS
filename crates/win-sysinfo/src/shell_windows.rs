@@ -11,7 +11,8 @@ use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 use windows::Win32::Foundation::{
-    GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0, WPARAM,
+    ERROR_ACCESS_DENIED, GetLastError, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_OBJECT_0,
+    WIN32_ERROR, WPARAM,
 };
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
@@ -33,7 +34,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MF_SEPARATOR,
     MF_STRING, PostMessageW, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SW_HIDE, SW_MINIMIZE,
     SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SwitchToThisWindow, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
     SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, SystemParametersInfoW,
     TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOWPOS, WM_CLOSE, WM_NCDESTROY, WM_NULL,
     WM_WINDOWPOSCHANGING, WNDPROC, WS_CAPTION, WS_CHILD, WS_EX_LAYERED, WS_EX_NOACTIVATE,
@@ -888,10 +889,38 @@ pub(crate) fn force_foreground_hwnd(handle: HWND) {
     }
 }
 
+/// `consent.exe`'s interim dialog, shown on the taskbar when UAC decides an
+/// elevation is a background request (e.g. the caller's hwnd is not foreground).
+const UAC_INTERIM_CLASS: &str = "$$$Secure UAP Dummy Window Class For Interim Dialog";
+
+/// Whether `hwnd` is the UAC background-elevation interim dialog window.
+pub fn is_uac_interim_window(hwnd: isize) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    let mut buf = [0u16; 128];
+    let len = unsafe { GetClassNameW(hwnd_from(hwnd), &mut buf) };
+    len > 0 && String::from_utf16_lossy(&buf[..len as usize]) == UAC_INTERIM_CLASS
+}
+
+/// Clicking that taskbar button must hand the interim dialog foreground with
+/// `SwitchToThisWindow` (what the stock taskbar does): consent only then
+/// switches to the secure desktop and shows the real UAC prompt.
+pub fn raise_uac_interim_window(hwnd: isize) {
+    if hwnd == 0 {
+        return;
+    }
+    unsafe { SwitchToThisWindow(hwnd_from(hwnd), true) };
+}
+
 /// Restores (if minimized) and activates a window.
 pub fn activate_shell_window(hwnd: isize) -> Result<(), u32> {
     if hwnd == 0 {
         return Err(87);
+    }
+    if is_uac_interim_window(hwnd) {
+        raise_uac_interim_window(hwnd);
+        return Ok(());
     }
     let handle = hwnd_from(hwnd);
     unsafe {
@@ -931,20 +960,66 @@ pub fn minimize_shell_window(hwnd: isize) -> Result<(), u32> {
     if ok { Ok(()) } else { Err(5) }
 }
 
-/// Closes a window by posting `WM_CLOSE` (graceful; respects save prompts).
+/// Closes a window gracefully (respects save prompts).
+///
+/// `WM_CLOSE` posted from the medium-integrity shell to an elevated window is
+/// blocked by UIPI with `ERROR_ACCESS_DENIED`. UI Automation's
+/// `WindowPattern.Close` is brokered through UIA and works across integrity
+/// levels, so use it as the fallback when posting `WM_CLOSE` is denied.
 pub fn close_shell_window(hwnd: isize) -> Result<(), u32> {
     if hwnd == 0 {
         return Err(87);
     }
-    unsafe {
+    match unsafe {
         PostMessageW(
             Some(hwnd_from(hwnd)),
             WM_CLOSE,
             windows::Win32::Foundation::WPARAM(0),
             LPARAM(0),
         )
+    } {
+        Ok(()) => Ok(()),
+        Err(err) if is_access_denied(&err) => close_window_via_uia(hwnd),
+        Err(err) => Err(err.code().0 as u32),
     }
-    .map_err(|err| err.code().0 as u32)
+}
+
+fn is_access_denied(error: &windows::core::Error) -> bool {
+    WIN32_ERROR::from_error(error) == Some(ERROR_ACCESS_DENIED)
+        || error.code().0 as u32 == ERROR_ACCESS_DENIED.0
+}
+
+fn close_window_via_uia(hwnd: isize) -> Result<(), u32> {
+    use windows::Win32::System::Com::{
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CoUninitialize,
+    };
+    use windows::Win32::UI::Accessibility::{
+        CUIAutomation, IUIAutomation, IUIAutomationWindowPattern, UIA_WindowPatternId,
+    };
+
+    let init_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
+    let result = (|| -> Result<(), u32> {
+        let automation: IUIAutomation = unsafe {
+            CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+                .map_err(|err| err.code().0 as u32)?
+        };
+        let element = unsafe {
+            automation
+                .ElementFromHandle(hwnd_from(hwnd))
+                .map_err(|err| err.code().0 as u32)?
+        };
+        let pattern: IUIAutomationWindowPattern = unsafe {
+            element
+                .GetCurrentPatternAs(UIA_WindowPatternId)
+                .map_err(|err| err.code().0 as u32)?
+        };
+        unsafe { pattern.Close() }.map_err(|err| err.code().0 as u32)
+    })();
+    if init_hr.is_ok() {
+        unsafe { CoUninitialize() };
+    }
+    result
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1090,6 +1165,15 @@ pub fn find_own_window_by_title(title: &str) -> Option<isize> {
         );
     }
     search.found
+}
+
+/// Whether a `Shell_TrayWnd` notification-area window exists on this desktop.
+pub fn shell_tray_wnd_exists() -> bool {
+    let class: Vec<u16> = "Shell_TrayWnd".encode_utf16().chain(Some(0)).collect();
+    matches!(
+        unsafe { FindWindowW(PCWSTR(class.as_ptr()), PCWSTR::null()) },
+        Ok(hwnd) if !hwnd.0.is_null()
+    )
 }
 
 /// Returns whether any top-level window on this desktop currently exposes an
@@ -2376,6 +2460,104 @@ mod tests {
         let notepad_a = taskbar_group_key(&taskbar_window(r"C:\Windows\notepad.exe", "a"));
         let notepad_b = taskbar_group_key(&taskbar_window(r"C:\Windows\notepad.exe", "b"));
         assert_eq!(notepad_a, notepad_b);
+    }
+
+    #[test]
+    fn access_denied_hresult_is_detected() {
+        assert!(is_access_denied(&windows::core::Error::from(
+            ERROR_ACCESS_DENIED
+        )));
+    }
+
+    #[test]
+    fn close_shell_window_rejects_invalid_hwnd() {
+        assert_eq!(close_shell_window(0), Err(87));
+    }
+
+    #[test]
+    fn close_window_via_uia_closes_top_level_window() {
+        use std::sync::mpsc;
+        use std::time::{Duration, Instant};
+        use windows::Win32::Foundation::HINSTANCE;
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, DispatchMessageW, GetMessageW, MSG, PostQuitMessage,
+            RegisterClassW, TranslateMessage, UnregisterClassW, WINDOW_EX_STYLE, WNDCLASSW,
+            WS_OVERLAPPED,
+        };
+
+        const WM_DESTROY_MSG: u32 = 0x0002;
+
+        unsafe extern "system" fn close_test_wndproc(
+            hwnd: HWND,
+            msg: u32,
+            wparam: WPARAM,
+            lparam: LPARAM,
+        ) -> LRESULT {
+            match msg {
+                WM_CLOSE => {
+                    let _ = unsafe { DestroyWindow(hwnd) };
+                    LRESULT(0)
+                }
+                WM_DESTROY_MSG => {
+                    unsafe { PostQuitMessage(0) };
+                    LRESULT(0)
+                }
+                _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+            }
+        }
+
+        let (tx, rx) = mpsc::channel();
+        let thread = std::thread::spawn(move || unsafe {
+            let class_name = format!("WinShellCloseTest{}", std::process::id());
+            let class_wide: Vec<u16> = class_name.encode_utf16().chain(Some(0)).collect();
+            let class_ptr = PCWSTR(class_wide.as_ptr());
+            let hinstance = GetModuleHandleW(None).expect("module handle");
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(close_test_wndproc),
+                hInstance: hinstance.into(),
+                lpszClassName: class_ptr,
+                ..Default::default()
+            };
+            let _ = RegisterClassW(&wc);
+            let hwnd = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class_ptr,
+                w!("WinShellCloseTest"),
+                WS_OVERLAPPED,
+                0,
+                0,
+                200,
+                150,
+                None,
+                None,
+                Some(HINSTANCE(hinstance.0)),
+                None,
+            )
+            .expect("create test window");
+            tx.send(hwnd.0 as isize).expect("send hwnd");
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                let _ = DispatchMessageW(&msg);
+            }
+            let _ = UnregisterClassW(class_ptr, Some(HINSTANCE(hinstance.0)));
+        });
+
+        let hwnd = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("window hwnd");
+        assert!(unsafe { IsWindow(Some(hwnd_from(hwnd))) }.as_bool());
+        assert_eq!(close_window_via_uia(hwnd), Ok(()));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while Instant::now() < deadline && unsafe { IsWindow(Some(hwnd_from(hwnd))) }.as_bool() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            !unsafe { IsWindow(Some(hwnd_from(hwnd))) }.as_bool(),
+            "UIA WindowPattern.Close must destroy the window"
+        );
+        thread.join().expect("window thread exits");
     }
 
     #[test]

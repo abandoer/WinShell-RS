@@ -7,7 +7,7 @@
 
 use std::mem::size_of;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicIsize, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU8, AtomicU32, AtomicU64, Ordering};
 
 use windows::Win32::Foundation::{
     CloseHandle, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
@@ -19,6 +19,7 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallNextHookEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
     DestroyWindow, DispatchMessageW, EnumWindows, FindWindowW, GW_OWNER, GWL_EXSTYLE,
@@ -45,6 +46,7 @@ const VK_LCONTROL: u32 = 0xA2;
 const VK_RCONTROL: u32 = 0xA3;
 const VK_LMENU: u32 = 0xA4;
 const VK_RMENU: u32 = 0xA5;
+const VK_ESCAPE: u32 = 0x1B;
 const VK_R: u32 = 0x52;
 const VK_D: u32 = 0x44;
 const WM_TRAY: u32 = 0x8001; // WM_APP + 1
@@ -66,6 +68,9 @@ const WM_SHOW_START_SEARCH_AT: u32 = 0x8006; // WM_APP + 6
 /// hands the actual work to a detached worker thread so neither the global
 /// hook callback nor the message loop can ever block on shell activation.
 const WM_SHELL_ACTION: u32 = 0x8007; // WM_APP + 7
+/// Internal command: open WinShell Task Manager (Ctrl+Shift+Esc when the
+/// per-user Task Manager takeover is armed).
+const WM_OPEN_TASKMGR: u32 = 0x8008; // WM_APP + 8
 /// Start menu logical client size and spacing above the taskbar, measured on
 /// the Windows 11 26H2 native SearchHost "搜索" window: 858×890, centred and
 /// flush with the 48-DIP taskbar.
@@ -354,6 +359,10 @@ static WIN_KEY_STATE: Mutex<WinKeyState> = Mutex::new(WinKeyState {
     shift_down: false,
 });
 
+static TASKMGR_HOTKEY_STATE: Mutex<crate::hotkey::CtrlShiftEscState> =
+    Mutex::new(crate::hotkey::CtrlShiftEscState::new());
+static TASKMGR_ESC_SWALLOWED: AtomicBool = AtomicBool::new(false);
+
 static SHOW_DESKTOP_MINIMIZED: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 
 fn action_log(line: &str) {
@@ -638,6 +647,13 @@ pub fn take_start_show_mode() -> u8 {
 unsafe fn show_hwnd(hwnd: HWND, mode: u8) {
     START_SHOW_MODE.store(mode, Ordering::SeqCst);
     LAST_TOGGLE_MS.store(now_ms(), Ordering::SeqCst);
+    // A failed UAC consent / secure-desktop switch can leave the window with
+    // WS_DISABLED (seen on this machine: Start opened but every click dinged
+    // and did nothing). A disabled window silently drops mouse input, so make
+    // sure it is enabled again before revealing it.
+    if !unsafe { IsWindowEnabled(hwnd) }.as_bool() {
+        let _ = unsafe { EnableWindow(hwnd, true) };
+    }
     // Async variants only: callers may be hook/message-loop threads and must
     // never wait for the GPUI UI thread to pump a cross-thread message.
     let _ = unsafe { ShowWindowAsync(hwnd, SW_SHOW) };
@@ -951,6 +967,34 @@ fn win_action_from_message(wparam: usize, lparam: isize) -> Option<WinKeyAction>
     }
 }
 
+fn taskmgr_launcher_armed_value(value: Option<&str>) -> bool {
+    value
+        .and_then(|path| {
+            std::path::Path::new(path.trim().trim_matches('"'))
+                .file_name()
+                .and_then(|name| name.to_str())
+        })
+        .is_some_and(|name| name.eq_ignore_ascii_case("win-taskmgr-launcher.exe"))
+}
+
+/// True when the current user's `taskmgr.exe` App Paths takeover is active.
+/// Checked only on the Esc key-down trigger, so the low-level hook does not
+/// touch the registry for ordinary typing.
+fn taskmgr_hotkey_takeover_armed() -> bool {
+    taskmgr_launcher_armed_value(crate::current_user_app_path("taskmgr.exe").as_deref())
+}
+
+fn spawn_taskmgr_mode() {
+    if let Ok(current) = std::env::current_exe() {
+        let _ = std::process::Command::new(current)
+            .arg("taskmgr")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+}
+
 unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code >= 0 && lparam.0 != 0 {
         let msg = wparam.0 as u32;
@@ -959,6 +1003,52 @@ unsafe extern "system" fn keyboard_hook_proc(code: i32, wparam: WPARAM, lparam: 
                 &*(lparam.0 as *const windows::Win32::UI::WindowsAndMessaging::KBDLLHOOKSTRUCT)
             };
             let is_up = matches!(msg, WM_KEYUP | WM_SYSKEYUP);
+            let (taskmgr_trigger, esc_was_down) = TASKMGR_HOTKEY_STATE
+                .lock()
+                .map(|mut state| {
+                    let esc_was_down = info.vkCode == VK_ESCAPE && state.esc_is_down();
+                    (state.on_key(info.vkCode, is_up), esc_was_down)
+                })
+                .unwrap_or((false, false));
+            if info.vkCode == VK_ESCAPE {
+                if is_up && TASKMGR_ESC_SWALLOWED.swap(false, Ordering::SeqCst) {
+                    return LRESULT(1);
+                }
+                if !is_up && TASKMGR_ESC_SWALLOWED.load(Ordering::SeqCst) {
+                    if esc_was_down {
+                        // Auto-repeat Escape keydown while the initial trigger
+                        // is still held: swallow it too instead of leaking it
+                        // to the foreground window.
+                        return LRESULT(1);
+                    }
+                    // A stale flag after a missed key-up must not eat the next
+                    // fresh Esc press.
+                    TASKMGR_ESC_SWALLOWED.store(false, Ordering::SeqCst);
+                }
+            }
+            if taskmgr_trigger && taskmgr_hotkey_takeover_armed() {
+                // Swallow both the triggering Esc down and its matching up so
+                // the desktop does not also receive a stray Escape, and let
+                // the tray message loop perform the actual process spawn.
+                TASKMGR_ESC_SWALLOWED.store(true, Ordering::SeqCst);
+                let tray = TRAY_HWND.load(Ordering::SeqCst);
+                if tray != 0 {
+                    let posted = unsafe {
+                        PostMessageW(
+                            Some(HWND(tray as *mut core::ffi::c_void)),
+                            WM_OPEN_TASKMGR,
+                            WPARAM(0),
+                            LPARAM(0),
+                        )
+                    };
+                    if posted.is_err() {
+                        std::thread::spawn(spawn_taskmgr_mode);
+                    }
+                } else {
+                    std::thread::spawn(spawn_taskmgr_mode);
+                }
+                return LRESULT(1);
+            }
             let action = WIN_KEY_STATE
                 .lock()
                 .map(|mut state| state.on_key(info.vkCode, is_up))
@@ -1136,6 +1226,10 @@ unsafe extern "system" fn tray_wndproc(
             if let Some(action) = win_action_from_message(wparam.0, lparam.0) {
                 std::thread::spawn(move || perform_win_action(action));
             }
+            return LRESULT(0);
+        }
+        WM_OPEN_TASKMGR => {
+            std::thread::spawn(spawn_taskmgr_mode);
             return LRESULT(0);
         }
         WM_TRAY => {
@@ -1440,6 +1534,23 @@ unsafe extern "system" fn enum_own_window(hwnd: HWND, _lparam: LPARAM) -> BOOL {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn taskmgr_hotkey_arms_only_for_our_launcher_app_path() {
+        assert!(taskmgr_launcher_armed_value(Some(
+            r"C:\Users\a\AppData\Local\Programs\WinShell-RS\win-taskmgr-launcher.exe"
+        )));
+        assert!(taskmgr_launcher_armed_value(Some(
+            "\"C:\\Win Shell\\WIN-TASKMGR-LAUNCHER.EXE\""
+        )));
+        assert!(!taskmgr_launcher_armed_value(Some(
+            r"C:\Windows\System32\taskmgr.exe"
+        )));
+        assert!(!taskmgr_launcher_armed_value(Some(
+            r"C:\demo\win-shell.exe"
+        )));
+        assert!(!taskmgr_launcher_armed_value(None));
+    }
 
     #[test]
     fn win_key_down_and_up_alone_toggles() {

@@ -7,7 +7,7 @@
 //! - Drill mode (`HiveRouting::Drill { id }`) remaps every logical target to
 //!   `HKCU\Software\win-shell-rs-drill\<id>` so the full backup → write →
 //!   restore → cleanup cycle can be exercised without touching real folder
-//!   associations, the per-user Shell value or HKLM IFEO.
+//!   associations or the per-user Shell value.
 //! - A backup file is mandatory before any write and is written atomically. If
 //!   writing any value fails midway, already-written values are rolled back from
 //!   the in-memory snapshot; the backup is removed only when every rollback
@@ -315,8 +315,9 @@ fn install_impl(
         if !allow_production {
             return block_real_apply();
         }
-        // Fail closed before creating a backup or writing any HKCU/HKLM value:
-        // a non-elevated process cannot update the HKLM IFEO entry.
+        // Fail closed before creating a backup or writing any registry value:
+        // production applies go through the elevated installer helper, and
+        // legacy backups (0.3.3/0.3.4) still contain HKLM entries on restore.
         ensure_elevated_for("安装")?;
         if !warnings.is_empty() {
             return err(format!(
@@ -469,9 +470,9 @@ fn restore_impl(
         return block_real_apply();
     }
     if !dry_run && !routing.is_drill() {
-        // Refuse before touching any HKCU value or deleting the backup: without
-        // elevation the HKLM IFEO restore would fail and leave a partial
-        // restore behind.
+        // Refuse before touching any HKCU value or deleting the backup: legacy
+        // backups (0.3.3/0.3.4) still contain HKLM entries whose restore would
+        // fail without elevation and leave a partial restore behind.
         ensure_elevated_for("恢复")?;
     }
     let snapshot = match load_snapshot(backup_path) {
@@ -720,7 +721,13 @@ mod tests {
             outcome
                 .lines
                 .iter()
-                .any(|line| line.contains("explorer.exe\\Debugger"))
+                .any(|line| line.contains("App Paths\\explorer.exe"))
+        );
+        assert!(
+            outcome
+                .lines
+                .iter()
+                .all(|line| !line.contains("Image File Execution Options"))
         );
         assert!(
             outcome
@@ -786,6 +793,20 @@ mod tests {
             &old_ifeo,
         )
         .unwrap();
+        let old_app_path = RegValueData::Sz(r#""C:\old\explorer.exe""#.into());
+        base.write(
+            crate::plan::EXPLORER_APP_PATH_SUBKEY,
+            "",
+            &old_app_path,
+        )
+        .unwrap();
+        let old_this_pc = RegValueData::Sz(r#""C:\old\open.exe" %1"#.into());
+        base.write(
+            crate::plan::THIS_PC_CLSID_OPEN_COMMAND_SUBKEY,
+            "",
+            &old_this_pc,
+        )
+        .unwrap();
 
         // Pre-seed a pre-existing empty key (no default value) to verify V2 backup
         // restores key existence as well as values.
@@ -807,17 +828,40 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(installed_cmd.display().contains(r#"--path "%1""#));
+        let installed_app_path = base
+            .read(crate::plan::EXPLORER_APP_PATH_SUBKEY, "")
+            .unwrap()
+            .unwrap();
+        assert!(
+            installed_app_path
+                .display()
+                .contains("win-shell-launcher.exe")
+        );
+        let installed_this_pc = base
+            .read(crate::plan::THIS_PC_CLSID_OPEN_COMMAND_SUBKEY, "")
+            .unwrap()
+            .unwrap();
+        assert!(
+            installed_this_pc
+                .display()
+                .contains("files --this-pc")
+        );
         let installed_ifeo = base
             .read(
                 r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\explorer.exe",
                 "Debugger",
             )
             .unwrap();
+        // The per-user plan must not overwrite the legacy machine-wide IFEO
+        // value; only the restore of an old backup removes it.
+        assert_eq!(installed_ifeo, Some(old_ifeo.clone()));
+        let snapshot = load_snapshot(&backup).unwrap();
         assert!(
-            installed_ifeo
-                .unwrap()
-                .display()
-                .contains("win-shell-launcher.exe")
+            snapshot
+                .entries
+                .iter()
+                .all(|entry| entry.hive == Hive::Hkcu),
+            "new install plan must contain only per-user HKCU entries"
         );
 
         // Second install must refuse to overwrite an existing backup.
@@ -846,6 +890,16 @@ mod tests {
             )
             .unwrap(),
             Some(old_ifeo)
+        );
+        assert_eq!(
+            base.read(crate::plan::EXPLORER_APP_PATH_SUBKEY, "")
+                .unwrap(),
+            Some(old_app_path)
+        );
+        assert_eq!(
+            base.read(crate::plan::THIS_PC_CLSID_OPEN_COMMAND_SUBKEY, "")
+                .unwrap(),
+            Some(old_this_pc)
         );
         // Pre-existing empty Folder\shell key must still exist (without a value).
         assert!(
@@ -957,6 +1011,71 @@ mod tests {
             None
         );
         let _ = std::fs::remove_file(&backup);
+        cleanup_drill(&routing).unwrap();
+    }
+
+    #[test]
+    fn legacy_winlogon_shell_backup_entry_is_restored() {
+        let id = unique_id("legacywinlogon");
+        let routing = HiveRouting::Drill { id: id.clone() };
+        let backup = temp_backup("legacywinlogon");
+        let _ = std::fs::remove_file(&backup);
+        let base = RegistryBase::hkcu_drill(&id).unwrap();
+        let _ = base.cleanup_drill_tree();
+
+        // 0.3.3 wrote HKLM Winlogon\Shell; its backups must still restore the
+        // original explorer.exe after 0.3.4 stopped writing that value.
+        let winlogon_key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
+        let original = RegValueData::Sz("explorer.exe".into());
+        let snapshot = BackupSnapshot {
+            entries: vec![SavedValue::capture(
+                Hive::Hklm,
+                winlogon_key,
+                "Shell",
+                Some(original.clone()),
+            )],
+        };
+        save_snapshot(&backup, &snapshot).unwrap();
+        base.write(
+            winlogon_key,
+            "Shell",
+            &RegValueData::Sz(r#""C:\old\win-shell.exe""#.into()),
+        )
+        .unwrap();
+
+        restore(&routing, &backup, false).unwrap();
+        assert_eq!(base.read(winlogon_key, "Shell").unwrap(), Some(original));
+        assert!(!backup.exists());
+        cleanup_drill(&routing).unwrap();
+    }
+
+    #[test]
+    fn legacy_explorer_ifeo_backup_entry_is_restored_and_key_removed() {
+        let id = unique_id("legacyifeo");
+        let routing = HiveRouting::Drill { id: id.clone() };
+        let backup = temp_backup("legacyifeo");
+        let _ = std::fs::remove_file(&backup);
+        let base = RegistryBase::hkcu_drill(&id).unwrap();
+        let _ = base.cleanup_drill_tree();
+
+        // 0.3.4 backups carry HKLM IFEO\explorer.exe Debugger; restoring them
+        // must delete the value (original absent) and the now-empty key.
+        let ifeo_key = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\explorer.exe";
+        let snapshot = BackupSnapshot {
+            entries: vec![SavedValue::capture(Hive::Hklm, ifeo_key, "Debugger", None)],
+        };
+        save_snapshot(&backup, &snapshot).unwrap();
+        base.write(
+            ifeo_key,
+            "Debugger",
+            &RegValueData::Sz(r#""C:\old\win-shell-launcher.exe""#.into()),
+        )
+        .unwrap();
+
+        restore(&routing, &backup, false).unwrap();
+        assert_eq!(base.read(ifeo_key, "Debugger").unwrap(), None);
+        assert!(!base.key_exists(ifeo_key));
+        assert!(!backup.exists());
         cleanup_drill(&routing).unwrap();
     }
 

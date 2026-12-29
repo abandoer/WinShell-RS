@@ -1,5 +1,7 @@
-//! IFEO debugger for `explorer.exe`: routes command-line invocations without
-//! ever spawning a second `explorer.exe`.
+//! Command-line dispatcher for `explorer.exe` (registered per-user under
+//! `HKCU\Software\Microsoft\Windows\CurrentVersion\App Paths\explorer.exe` and
+//! previously via IFEO): routes command-line invocations without ever
+//! spawning a second `explorer.exe`.
 //!
 //! * Bare `explorer.exe` / shell-only switches open the WinShell host desktop
 //!   (`win-shell.exe host`), matching the production Shell entry.
@@ -58,6 +60,21 @@ fn exe_dir() -> PathBuf {
         .ok()
         .and_then(|path| path.parent().map(Path::to_path_buf))
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// The installer copies this launcher to `win-taskmgr-launcher.exe` next to
+/// `win-shell.exe` and points the per-user `App Paths\taskmgr.exe` entry at
+/// it. The file name selects Task Manager mode without consuming any command
+/// line arguments (Windows App Paths cannot append mode flags).
+fn is_taskmgr_launcher_stem(stem: &str) -> bool {
+    stem.eq_ignore_ascii_case("win-taskmgr-launcher")
+}
+
+fn current_exe_stem() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| path.file_stem().map(|stem| stem.to_string_lossy().into_owned()))
+        .unwrap_or_default()
 }
 
 fn hidden_debug_log(message: &str) {
@@ -438,7 +455,7 @@ fn parse_cli_args(args: &[String]) -> (bool, Option<PathBuf>, Vec<String>) {
 /// Attaches to the caller's console (when one exists) so `--dry-run` output is
 /// visible from cmd/PowerShell terminals. As a GUI-subsystem binary the
 /// launcher no longer allocates a black console window when Windows starts it
-/// as the IFEO `explorer.exe` dispatcher, and AttachConsole never creates a new
+/// as the per-user `explorer.exe` dispatcher, and AttachConsole never creates a new
 /// console window when there is no parent console.
 #[cfg(not(test))]
 fn attach_parent_console() {
@@ -494,6 +511,22 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (dry_run, override_dir, filtered) = parse_cli_args(&args);
     let dir = override_dir.unwrap_or_else(exe_dir);
+    if is_taskmgr_launcher_stem(&current_exe_stem()) {
+        let exe = resolve_exe(&dir, APP_EXE);
+        if dry_run {
+            println!(
+                "route=taskmgr reason=taskmgr_launcher exe=\"{}\" mode=taskmgr dry_run=true",
+                exe.display()
+            );
+            return;
+        }
+        hidden_debug_log("launcher invoked as taskmgr launcher: spawning win-shell.exe taskmgr");
+        let extra = vec!["taskmgr".to_string()];
+        if let Err(err) = spawn_hidden(&exe, &extra) {
+            hidden_debug_log(&format!("taskmgr spawn failed: {err}"));
+        }
+        return;
+    }
     let route = decide_route(&filtered);
 
     if dry_run {
@@ -579,6 +612,15 @@ mod tests {
 
     fn s(values: &[&str]) -> Vec<String> {
         values.iter().map(|value| value.to_string()).collect()
+    }
+
+    #[test]
+    fn taskmgr_launcher_stem_matches_only_our_alias() {
+        assert!(is_taskmgr_launcher_stem("win-taskmgr-launcher"));
+        assert!(is_taskmgr_launcher_stem("WIN-TASKMGR-LAUNCHER"));
+        assert!(!is_taskmgr_launcher_stem("win-shell-launcher"));
+        assert!(!is_taskmgr_launcher_stem("win-shell"));
+        assert!(!is_taskmgr_launcher_stem(""));
     }
 
     #[test]

@@ -50,24 +50,45 @@ fn invocation_for(first: Option<&str>, by_exe_name: Option<Mode>) -> Invocation 
     }
 }
 
+const HELP_TEXT: &str = "\
+win-shell — WinShell 多模式图形界面
+用法: win-shell [host|files|taskmgr|start|island] [模式参数...]
+  host     桌面与任务栏外壳（默认）
+  files    文件资源管理器
+  taskmgr  任务管理器
+  start    开始菜单
+  island   灵动岛
+各模式参数请附加 --help 查看，例如: win-shell files --help
+";
+
+/// CLI diagnostics are best effort: the binary is GUI-subsystem and when its
+/// stdout pipe is closed (e.g. PowerShell capturing `win-shell.exe --version`)
+/// writes fail with ERROR_NO_DATA; `println!` would panic on that error.
+fn write_cli(out: &mut impl std::io::Write, text: &str) {
+    let _ = out.write_all(text.as_bytes());
+    let _ = out.flush();
+}
+
 fn print_help() {
-    println!("win-shell — WinShell 多模式图形界面");
-    println!("用法: win-shell [host|files|taskmgr|start|island] [模式参数...]");
-    println!("  host     桌面与任务栏外壳（默认）");
-    println!("  files    文件资源管理器");
-    println!("  taskmgr  任务管理器");
-    println!("  start    开始菜单");
-    println!("  island   灵动岛");
-    println!("各模式参数请附加 --help 查看，例如: win-shell files --help");
+    write_cli(&mut std::io::stdout(), HELP_TEXT);
 }
 
 fn main() {
     let first = std::env::args().nth(1);
     match invocation_for(first.as_deref(), executable_mode()) {
         Invocation::Help => print_help(),
-        Invocation::Version => println!("win-shell {}", env!("CARGO_PKG_VERSION")),
+        Invocation::Version => write_cli(
+            &mut std::io::stdout(),
+            &format!("win-shell {}\n", env!("CARGO_PKG_VERSION")),
+        ),
         Invocation::Run(mode) => match mode {
-            Mode::Host => win_shell_host::run(),
+        Mode::Host => {
+            if first.is_none() && win_shell_host::should_run_shell_supervisor(first.as_deref()) {
+                win_shell_host::run_shell_supervisor();
+            } else {
+                win_shell_host::run();
+            }
+        }
             Mode::Files => win_files::run(),
             Mode::Taskmgr => win_taskmgr::run(),
             Mode::Start => win_start::run(),
@@ -139,5 +160,22 @@ mod tests {
             ]),
             vec!["win-shell.exe", "--settings", "home"]
         );
+    }
+
+    #[test]
+    fn cli_output_ignores_closed_stdout_pipe() {
+        struct ClosedPipe;
+        impl std::io::Write for ClosedPipe {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::from_raw_os_error(232))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Err(std::io::Error::from_raw_os_error(232))
+            }
+        }
+        let mut pipe = ClosedPipe;
+        // Must not panic like `println!` does on a broken pipe.
+        write_cli(&mut pipe, HELP_TEXT);
+        write_cli(&mut pipe, "win-shell 0.3.4\n");
     }
 }

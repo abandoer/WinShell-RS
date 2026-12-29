@@ -70,7 +70,8 @@ use win_sysinfo::shell_windows::{
     own_window_metrics, own_window_rect, primary_screen_rect, primary_work_area, resize_own_window,
     set_own_window_no_activate, set_own_window_visible, show_own_window_no_activate,
     show_own_window_no_activate_topmost, show_taskbar_context_menu, show_taskbar_pinned_menu,
-    show_taskbar_window_menu, show_tray_icon_menu, toggle_shell_window, virtual_screen_rect,
+    show_taskbar_window_menu, show_tray_icon_menu, shell_tray_wnd_exists, toggle_shell_window,
+    virtual_screen_rect,
 };
 use win_sysinfo::tray_icons::{
     FlashEvent, TrayClickKind, TrayError, TrayIconEntry, TrayIconServer, TrayNotification,
@@ -82,7 +83,10 @@ use win_sysinfo::tray_icons::{
 use win_sysinfo::window_thumb::{capture_window_thumbnail, is_window_minimized};
 use win_sysinfo::windows_notifications;
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::SystemInformation::GetTickCount64;
+use windows::Win32::System::Threading::{
+    CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE,
+};
 use windows::core::PCWSTR;
 use winui_core::{
     BackdropMode, MaterialCaps, MaterialPolicy, ShellTheme, SurfaceMode, ThemeConfig, svg_icon,
@@ -836,6 +840,338 @@ fn spawn_mode(mode: &str) -> Result<(), String> {
         .map_err(|err| err.to_string())
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum NativeExplorerResponse {
+    KillOnly,
+    OpenThisPc,
+    OpenRecycleBin,
+    OpenFolder(PathBuf),
+}
+
+fn native_explorer_trim(raw: &str) -> String {
+    raw.trim().trim_matches('"').trim().to_string()
+}
+
+fn native_explorer_target_response(raw: &str) -> NativeExplorerResponse {
+    let trimmed = native_explorer_trim(raw);
+    if trimmed.is_empty() {
+        return NativeExplorerResponse::KillOnly;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "shell:recyclebinfolder"
+        || trimmed.eq_ignore_ascii_case("::{645FF040-5081-101B-9F08-00AA002F954E}")
+    {
+        return NativeExplorerResponse::OpenRecycleBin;
+    }
+    if lower == "shell:mycomputerfolder"
+        || trimmed.eq_ignore_ascii_case("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}")
+    {
+        return NativeExplorerResponse::OpenThisPc;
+    }
+    if lower.starts_with("shell:") || trimmed.starts_with("::") {
+        return NativeExplorerResponse::KillOnly;
+    }
+    let path = PathBuf::from(&trimmed);
+    if path.is_dir() {
+        NativeExplorerResponse::OpenFolder(path)
+    } else {
+        NativeExplorerResponse::KillOnly
+    }
+}
+
+fn native_explorer_select_response(raw: &str) -> NativeExplorerResponse {
+    let trimmed = native_explorer_trim(raw);
+    if trimmed.is_empty() {
+        return NativeExplorerResponse::KillOnly;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("shell:") || trimmed.starts_with("::") {
+        return native_explorer_target_response(&trimmed);
+    }
+    let path = PathBuf::from(&trimmed);
+    if path.is_dir() {
+        NativeExplorerResponse::OpenFolder(path)
+    } else if let Some(parent) = path.parent()
+        && parent.is_dir()
+    {
+        NativeExplorerResponse::OpenFolder(parent.to_path_buf())
+    } else {
+        NativeExplorerResponse::KillOnly
+    }
+}
+
+/// Classifies a native `explorer.exe` command line that slipped past App Paths
+/// (direct CreateProcess or DCOM factory activation). COM activations and
+/// unrecognised shell namespaces are killed without opening anything; folder
+/// and `/select` calls are replayed through `win-shell.exe files`.
+fn native_explorer_response(args: &[String]) -> NativeExplorerResponse {
+    let rest: Vec<&str> = args
+        .iter()
+        .skip(1)
+        .map(|arg| arg.as_str())
+        .filter(|arg| !arg.trim().is_empty())
+        .collect();
+    for arg in &rest {
+        let lower = native_explorer_trim(arg).to_ascii_lowercase();
+        if matches!(lower.as_str(), "-embedding" | "/embedding")
+            || lower.starts_with("/factory,")
+            || lower.starts_with("/activatableclassid")
+        {
+            return NativeExplorerResponse::KillOnly;
+        }
+    }
+    let mut index = 0usize;
+    while index < rest.len() {
+        let raw = rest[index];
+        let trimmed = native_explorer_trim(raw);
+        if trimmed.is_empty() {
+            index += 1;
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower == "/select" {
+            return rest
+                .get(index + 1)
+                .map(|next| native_explorer_select_response(next))
+                .unwrap_or(NativeExplorerResponse::KillOnly);
+        }
+        if let Some(after) = lower.strip_prefix("/select,") {
+            if after.trim().is_empty()
+                && let Some(next) = rest.get(index + 1)
+            {
+                return native_explorer_select_response(next);
+            }
+            return native_explorer_select_response(&trimmed[8..]);
+        }
+        if lower.starts_with("/root,") || lower.starts_with("/e,") {
+            let skip = if lower.starts_with("/root,") { 6 } else { 3 };
+            let after = &trimmed[skip..];
+            if !native_explorer_trim(after).is_empty() {
+                return native_explorer_target_response(after);
+            }
+            return rest
+                .get(index + 1)
+                .map(|next| native_explorer_target_response(next))
+                .unwrap_or(NativeExplorerResponse::KillOnly);
+        }
+        if lower.starts_with('/') || lower.starts_with('-') {
+            index += 1;
+            continue;
+        }
+        return native_explorer_target_response(&trimmed);
+    }
+    NativeExplorerResponse::KillOnly
+}
+
+fn explorer_guard_log(message: &str) {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let dir = PathBuf::from(local).join("win-shell-rs");
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("explorer-guard.log"))
+        {
+            let _ = writeln!(file, "{message}");
+        }
+    }
+    quick_log(message);
+}
+
+fn neutralize_native_explorer(pid: u32) -> bool {
+    let args = win_sysinfo::process_args(pid).unwrap_or_default();
+    let response = native_explorer_response(&args);
+    if let Err(code) = win_sysinfo::terminate_process(pid) {
+        // Never replay the folder open if the native explorer could not be
+        // stopped (for example a higher-integrity instance): retrying every
+        // 150 ms would spawn an endless stream of file windows.
+        explorer_guard_log(&format!(
+            "pid={pid} response=TerminateFailed err={code} args={}",
+            args.join(" ")
+        ));
+        return false;
+    }
+    explorer_guard_log(&format!(
+        "pid={pid} response={response:?} args={}",
+        args.join(" ")
+    ));
+    let extra_args: Vec<String> = match response {
+        NativeExplorerResponse::KillOnly => return true,
+        NativeExplorerResponse::OpenThisPc => vec!["--this-pc".to_string()],
+        NativeExplorerResponse::OpenRecycleBin => vec!["--recycle-bin".to_string()],
+        NativeExplorerResponse::OpenFolder(path) => {
+            vec!["--path".to_string(), path.display().to_string()]
+        }
+    };
+    if let Ok(current) = std::env::current_exe() {
+        let _ = hidden_command(&current)
+            .arg("files")
+            .args(&extra_args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+    }
+    true
+}
+
+fn normalize_guard_path(text: &str) -> String {
+    text.trim()
+        .trim_matches('"')
+        .replace('/', "\\")
+        .to_ascii_lowercase()
+}
+
+fn env_flag_enabled(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "on" | "yes"
+        )
+    })
+}
+
+fn shell_policy_matches_current_exe() -> bool {
+    let Some(policy) = win_sysinfo::current_user_shell_policy() else {
+        return false;
+    };
+    let Ok(current) = std::env::current_exe() else {
+        return false;
+    };
+    normalize_guard_path(&policy) == normalize_guard_path(&current.to_string_lossy())
+}
+
+fn native_explorer_guard_armed() -> bool {
+    if env_flag_enabled("WIN_SHELL_DISABLE_EXPLORER_GUARD") {
+        return false;
+    }
+    shell_policy_matches_current_exe()
+}
+
+fn native_taskmgr_guard_armed() -> bool {
+    if env_flag_enabled("WIN_SHELL_DISABLE_TASKMGR_GUARD") {
+        return false;
+    }
+    let Some(app_path) = win_sysinfo::current_user_app_path("taskmgr.exe") else {
+        return false;
+    };
+    let Ok(current) = std::env::current_exe() else {
+        return false;
+    };
+    let Some(dir) = current.parent() else {
+        return false;
+    };
+    let expected = dir.join("win-taskmgr-launcher.exe");
+    normalize_guard_path(&app_path) == normalize_guard_path(&expected.to_string_lossy())
+}
+
+fn taskmgr_guard_log(message: &str) {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let dir = PathBuf::from(local).join("win-shell-rs");
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut file) = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.join("taskmgr-guard.log"))
+        {
+            let _ = writeln!(file, "{message}");
+        }
+    }
+    quick_log(message);
+}
+
+fn neutralize_native_taskmgr(pid: u32) -> bool {
+    let args = win_sysinfo::process_args(pid).unwrap_or_default();
+    let terminated = match win_sysinfo::terminate_process(pid) {
+        Ok(()) => true,
+        Err(code) => {
+            taskmgr_guard_log(&format!(
+                "pid={pid} response=TerminateFailed err={code} args={}",
+                args.join(" ")
+            ));
+            false
+        }
+    };
+    if terminated {
+        taskmgr_guard_log(&format!(
+            "pid={pid} response=KillAndOpenTaskmgr args={}",
+            args.join(" ")
+        ));
+    }
+    terminated
+}
+
+fn start_native_explorer_guard() {
+    let taskmgr_enabled = native_taskmgr_guard_armed();
+    if !native_explorer_guard_armed() && !taskmgr_enabled {
+        return;
+    }
+    // Delay past the installer handoff so the old explorer is killed by the
+    // installer rather than racing this guard during shell startup.
+    let _ = std::thread::Builder::new()
+        .name("native-shell-guards".to_string())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_secs(8));
+            // Avoid log/terminate/spawn storms if a higher-integrity native
+            // process cannot be terminated: retry only when the PID changes.
+            let mut last_unterminated_explorer_pid = 0u32;
+            let mut last_unterminated_pid = 0u32;
+            loop {
+                // Re-check both takeovers at decision time so restoring or
+                // uninstalling while this host is still alive disarms the
+                // guard immediately instead of killing the user's native shell.
+                if native_explorer_guard_armed() {
+                    let native_explorer =
+                        win_sysinfo::current_session_pids_for_system_exe("explorer.exe");
+                    if last_unterminated_explorer_pid != 0
+                        && !native_explorer.contains(&last_unterminated_explorer_pid)
+                    {
+                        last_unterminated_explorer_pid = 0;
+                    }
+                    for pid in native_explorer {
+                        if pid == last_unterminated_explorer_pid {
+                            continue;
+                        }
+                        if neutralize_native_explorer(pid) {
+                            last_unterminated_explorer_pid = 0;
+                        } else {
+                            last_unterminated_explorer_pid = pid;
+                        }
+                    }
+                }
+                if taskmgr_enabled && native_taskmgr_guard_armed() {
+                    let native_taskmgr =
+                        win_sysinfo::current_session_pids_for_system_exe("System32\\taskmgr.exe");
+                    if !native_taskmgr.is_empty() {
+                        let mut killed_any = false;
+                        for pid in native_taskmgr {
+                            if pid == last_unterminated_pid {
+                                continue;
+                            }
+                            if neutralize_native_taskmgr(pid) {
+                                killed_any = true;
+                                last_unterminated_pid = 0;
+                            } else {
+                                last_unterminated_pid = pid;
+                            }
+                        }
+                        if killed_any
+                            && let Ok(current) = std::env::current_exe()
+                        {
+                            let _ = hidden_command(&current)
+                                .arg("taskmgr")
+                                .stdin(Stdio::null())
+                                .stdout(Stdio::null())
+                                .stderr(Stdio::null())
+                                .spawn();
+                        }
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(150));
+            }
+        });
+}
+
 /// Starts the hidden, logon-resident Start process so the first taskbar/Win
 /// click reveals an already scanned and icon-warmed panel instead of painting
 /// a cold window with placeholder tiles. Idempotent; a live Start tray host
@@ -862,17 +1198,33 @@ fn ensure_start_prewarmed(rect: ScreenRect, scale: f32) {
         "{},{},{},{},{:.3}",
         rect.left, rect.top, rect.right, rect.bottom, scale
     );
-    let _ = hidden_command(&current)
-        .arg("start")
-        .arg("--tray")
-        .arg("--no-tray-icon")
-        .arg("--hidden")
-        .arg("--monitor")
-        .arg(monitor)
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn();
+    let _ = std::thread::Builder::new()
+        .name("winshell-start-prewarm".to_string())
+        .spawn(move || {
+            // Let the first shell frame and logon startup entries finish their
+            // cold-boot I/O before launching the hidden Start process.
+            for _ in 0..150 {
+                if !STARTUP_RUNNER_ACTIVE.load(Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            std::thread::sleep(Duration::from_millis(1200));
+            if win_sysinfo::shell_host::find_top_window_by_class("WinShellRsTrayWindow") != 0 {
+                return;
+            }
+            let _ = hidden_command(&current)
+                .arg("start")
+                .arg("--tray")
+                .arg("--no-tray-icon")
+                .arg("--hidden")
+                .arg("--monitor")
+                .arg(monitor)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn();
+        });
 }
 
 fn icon_element(image: Option<Arc<Image>>, name: &str, size: u32) -> AnyElement {
@@ -6469,7 +6821,6 @@ impl TaskbarApp {
         tray_visible: Arc<Mutex<HashSet<String>>>,
         tray_order: Arc<Mutex<Vec<String>>>,
         dry_run_open: bool,
-        launch_login_startup: bool,
     ) -> Self {
         let windows = enumerate_shell_windows();
         let active_window = windows
@@ -6590,12 +6941,9 @@ impl TaskbarApp {
         }
         // Explorer normally runs the user's logon startup entries (Run keys,
         // Startup folders, packaged startup tasks) when it owns the shell. When
-        // WinShell replaces Explorer, the host owns that responsibility; wait
-        // until Shell_TrayWnd and the tray store exist so tray apps register
-        // their notification icons normally.
-        if is_primary && launch_login_startup {
-            spawn_login_startup_runner();
-        }
+        // WinShell replaces Explorer, the host owns that responsibility; the
+        // runner is started in `run()` and waits for `Shell_TrayWnd` so it can
+        // reach startup apps before the first frame's heavy initialization.
         let mut pinned_signature = win_sysinfo::desktop_style::pinned_taskbar_signature();
         let _refresh_task = cx.spawn(async move |this, cx| {
             let mut ticks: u64 = 0;
@@ -7715,6 +8063,12 @@ impl TaskbarApp {
         button_rect: Option<ScreenRect>,
         cx: &mut Context<Self>,
     ) {
+        // UAC 后台提权的过渡对话框：点任务栏按钮必须用 SwitchToThisWindow
+        // 唤醒 consent 去安全桌面弹提示，不能按普通窗口的激活/最小化切换。
+        if win_sysinfo::shell_windows::is_uac_interim_window(hwnd) {
+            win_sysinfo::shell_windows::raise_uac_interim_window(hwnd);
+            return;
+        }
         // Refresh live window flags before deciding. A click can arrive right
         // after a restore/activate; using the last rendered snapshot (up to a
         // tick old) misclassified the window and immediately minimized it.
@@ -14451,38 +14805,84 @@ fn startup_apps_log(message: &str) {
 /// Watchdog restarts (`parent = win-shell-watchdog.exe`), installer takeover
 /// starts (`parent = installer/powershell`), display-relayout handoffs and
 /// hidden-desktop probes must never re-run startup entries: Explorer does not
-/// re-run them on a shell restart either.
-fn should_launch_login_startup_apps(dry_run_open: bool, relayout_handoff: bool) -> bool {
-    if std::env::var("WIN_SHELL_NO_STARTUP_APPS").as_deref() == Ok("1") {
+/// re-run them on a shell restart either. A relayout replacement of the logon
+/// shell child still carries the one-shot marker so it can run the batch only
+/// if the old child exited before `startup-session.txt` was written.
+fn login_startup_allowed(
+    no_startup: bool,
+    force: bool,
+    dry_run_open: bool,
+    shell_child: bool,
+    relayout_handoff: bool,
+    parent: Option<&str>,
+) -> bool {
+    if no_startup {
         return false;
     }
-    if std::env::var("WIN_SHELL_FORCE_STARTUP_APPS").as_deref() == Ok("1") {
+    if force {
         return true;
     }
-    if dry_run_open || relayout_handoff {
+    if dry_run_open {
         return false;
     }
-    match win_sysinfo::parent_process_name().as_deref() {
-        Some(name) => name.eq_ignore_ascii_case("userinit.exe"),
+    if shell_child {
+        return true;
+    }
+    if relayout_handoff {
+        return false;
+    }
+    match parent {
+        // userinit.exe runs the configured shell (policy or Winlogon\Shell);
+        // winlogon.exe is accepted for a shell launched straight from the
+        // Winlogon Shell slot.
+        Some(name) => {
+            name.eq_ignore_ascii_case("userinit.exe") || name.eq_ignore_ascii_case("winlogon.exe")
+        }
         // userinit.exe frequently exits immediately after CreateProcess(shell),
         // so the parent PID is already gone by the time Rust reaches main().
         None => true,
     }
 }
 
-fn spawn_login_startup_runner() {
-    std::thread::spawn(|| {
-        // Give the GPUI shell and `Shell_TrayWnd` notification server ~1.2 s
-        // to finish registering before apps call Shell_NotifyIcon(NIM_ADD).
-        std::thread::sleep(Duration::from_millis(1200));
-        let filter = std::env::var("WIN_SHELL_STARTUP_ONLY")
-            .ok()
-            .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty());
+fn should_launch_login_startup_apps(dry_run_open: bool, relayout_handoff: bool) -> bool {
+    login_startup_allowed(
+        std::env::var("WIN_SHELL_NO_STARTUP_APPS").as_deref() == Ok("1"),
+        std::env::var("WIN_SHELL_FORCE_STARTUP_APPS").as_deref() == Ok("1"),
+        dry_run_open,
+        std::env::var("WIN_SHELL_SHELL_CHILD").as_deref() == Ok("1"),
+        relayout_handoff,
+        win_sysinfo::parent_process_name().as_deref(),
+    )
+}
+
+fn spawn_login_startup_runner(filter: Option<String>) {
+    STARTUP_RUNNER_ACTIVE.store(true, Ordering::SeqCst);
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        startup_apps_log("runner-start");
+        // Wait until the taskbar notification server has created Shell_TrayWnd
+        // (or Explorer's tray exists during a takeover) so tray apps can call
+        // Shell_NotifyIcon(NIM_ADD) normally. Polling starts immediately
+        // instead of waiting for the full first frame to finish.
+        // Cold logon on Windows can take >2 s before the taskbar creates
+        // `Shell_TrayWnd`; allow headroom while keeping a bounded fallback if
+        // the taskbar never comes up.
+        let deadline = Instant::now() + Duration::from_millis(8000);
+        while !shell_tray_wnd_exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(40));
+        }
+        let tray_ready = shell_tray_wnd_exists();
         startup_apps_log(&format!(
-            "begin filter={:?}",
-            filter.as_deref().unwrap_or("*")
+            "begin filter={:?} tray_ready={} waited_ms={}",
+            filter.as_deref().unwrap_or("*"),
+            tray_ready,
+            started.elapsed().as_millis()
         ));
+        // Record the session before launching anything: a Winlogon shell
+        // restart in the same logon must not replay entries already started.
+        if filter.is_none() {
+            write_startup_session_marker();
+        }
         let records = win_sysinfo::launch_login_startup_apps(filter.as_deref());
         for record in &records {
             let status = if record.skipped_disabled {
@@ -14501,7 +14901,72 @@ fn spawn_login_startup_runner() {
             ));
         }
         startup_apps_log(&format!("done entries={}", records.len()));
+        STARTUP_RUNNER_ACTIVE.store(false, Ordering::SeqCst);
     });
+}
+
+/// True while the logon startup batch (Run keys / startup folder) is still
+/// launching cold-boot programs; the hidden Start prewarm waits for it.
+static STARTUP_RUNNER_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Marker recording the logon whose startup entries were already launched.
+/// Winlogon restarts the shell (event 1002) after a host exit — a
+/// display-relayout handoff or crash — and the replacement host is parented by
+/// `userinit.exe` again, so process identity alone cannot tell a replayed
+/// logon from the first one. Contents: `<boot epoch ms> <logon LUID>`; a
+/// reboot, or a real logoff/logon (new LUID), never matches.
+fn startup_session_marker_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(|base| PathBuf::from(base).join("win-shell-rs").join("startup-session.txt"))
+}
+
+fn current_boot_epoch_ms() -> u64 {
+    let uptime = unsafe { GetTickCount64() };
+    unix_ms().saturating_sub(uptime)
+}
+
+fn startup_already_ran_this_logon() -> bool {
+    let Some(path) = startup_session_marker_path() else {
+        return false;
+    };
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return false;
+    };
+    let Some(current_logon) = win_sysinfo::current_logon_id() else {
+        return false;
+    };
+    startup_marker_matches(&text, current_boot_epoch_ms(), current_logon)
+}
+
+/// `true` when `text` was written by the same boot (within 5 s clock tolerance)
+/// and the same logon LUID.
+fn startup_marker_matches(text: &str, boot_epoch_ms: u64, logon_id: u64) -> bool {
+    let mut parts = text.split_whitespace();
+    let (Some(boot), Some(logon)) = (parts.next(), parts.next()) else {
+        return false;
+    };
+    let (Ok(boot), Ok(logon)) = (boot.parse::<u64>(), logon.parse::<u64>()) else {
+        return false;
+    };
+    boot.abs_diff(boot_epoch_ms) <= 5000 && logon == logon_id
+}
+
+fn write_startup_session_marker() {
+    let Some(path) = startup_session_marker_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let logon = win_sysinfo::current_logon_id().unwrap_or(u64::MAX);
+    let _ = std::fs::write(&path, format!("{} {logon}\n", current_boot_epoch_ms()));
+}
+
+fn startup_filter_env() -> Option<String> {
+    std::env::var("WIN_SHELL_STARTUP_ONLY")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
 }
 
 fn monitor_topology_signature(monitors: &[MonitorInfo]) -> String {
@@ -14545,7 +15010,7 @@ fn relayout_log(message: &str) {
     }
 }
 
-fn request_relayout_handoff(had_watchdog: bool) -> bool {
+fn request_relayout_handoff(had_watchdog: bool, login_shell_child: bool) -> bool {
     let Ok(exe) = std::env::current_exe() else {
         return false;
     };
@@ -14556,6 +15021,15 @@ fn request_relayout_handoff(had_watchdog: bool) -> bool {
     command.args(std::env::args_os().skip(1));
     command.current_dir(dir);
     command.env(RELAYOUT_HANDOFF_ENV, "1");
+    if login_shell_child {
+        // Preserve the logon batch role for the replacement; it still checks
+        // startup-session.txt before launching anything.
+        command.env("WIN_SHELL_SHELL_CHILD", "1");
+        command.env_remove("WIN_SHELL_NO_STARTUP_APPS");
+    } else {
+        command.env("WIN_SHELL_NO_STARTUP_APPS", "1");
+        command.env_remove("WIN_SHELL_SHELL_CHILD");
+    }
     if had_watchdog {
         // The old host terminates its watchdog before exiting; the replacement
         // spawns a fresh watchdog bound to its own PID.
@@ -14584,6 +15058,7 @@ fn start_display_relayout_watcher(
     dock: DockEdge,
     dock_from_cli: bool,
     reserve_work_area: bool,
+    login_shell_child: bool,
 ) {
     let auto_hide_baseline =
         reserve_work_area && win_sysinfo::desktop_style::taskbar_auto_hide_enabled();
@@ -14618,7 +15093,7 @@ fn start_display_relayout_watcher(
                 Some((pending_sig, since)) if *pending_sig == signature => {
                     if since.elapsed() >= Duration::from_millis(1500) {
                         let had_watchdog = watchdog_is_running();
-                        if request_relayout_handoff(had_watchdog) {
+                        if request_relayout_handoff(had_watchdog, login_shell_child) {
                             relayout_log(&format!(
                                 "display-topology-dock-size-or-autohide-changed old=[{baseline}] new=[{current_sig}] old_dock={} new_dock={} taskbar_small={size_small} autohide={auto_hide} action=handoff watchdog={had_watchdog}",
                                 dock.label(),
@@ -14640,17 +15115,35 @@ fn start_display_relayout_watcher(
     });
 }
 
+fn host_instance_mutex_name() -> String {
+    std::env::var("WIN_SHELL_HOST_MUTEX")
+        .ok()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| "Local\\WinShellRS.Host".to_string())
+}
+
+fn host_instance_mutex_wide() -> Vec<u16> {
+    host_instance_mutex_name().encode_utf16().chain(Some(0)).collect()
+}
+
+fn host_instance_exists() -> bool {
+    let name = host_instance_mutex_wide();
+    match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, PCWSTR(name.as_ptr())) } {
+        Ok(handle) => {
+            let _ = unsafe { CloseHandle(handle) };
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 fn acquire_host_instance() -> bool {
     // Session-local namespace: one WinShell host per interactive desktop
     // session. When Windows' AutoRestartShell (or IFEO redirection) launches a
     // second copy after takeover, it exits immediately instead of creating a
     // duplicate desktop/taskbar window set. Hidden-desktop verification can
     // opt into an isolated mutex name so it can run beside the live shell.
-    let name_text = std::env::var("WIN_SHELL_HOST_MUTEX")
-        .ok()
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(|| "Local\\WinShellRS.Host".to_string());
-    let name: Vec<u16> = name_text.encode_utf16().chain(Some(0)).collect();
+    let name = host_instance_mutex_wide();
     let handle = match unsafe { CreateMutexW(None, false, PCWSTR(name.as_ptr())) } {
         Ok(handle) => handle,
         Err(_) => return true,
@@ -14668,6 +15161,128 @@ fn acquire_host_instance() -> bool {
 
 static HOST_INSTANCE_MUTEX: OnceLock<usize> = OnceLock::new();
 
+fn supervisor_log(message: &str) {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return;
+    };
+    let path = PathBuf::from(local).join("win-shell-rs").join("supervisor.log");
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(file, "{} {message}", unix_ms());
+    }
+}
+
+/// Decides whether a no-argument host launch is the Windows logon shell that
+/// should stay resident for the whole logon session. Keeping the shell slot in
+/// a lightweight supervisor means display-relayout handoffs replace only the
+/// UI child process; the process Winlogon watches never exits (no event 1002,
+/// no userinit restart / post-unlock black screen).
+fn supervisor_launch_decision(
+    first_arg: Option<&str>,
+    parent: Option<&str>,
+    policy_matches: bool,
+    isolated_mutex: bool,
+) -> bool {
+    if first_arg.is_some() || !policy_matches || isolated_mutex {
+        return false;
+    }
+    match parent {
+        Some(name) => {
+            name.eq_ignore_ascii_case("userinit.exe") || name.eq_ignore_ascii_case("winlogon.exe")
+        }
+        // userinit.exe often exits right after creating the shell; only
+        // no-argument launches whose HKCU Shell policy points at this exe reach
+        // here, keeping manual host starts with a live parent direct.
+        None => true,
+    }
+}
+
+pub fn should_run_shell_supervisor(first_arg: Option<&str>) -> bool {
+    if std::env::var(RELAYOUT_HANDOFF_ENV).as_deref() == Ok("1") {
+        return false;
+    }
+    let isolated_mutex = std::env::var("WIN_SHELL_HOST_MUTEX")
+        .ok()
+        .is_some_and(|value| !value.trim().is_empty());
+    let parent = win_sysinfo::parent_process_name();
+    supervisor_launch_decision(
+        first_arg,
+        parent.as_deref(),
+        shell_policy_matches_current_exe(),
+        isolated_mutex,
+    )
+}
+
+fn spawn_supervised_host(exe: &Path, dir: &Path) -> std::io::Result<std::process::Child> {
+    let mut command = hidden_command(exe);
+    command.arg("host");
+    command.current_dir(dir);
+    command.env("WIN_SHELL_SHELL_CHILD", "1");
+    command.env_remove(RELAYOUT_HANDOFF_ENV);
+    command.env_remove("WIN_SHELL_NO_STARTUP_APPS");
+    command.env_remove("WIN_SHELL_NO_WATCHDOG");
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+}
+
+/// Runs as the process Windows starts from the per-user Shell policy. It owns
+/// no UI and only keeps the Winlogon shell slot alive while spawning the UI
+/// host child (and replacing it if it exits without a pending handoff).
+pub fn run_shell_supervisor() {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SHUTTINGDOWN};
+
+    let Ok(exe) = std::env::current_exe() else {
+        return;
+    };
+    let Some(dir) = exe.parent() else {
+        return;
+    };
+    let dir = dir.to_path_buf();
+    supervisor_log(&format!(
+        "supervisor-start pid={} parent={:?}",
+        std::process::id(),
+        win_sysinfo::parent_process_name()
+    ));
+    loop {
+        if unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) } != 0 {
+            supervisor_log("session-ending");
+            return;
+        }
+        if host_instance_exists() {
+            std::thread::sleep(Duration::from_millis(300));
+            continue;
+        }
+        match spawn_supervised_host(&exe, &dir) {
+            Ok(mut child) => {
+                let pid = child.id();
+                supervisor_log(&format!("host-spawned pid={pid}"));
+                match child.wait() {
+                    Ok(status) => supervisor_log(&format!("host-exited pid={pid} status={status}")),
+                    Err(err) => {
+                        supervisor_log(&format!("host-wait-failed pid={pid} error={err}"));
+                    }
+                }
+                // A relayout handoff or watchdog restart may already be
+                // claiming the host mutex; give it time before respawning.
+                std::thread::sleep(Duration::from_millis(700));
+            }
+            Err(err) => {
+                supervisor_log(&format!("host-spawn-failed error={err}"));
+                std::thread::sleep(Duration::from_millis(700));
+            }
+        }
+    }
+}
+
 /// Decides whether a second `win-shell-host.exe` should stay resident as the
 /// shell placeholder monitored by Winlogon instead of exiting immediately.
 ///
@@ -14677,12 +15292,17 @@ static HOST_INSTANCE_MUTEX: OnceLock<usize> = OnceLock::new();
 /// as a userinit hand-off closes that race while keeping manual duplicates
 /// (explorer.exe / terminal / launcher parent still alive) exiting at once.
 fn should_wait_as_shell_placeholder(parent_name: Option<&str>) -> bool {
-    // Only an explicit userinit hand-off keeps a duplicate resident. A
-    // missing parent means the launching process (launcher, terminal, IFEO
-    // COM activation) already exited; staying resident there left hidden
-    // placeholder hosts behind on every explorer.exe redirection.
+    // Only an explicit Windows shell hand-off keeps a duplicate resident: both
+    // userinit.exe (reads policy / Winlogon\Shell) and winlogon.exe (starts the
+    // shell from the Winlogon Shell slot) are accepted, matching
+    // should_launch_login_startup_apps. A missing parent means the launching
+    // process (launcher, terminal, IFEO COM activation) already exited; staying
+    // resident there left hidden placeholder hosts behind on every
+    // explorer.exe redirection.
     match parent_name {
-        Some(name) => name.eq_ignore_ascii_case("userinit.exe"),
+        Some(name) => {
+            name.eq_ignore_ascii_case("userinit.exe") || name.eq_ignore_ascii_case("winlogon.exe")
+        }
         None => false,
     }
 }
@@ -14700,6 +15320,7 @@ pub fn run() {
         return;
     }
     let relayout_handoff = std::env::var(RELAYOUT_HANDOFF_ENV).as_deref() == Ok("1");
+    let mut placeholder_handoff = false;
     if !acquire_host_instance() {
         // A replacement host spawned for display-topology relayout starts
         // before the previous host has fully exited; wait for its mutex
@@ -14741,6 +15362,10 @@ pub fn run() {
                 if !should_wait_as_shell_placeholder(parent.as_deref()) {
                     return;
                 }
+                // This process only exists to keep Winlogon's shell slot alive
+                // until the active host exits; it must not replay logon
+                // startup entries when it eventually takes over.
+                placeholder_handoff = true;
                 loop {
                     std::thread::sleep(Duration::from_millis(400));
                     if acquire_host_instance() {
@@ -14763,10 +15388,25 @@ pub fn run() {
         }
     };
     let dry_run_open = options.dry_run_open;
+    let launch_login_startup =
+        should_launch_login_startup_apps(dry_run_open, relayout_handoff || placeholder_handoff);
+    if std::env::var("WIN_SHELL_SHELL_CHILD").as_deref() == Ok("1") {
+        // One-shot marker: consume before any thread/process can inherit it.
+        unsafe { std::env::remove_var("WIN_SHELL_SHELL_CHILD") };
+    }
+    if !dry_run_open {
+        start_native_explorer_guard();
+    }
     let dock = options.dock;
     let dock_from_cli = options.dock_from_cli;
-    let launch_login_startup = should_launch_login_startup_apps(dry_run_open, relayout_handoff);
-    spawn_auto_watchdog(dry_run_open);
+    if launch_login_startup {
+        let filter = startup_filter_env();
+        if filter.is_none() && startup_already_ran_this_logon() {
+            startup_apps_log("skip already-ran-this-logon");
+        } else {
+            spawn_login_startup_runner(filter);
+        }
+    }
     // Snapshot windows when Windows itself starts a minimize (title-bar button,
     // system menu) so taskbar restores still animate from the clicked button.
     win_sysinfo::window_anim::install_minimize_snapshot_hook();
@@ -14801,7 +15441,13 @@ pub fn run() {
                 taskbar_translucent && theme.policy.mode == SurfaceMode::Translucent;
 
             let monitors = enumerate_monitors();
-            start_display_relayout_watcher(&monitors, dock, dock_from_cli, reserve_work_area);
+            start_display_relayout_watcher(
+                &monitors,
+                dock,
+                dock_from_cli,
+                reserve_work_area,
+                launch_login_startup,
+            );
             let primary_monitor = monitors.iter().find(|monitor| monitor.primary).cloned();
             let screen = primary_monitor
                 .as_ref()
@@ -14946,7 +15592,6 @@ pub fn run() {
                                 taskbar_tray_prefs.clone(),
                                 taskbar_tray_order.clone(),
                                 dry_run_open,
-                                launch_login_startup,
                             )
                         })
                     },
@@ -15230,6 +15875,13 @@ pub fn run() {
             if !dry_run_open {
                 ensure_start_prewarmed(screen, screen_scale);
             }
+            // Spawn the crash watchdog once the first frame is underway: doing
+            // it before window creation made a cold logon pay for another
+            // process launch before the desktop could paint.
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(1200));
+                spawn_auto_watchdog(dry_run_open);
+            });
 
             let bar_thickness = to_physical(taskbar_h(), screen_scale).max(1);
             let auto_hide_active =
@@ -15295,9 +15947,11 @@ mod tests {
         PREVIEW_MIN_THUMB_W, PREVIEW_POPUP_LEAVE_GRACE, PREVIEW_ROW_GAP, PREVIEW_SCREEN_MARGIN,
         PREVIEW_W,
         PreviewImageCache, PreviewShared, PreviewTarget, ScreenRect, THUMB_H, THUMB_W,
-        clear_tray_message_fields, estimate_wrapped_lines, monitor_topology_signature,
+        clear_tray_message_fields, estimate_wrapped_lines, login_startup_allowed,
+        monitor_topology_signature,
+        native_explorer_response, NativeExplorerResponse,
         place_tray_tooltip, place_tray_tooltip_with_anchor, preview_layout,
-        should_wait_as_shell_placeholder, taskbar_h,
+        should_wait_as_shell_placeholder, startup_marker_matches, supervisor_launch_decision, taskbar_h,
         taskbar_label_anchor_rect, taskbar_label_tooltip_width, taskbar_physical_rect, to_physical,
         tray_entry_attention_active, tray_notification_matches_entry, tray_overflow_should_hide,
         tray_tooltip_height, tray_tooltip_width_for,
@@ -15481,6 +16135,8 @@ mod tests {
         assert!(!should_wait_as_shell_placeholder(None));
         assert!(should_wait_as_shell_placeholder(Some("userinit.exe")));
         assert!(should_wait_as_shell_placeholder(Some("USERINIT.EXE")));
+        assert!(should_wait_as_shell_placeholder(Some("winlogon.exe")));
+        assert!(should_wait_as_shell_placeholder(Some("WINLOGON.EXE")));
         assert!(!should_wait_as_shell_placeholder(Some("explorer.exe")));
         assert!(!should_wait_as_shell_placeholder(Some("pwsh.exe")));
         assert!(!should_wait_as_shell_placeholder(Some(
@@ -15489,6 +16145,152 @@ mod tests {
         assert!(!should_wait_as_shell_placeholder(Some(
             "win-shell-watchdog.exe"
         )));
+    }
+
+    #[test]
+    fn only_policy_noarg_logon_launch_becomes_shell_supervisor() {
+        assert!(supervisor_launch_decision(
+            None,
+            Some("userinit.exe"),
+            true,
+            false
+        ));
+        assert!(supervisor_launch_decision(
+            None,
+            Some("winlogon.exe"),
+            true,
+            false
+        ));
+        // userinit may exit before the shell reads its parent name.
+        assert!(supervisor_launch_decision(None, None, true, false));
+        // Explicit `host` launches (supervisor child, launcher, installer,
+        // watchdog) and manual no-arg launches never become a second supervisor.
+        assert!(!supervisor_launch_decision(
+            Some("host"),
+            Some("userinit.exe"),
+            true,
+            false
+        ));
+        assert!(!supervisor_launch_decision(
+            None,
+            Some("explorer.exe"),
+            true,
+            false
+        ));
+        assert!(!supervisor_launch_decision(
+            None,
+            Some("win-shell-watchdog.exe"),
+            true,
+            false
+        ));
+        // Policy mismatch (manual/dev copy) or isolated hidden-desktop mutex.
+        assert!(!supervisor_launch_decision(
+            None,
+            Some("userinit.exe"),
+            false,
+            false
+        ));
+        assert!(!supervisor_launch_decision(
+            None,
+            Some("userinit.exe"),
+            true,
+            true
+        ));
+    }
+
+    #[test]
+    fn login_startup_batch_role_and_relayout_handoff_rules() {
+        // Supervisor child and its relayout replacement may run the batch;
+        // the replacement still dedupes via startup-session.txt.
+        assert!(login_startup_allowed(
+            false,
+            false,
+            false,
+            true,
+            false,
+            Some("win-shell.exe")
+        ));
+        assert!(login_startup_allowed(
+            false,
+            false,
+            false,
+            true,
+            true,
+            Some("win-shell.exe")
+        ));
+        // Plain relayout, watchdog/installer parents and hidden probes never
+        // replay startup entries.
+        assert!(!login_startup_allowed(
+            false,
+            false,
+            false,
+            false,
+            true,
+            Some("userinit.exe")
+        ));
+        assert!(!login_startup_allowed(
+            false,
+            false,
+            false,
+            false,
+            false,
+            Some("win-shell-watchdog.exe")
+        ));
+        assert!(!login_startup_allowed(
+            false,
+            false,
+            true,
+            true,
+            false,
+            Some("userinit.exe")
+        ));
+        assert!(!login_startup_allowed(
+            true,
+            true,
+            false,
+            true,
+            false,
+            Some("userinit.exe")
+        ));
+        // Normal logon launch without supervisor (fallback).
+        assert!(login_startup_allowed(
+            false,
+            false,
+            false,
+            false,
+            false,
+            Some("userinit.exe")
+        ));
+    }
+
+    #[test]
+    fn startup_marker_matches_only_same_boot_and_logon() {
+        // Same boot (epoch within tolerance) + same logon LUID: already ran.
+        assert!(startup_marker_matches(
+            "1700000000000 12345\n",
+            1_700_000_003_000,
+            12345
+        ));
+        // Another logon in the same boot (new LUID): must run again.
+        assert!(!startup_marker_matches(
+            "1700000000000 12345\n",
+            1_700_000_000_000,
+            12346
+        ));
+        // A reboot (earlier boot epoch): must run again.
+        assert!(!startup_marker_matches(
+            "1700000000000 12345\n",
+            1_699_999_000_000,
+            12345
+        ));
+        // Garbage / empty markers never match.
+        assert!(!startup_marker_matches("", 1_700_000_000_000, 12345));
+        assert!(!startup_marker_matches("garbage", 1_700_000_000_000, 12345));
+        assert!(!startup_marker_matches(
+            "1700000000000",
+            1_700_000_000_000,
+            12345
+        ));
     }
 
     #[test]
@@ -16033,5 +16835,63 @@ mod tests {
         // A fresh press and release inside still works afterwards.
         assert!(!tracker.update(true, true));
         assert!(tracker.update(true, false));
+    }
+
+    #[test]
+    fn native_explorer_guard_classifies_com_and_folder_routes() {
+        let s = |items: &[&str]| -> Vec<String> {
+            items.iter().map(|item| item.to_string()).collect()
+        };
+        assert_eq!(
+            native_explorer_response(&s(&[
+                r"C:\Windows\explorer.exe",
+                "/factory,{682159d9-c321-47ca-b3f1-30e36b2ec8b9}",
+                "-Embedding",
+            ])),
+            NativeExplorerResponse::KillOnly
+        );
+        assert_eq!(
+            native_explorer_response(&s(&[
+                r"C:\Windows\explorer.exe",
+                "-Embedding",
+            ])),
+            NativeExplorerResponse::KillOnly
+        );
+        assert_eq!(
+            native_explorer_response(&s(&[r"C:\Windows\explorer.exe"])),
+            NativeExplorerResponse::KillOnly
+        );
+        assert_eq!(
+            native_explorer_response(&s(&[
+                r"C:\Windows\explorer.exe",
+                "shell:Downloads",
+            ])),
+            NativeExplorerResponse::KillOnly
+        );
+        assert_eq!(
+            native_explorer_response(&s(&[
+                r"C:\Windows\explorer.exe",
+                "shell:MyComputerFolder",
+            ])),
+            NativeExplorerResponse::OpenThisPc
+        );
+        assert_eq!(
+            native_explorer_response(&s(&[
+                r"C:\Windows\explorer.exe",
+                "::{645FF040-5081-101B-9F08-00AA002F954E}",
+            ])),
+            NativeExplorerResponse::OpenRecycleBin
+        );
+        let dir = std::env::temp_dir();
+        let dir_text = dir.display().to_string();
+        assert_eq!(
+            native_explorer_response(&s(&[r"C:\Windows\explorer.exe", &dir_text])),
+            NativeExplorerResponse::OpenFolder(dir.clone())
+        );
+        let select = format!("/select,{}", dir.join("fixture.txt").display());
+        assert_eq!(
+            native_explorer_response(&s(&[r"C:\Windows\explorer.exe", &select])),
+            NativeExplorerResponse::OpenFolder(dir)
+        );
     }
 }

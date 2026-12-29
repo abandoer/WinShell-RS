@@ -178,6 +178,150 @@ pub fn process_args(pid: u32) -> Option<Vec<String>> {
     result
 }
 
+/// Reads the current user's `HKCU\...\Policies\System\Shell` value, if set.
+pub fn current_user_shell_policy() -> Option<String> {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    let subkey: Vec<u16> = "Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\System"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let name: Vec<u16> = "Shell"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut buf = vec![0u16; 512];
+    let mut size = (buf.len() * size_of::<u16>()) as u32;
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            windows::core::PCWSTR(subkey.as_ptr()),
+            windows::core::PCWSTR(name.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if rc.0 != 0 {
+        return None;
+    }
+    let len = (size as usize / size_of::<u16>())
+        .saturating_sub(1)
+        .min(buf.len());
+    let text = String::from_utf16_lossy(&buf[..len]);
+    let trimmed = text.trim_matches('\0').trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+/// Reads the current user's per-user App Paths entry for `exe_name` (for
+/// example `taskmgr.exe`) from `HKCU\...\App Paths\<exe_name>`.
+pub fn current_user_app_path(exe_name: &str) -> Option<String> {
+    use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+    let subkey_text = format!(
+        "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{exe_name}"
+    );
+    let subkey: Vec<u16> = subkey_text
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let name: Vec<u16> = [0u16].into_iter().collect();
+    let mut buf = vec![0u16; 1024];
+    let mut size = (buf.len() * size_of::<u16>()) as u32;
+    let rc = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            windows::core::PCWSTR(subkey.as_ptr()),
+            windows::core::PCWSTR(name.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    if rc.0 != 0 {
+        return None;
+    }
+    let len = (size as usize / size_of::<u16>())
+        .saturating_sub(1)
+        .min(buf.len());
+    let text = String::from_utf16_lossy(&buf[..len]);
+    let trimmed = text.trim_matches('\0').trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn system_root_exe_path(system_root: &str, relative_exe_path: &str) -> String {
+    format!(
+        "{}\\{}",
+        system_root.trim_end_matches(['\\', '/']),
+        relative_exe_path
+            .trim_start_matches(['\\', '/'])
+            .replace('/', "\\")
+    )
+}
+
+/// Returns PIDs of `%SystemRoot%\<relative_exe_path>` processes running in the
+/// caller's Windows session (other users' sessions are never returned). Pass
+/// `explorer.exe` for the root-level shell or `System32\taskmgr.exe` for the
+/// System32 Task Manager.
+pub fn current_session_pids_for_system_exe(relative_exe_path: &str) -> Vec<u32> {
+    let mut pids = Vec::new();
+    let mut my_session = 0u32;
+    if unsafe { ProcessIdToSessionId(std::process::id(), &mut my_session) }.is_err() {
+        return pids;
+    }
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_string());
+    let expected = system_root_exe_path(&system_root, relative_exe_path);
+    let exe_name = relative_exe_path
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(relative_exe_path);
+    let Ok(snapshot_handle) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return pids;
+    };
+    let snapshot = OwnedHandle(snapshot_handle);
+    let mut entry = PROCESSENTRY32W {
+        dwSize: size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut ok = unsafe { Process32FirstW(snapshot.0, &mut entry) }.is_ok();
+    while ok {
+        let pid = entry.th32ProcessID;
+        if pid != 0 && wide_z_to_string(&entry.szExeFile).eq_ignore_ascii_case(exe_name) {
+            let mut session = 0u32;
+            if unsafe { ProcessIdToSessionId(pid, &mut session) }.is_ok()
+                && session == my_session
+                && let Ok(handle) = open_process(PROCESS_QUERY_LIMITED_INFORMATION, pid)
+            {
+                let mut image = vec![0u16; 1024];
+                let mut len = image.len() as u32;
+                if unsafe {
+                    QueryFullProcessImageNameW(
+                        handle.0,
+                        PROCESS_NAME_WIN32,
+                        windows::core::PWSTR(image.as_mut_ptr()),
+                        &mut len,
+                    )
+                }
+                .is_ok()
+                {
+                    let path = String::from_utf16_lossy(&image[..len as usize]);
+                    if path.eq_ignore_ascii_case(&expected) {
+                        pids.push(pid);
+                    }
+                }
+            }
+        }
+        ok = unsafe { Process32NextW(snapshot.0, &mut entry) }.is_ok();
+    }
+    pids
+}
+
+/// Returns PIDs of native `%SystemRoot%\explorer.exe` processes running in
+/// the caller's Windows session (other users' sessions are never returned).
+pub fn current_session_native_explorer_pids() -> Vec<u32> {
+    current_session_pids_for_system_exe("explorer.exe")
+}
+
 /// Encodes RGBA pixels as an 8-bit RGBA PNG for preview/tray icons.
 pub(crate) fn encode_rgba_png(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
     let mut out = Vec::new();
@@ -277,6 +421,37 @@ pub fn parent_process_name() -> Option<String> {
         ok = unsafe { Process32NextW(snapshot.0, &mut entry) }.is_ok();
     }
     None
+}
+
+/// Returns the authentication (logon) LUID of the calling process's token, or
+/// `None` when the token cannot be queried. The LUID is identical for every
+/// process of one interactive logon and changes on logoff/logon — unlike the
+/// session id (reused) or the parent process (lost when Winlogon restarts the
+/// shell), so it identifies one logon for startup-entry de-duplication.
+pub fn current_logon_id() -> Option<u64> {
+    use windows::Win32::Security::{
+        GetTokenInformation, TOKEN_QUERY, TOKEN_STATISTICS, TokenStatistics,
+    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).ok()?;
+        let mut stats = TOKEN_STATISTICS::default();
+        let mut returned = 0u32;
+        let result = GetTokenInformation(
+            token,
+            TokenStatistics,
+            Some(&mut stats as *mut _ as *mut core::ffi::c_void),
+            size_of::<TOKEN_STATISTICS>() as u32,
+            &mut returned,
+        );
+        let _ = CloseHandle(token);
+        result.ok()?;
+        Some(
+            ((stats.AuthenticationId.HighPart as u64) << 32)
+                | stats.AuthenticationId.LowPart as u64,
+        )
+    }
 }
 
 use std::collections::HashMap;
@@ -1152,12 +1327,21 @@ fn shell_execute_open(path: &std::path::Path, owner: Option<isize>) -> Result<()
     let path_str = path.to_string_lossy();
     let verb = wide_str("open");
     let file = wide_str(&path_str);
+    // UAC only treats an elevation as foreground (prompt straight on the secure
+    // desktop) while the passed hwnd still is the foreground window. A hidden or
+    // already-deactivated owner — e.g. Start hides itself before launching —
+    // turns it into a background elevation: consent parks an interim dialog on
+    // the taskbar waiting for a click and disables the caller window, which
+    // froze Start/desktop clicks on Win10. Re-check at call time and pass NULL
+    // otherwise; NULL was measured to take the foreground path as well.
+    let hwnd = owner
+        .map(|h| windows::Win32::Foundation::HWND(h as *mut std::ffi::c_void))
+        .filter(|&h| unsafe { GetForegroundWindow() == h && IsWindowVisible(h).as_bool() })
+        .unwrap_or_default();
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_FLAG_DDEWAIT | SEE_MASK_FLAG_NO_UI,
-        hwnd: owner
-            .map(|h| windows::Win32::Foundation::HWND(h as *mut std::ffi::c_void))
-            .unwrap_or_default(),
+        hwnd,
         lpVerb: windows::core::PCWSTR(verb.as_ptr()),
         lpFile: windows::core::PCWSTR(file.as_ptr()),
         nShow: SW_SHOWNORMAL.0,
@@ -1886,6 +2070,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn current_logon_id_is_stable_within_one_logon() {
+        let first = current_logon_id().expect("token statistics query must succeed");
+        let second = current_logon_id().expect("token statistics query must succeed");
+        assert_eq!(first, second);
+    }
+
+    #[test]
     fn samples_two_frames_and_finds_current_process() {
         let mut sampler = Sampler::new();
         let first = sampler.sample();
@@ -2194,5 +2385,26 @@ pub fn activate_packaged_app(app_user_model_id: &str) -> Result<u32, u32> {
             CoUninitialize();
         }
         result.map_err(|err| err.code().0 as u32)
+    }
+}
+
+#[cfg(test)]
+mod system_exe_path_tests {
+    use super::system_root_exe_path;
+
+    #[test]
+    fn system_root_paths_cover_root_and_system32() {
+        assert_eq!(
+            system_root_exe_path(r"C:\Windows", "explorer.exe"),
+            r"C:\Windows\explorer.exe"
+        );
+        assert_eq!(
+            system_root_exe_path(r"C:\Windows\", "System32\\taskmgr.exe"),
+            r"C:\Windows\System32\taskmgr.exe"
+        );
+        assert_eq!(
+            system_root_exe_path(r"C:\Windows", "System32/taskmgr.exe"),
+            r"C:\Windows\System32\taskmgr.exe"
+        );
     }
 }

@@ -161,7 +161,7 @@ fn unescape_field(value: &str) -> String {
 /// therefore misses the cache automatically instead of pinning a stale icon.
 pub fn icon_cache_key(path: &Path, size: u32, source: &Path) -> String {
     let mut hash = FNV_OFFSET;
-    fnv_bytes(&mut hash, b"win-start-icon-v1");
+    fnv_bytes(&mut hash, b"win-start-icon-v2");
     fnv_u32(&mut hash, size);
     fnv_str(&mut hash, &path.to_string_lossy());
     fnv_str(&mut hash, &source.to_string_lossy());

@@ -577,8 +577,10 @@ fn real_main(args: WdArgs) -> i32 {
                 command.creation_flags(CREATE_NO_WINDOW);
                 command.args(&args.host_args);
                 // The watchdog itself keeps monitoring the restarted child, so
-                // the new host must not spawn a second watchdog.
+                // the new host must not spawn a second watchdog or replay
+                // logon startup entries.
                 command.env("WIN_SHELL_NO_WATCHDOG", "1");
+                command.env("WIN_SHELL_NO_STARTUP_APPS", "1");
                 match command.spawn() {
                     Ok(new_child) => {
                         pid = new_child.id();

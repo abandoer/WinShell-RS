@@ -1,4 +1,5 @@
-﻿# 一键恢复：移除 win-taskmgr 的 IFEO 接管并把系统任务管理器恢复原状。
+﻿# 一键恢复：移除当前用户的任务管理器接管（App Paths\taskmgr.exe → win-taskmgr-launcher.exe），
+# 还原原设置并清理旧版全机 IFEO（如有）。
 # 用法（普通方式双击 restore-taskmgr.cmd 即可）：
 #   pwsh -ExecutionPolicy Bypass -File scripts\restore-taskmgr.ps1
 # 参数：
@@ -18,7 +19,7 @@ function Test-IsAdmin {
 }
 
 if (-not (Test-IsAdmin) -and -not $NoElevate) {
-    Write-Host '需要管理员权限才能移除 IFEO 接管，正在请求提升（请在 UAC 对话框选择“是”）…'
+    Write-Host '需要管理员权限以恢复任务管理器设置并清理旧版全机 IFEO（如有），正在请求提升（请在 UAC 对话框选择“是”）…'
     $hostExe = (Get-Process -Id $PID).Path
     $argList = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"")
     if ($Launch) { $argList += '-Launch' }
@@ -64,7 +65,7 @@ if ($code -ne 0) {
     Write-Host "恢复失败（退出码 $code）。请确认以管理员身份运行后重试。"
     exit $code
 }
-Write-Host '已恢复系统原版任务管理器（IFEO Debugger 已清除/还原，备份文件已移除）。'
+Write-Host '已恢复系统原版任务管理器（按用户 App Paths 已清除/还原，旧版 IFEO 已清理，备份文件已移除）。'
 if ($Launch) {
     $systemTaskmgr = Join-Path $env:SystemRoot 'System32\taskmgr.exe'
     if (-not (Test-Path -LiteralPath $systemTaskmgr)) {

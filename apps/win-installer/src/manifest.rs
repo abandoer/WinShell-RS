@@ -712,8 +712,9 @@ mod tests {
             loaded.components,
             vec![ComponentId::Files, ComponentId::Taskmgr]
         );
-        assert_eq!(loaded.files.len(), 1);
+        assert_eq!(loaded.files.len(), 2);
         assert_eq!(loaded.files[0].name, "win-shell.exe");
+        assert_eq!(loaded.files[1].name, "win-shell-launcher.exe");
         assert!(
             loaded.shortcuts.is_empty(),
             "new installs create no shortcuts"

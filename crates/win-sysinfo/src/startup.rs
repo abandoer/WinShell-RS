@@ -349,6 +349,11 @@ pub fn list_startup_apps() -> Vec<StartupApp> {
             CoUninitialize();
         }
     }
+    sort_startup_apps(&mut apps);
+    apps
+}
+
+fn sort_startup_apps(apps: &mut [StartupApp]) {
     apps.sort_by(|a, b| {
         a.name
             .to_ascii_lowercase()
@@ -356,7 +361,6 @@ pub fn list_startup_apps() -> Vec<StartupApp> {
             .then_with(|| a.location.cmp(b.location))
             .then_with(|| a.name.cmp(&b.name))
     });
-    apps
 }
 
 fn collect_registry_run_apps(apps: &mut Vec<StartupApp>) {
@@ -1475,11 +1479,58 @@ fn collect_run_once_entries(
 /// entries are returned as `skipped_disabled` records so diagnostics can show
 /// they were intentionally not launched.
 pub fn launch_login_startup_apps(filter: Option<&str>) -> Vec<StartupLaunchRecord> {
-    let apps = list_startup_apps();
+    // Registry Run keys and Startup-folder shortcuts are cheap to enumerate;
+    // packaged `windows.startupTask` discovery can take seconds on a cold
+    // login. Launch the fast entries first so slow package enumeration never
+    // blocks normal startup apps (Tailscale, Edge, tray apps, ...).
+    let co = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     let mut records = Vec::new();
     let run_once = collect_run_once_entries(filter, &mut records);
 
-    for app in &apps {
+    let mut registry_apps = Vec::new();
+    collect_registry_run_apps(&mut registry_apps);
+    sort_startup_apps(&mut registry_apps);
+    launch_startup_batch(&registry_apps, filter, &mut records);
+
+    let mut folder_apps = Vec::new();
+    collect_startup_folder_apps(&mut folder_apps);
+    sort_startup_apps(&mut folder_apps);
+    launch_startup_batch(&folder_apps, filter, &mut records);
+
+    let mut packaged_apps = Vec::new();
+    collect_packaged_startup_apps(&mut packaged_apps);
+    sort_startup_apps(&mut packaged_apps);
+    launch_startup_batch(&packaged_apps, filter, &mut records);
+
+    if co.is_ok() {
+        unsafe {
+            CoUninitialize();
+        }
+    }
+
+    for entry in run_once {
+        let result = launch_startup_command(&entry.command);
+        if result.is_ok() {
+            delete_reg_value(entry.hive.hkey(), entry.run_key, &entry.value_name);
+        }
+        records.push(StartupLaunchRecord {
+            name: entry.value_name.clone(),
+            location: entry.location,
+            ok: result.is_ok(),
+            error: result.err(),
+            skipped_disabled: false,
+            run_once: true,
+        });
+    }
+    records
+}
+
+fn launch_startup_batch(
+    apps: &[StartupApp],
+    filter: Option<&str>,
+    records: &mut Vec<StartupLaunchRecord>,
+) {
+    for app in apps {
         if !startup_filter_matches(&app.name, filter) {
             continue;
         }
@@ -1504,22 +1555,6 @@ pub fn launch_login_startup_apps(filter: Option<&str>) -> Vec<StartupLaunchRecor
             run_once: false,
         });
     }
-
-    for entry in run_once {
-        let result = launch_startup_command(&entry.command);
-        if result.is_ok() {
-            delete_reg_value(entry.hive.hkey(), entry.run_key, &entry.value_name);
-        }
-        records.push(StartupLaunchRecord {
-            name: entry.value_name.clone(),
-            location: entry.location,
-            ok: result.is_ok(),
-            error: result.err(),
-            skipped_disabled: false,
-            run_once: true,
-        });
-    }
-    records
 }
 
 #[cfg(test)]

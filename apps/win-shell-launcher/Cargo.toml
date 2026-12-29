@@ -1,6 +1,6 @@
 [package]
 name = "win-shell-launcher"
-description = "explorer.exe IFEO dispatcher: routes folder arguments to win-files and shell starts to win-shell-host"
+description = "explorer.exe command-line dispatcher (per-user App Paths): routes folder arguments to win-files and shell starts to win-shell-host"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

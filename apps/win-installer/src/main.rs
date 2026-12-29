@@ -119,7 +119,7 @@ win-installer.exe --help                              显示本帮助\n\n\
   --disable-services <列表|all>\n\
                           停用并记录原状态（默认 none；图形界面默认全选）：\n\
                           WSearch, SysMain, DiagTrack, WerSvc\n\
-  --shell-no-ifeo        Shell 接管时跳过 explorer IFEO（兼容火绒/360 等 HIPS 拦截 IFEO 的环境）\n\n\
+  --shell-no-ifeo        Shell 接管时跳过 explorer 命令行重定向（兼容安全软件拦截）\n\n\
 接管说明：\n\
   图形界面默认勾选全部接管项，安装成功后立即接管（如弹出 UAC 请选择“是”）。\n\
   接管失败会自动回滚本次系统修改；停用的服务均记录原启动类型与运行状态。\n\

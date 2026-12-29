@@ -1,5 +1,5 @@
 @echo off
-rem One-click restore: removes the win-taskmgr IFEO takeover (taskmgr.exe + Ctrl+Shift+Esc).
+rem One-click restore: removes the per-user taskmgr.exe App Paths takeover (taskmgr.exe + Ctrl+Shift+Esc) and any legacy WinShell IFEO value.
 rem Double-click this file; approve the UAC prompt when asked.
 setlocal
 set "SCRIPT=%~dp0restore-taskmgr.ps1"

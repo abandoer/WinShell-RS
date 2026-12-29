@@ -27,7 +27,9 @@ mod power;
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
 use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -357,6 +359,37 @@ impl Drop for IconLoader {
     }
 }
 
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+fn is_file_explorer_shortcut(path: &Path, label: &str) -> bool {
+    let label = label.trim();
+    if label.eq_ignore_ascii_case("file explorer") || label == "文件资源管理器" {
+        return true;
+    }
+    let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("");
+    if stem.eq_ignore_ascii_case("file explorer") || stem == "文件资源管理器" {
+        return true;
+    }
+    resolve_shortcut_target(path)
+        .and_then(|target| target.file_name().map(|name| name.to_ascii_lowercase()))
+        .and_then(|name| name.to_str().map(str::to_owned))
+        .is_some_and(|name| name.eq_ignore_ascii_case("explorer.exe"))
+}
+
+fn spawn_win_files_window() -> Result<(), String> {
+    let current = std::env::current_exe().map_err(|err| format!("无法定位当前程序：{err}"))?;
+    std::process::Command::new(current)
+        .arg("files")
+        .arg("--this-pc")
+        .creation_flags(CREATE_NO_WINDOW)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|err| err.to_string())
+}
+
 fn load_icon_png_bytes(key: &IconKey) -> Option<Vec<u8>> {
     let text = key.path.to_string_lossy();
     if let Some(rest) = text.strip_prefix("uwp|") {
@@ -380,13 +413,21 @@ fn load_icon_png_bytes(key: &IconKey) -> Option<Vec<u8>> {
         return std::fs::read(&key.path).ok();
     }
     let target = resolve_shortcut_target(&key.path);
-    let source = target.unwrap_or_else(|| key.path.clone());
+    let source = target.clone().unwrap_or_else(|| key.path.clone());
     let cache_key = cache::icon_cache_key(&key.path, key.size, &source);
     if let Some(cached) = cache::load_icon_cache(&cache_key) {
         return Some(cached);
     }
-    let bytes = win_fs::extract_icon_png(&source, false, key.size)
-        .or_else(|_| win_fs::extract_icon_png(&key.path, false, key.size))
+    // Match Explorer: a .lnk owns the display icon (IconLocation or target
+    // fallback). Extracting the resolved target first breaks script-launcher
+    // shortcuts whose target (.vbs/.bat) has a generic icon.
+    let bytes = win_fs::extract_icon_png(&key.path, false, key.size)
+        .or_else(|_| match target.as_deref() {
+            Some(target) if target != key.path.as_path() => {
+                win_fs::extract_icon_png(target, false, key.size)
+            }
+            _ => Err(2),
+        })
         .ok()?;
     cache::store_icon_cache(&cache_key, &bytes);
     Some(bytes)
@@ -1444,6 +1485,13 @@ impl StartMenuApp {
             win_sysinfo::shell_host::hide_process_window();
         }
         cx.notify();
+        if is_file_explorer_shortcut(&path, &label) {
+            std::thread::spawn(move || match spawn_win_files_window() {
+                Ok(()) => eprintln!("win-start: launched WinShell Files"),
+                Err(err) => eprintln!("win-start: 启动文件资源管理器失败：{err}"),
+            });
+            return;
+        }
         // ShellExecuteExW may pump messages / block for tens of seconds (for
         // example an unavailable UWP handler). Never run it on the GPUI
         // executor or UI thread: use a detached OS thread so the Start UI and
@@ -4414,4 +4462,26 @@ pub fn run() {
                 });
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::is_file_explorer_shortcut;
+
+    #[test]
+    fn detects_explorer_shortcut_without_resolvable_target() {
+        let lnk = PathBuf::from(r"C:\Users\demo\Start Menu\Programs\File Explorer.lnk");
+        assert!(is_file_explorer_shortcut(&lnk, "文件资源管理器"));
+        assert!(is_file_explorer_shortcut(&lnk, ""));
+        assert!(is_file_explorer_shortcut(
+            Path::new(r"C:\temp\文件资源管理器.lnk"),
+            "其他名称"
+        ));
+        assert!(!is_file_explorer_shortcut(
+            Path::new(r"C:\temp\Notepad.lnk"),
+            "记事本"
+        ));
+    }
 }

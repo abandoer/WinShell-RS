@@ -1,4 +1,4 @@
-﻿# 一键恢复：还原整壳设置（文件夹路由、当前用户 Shell、explorer.exe IFEO）。
+﻿# 一键恢复：还原整壳设置（文件夹路由、当前用户 Shell、explorer 命令行路由）。
 # 用法：
 #   pwsh -ExecutionPolicy Bypass -File scripts\restore-shell.ps1
 #   pwsh -ExecutionPolicy Bypass -File scripts\restore-shell.ps1 -DryRun
@@ -6,7 +6,7 @@
 #   pwsh -ExecutionPolicy Bypass -File scripts\restore-shell.ps1 -DrillRoot p4-drill -Backup C:\temp\b.bak
 # 说明：
 #   - 默认不带 -Apply 且不带 -DrillRoot 时只展示恢复计划（等价 -DryRun），不会修改注册表。
-#   - -Apply 走真实生产恢复（需要管理员权限写 HKLM IFEO，非管理员时会自动请求 UAC 提权）。
+#   - -Apply 走真实生产恢复（需要管理员权限，旧版备份可能包含 HKLM 项，非管理员时会自动请求 UAC 提权）。
 #   - 演练模式（-DrillRoot）会真实恢复隔离在 HKCU\Software\win-shell-rs-drill\<id> 下的注册表值。
 param(
     [switch]$DryRun,

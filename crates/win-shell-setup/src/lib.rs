@@ -1,7 +1,7 @@
 //! Shell integration setup core (P4b/P4c).
 //!
 //! Everything here is designed so the risky parts (folder associations, the
-//! per-user Shell value and the `explorer.exe` IFEO entry) can be exercised in
+//! per-user Shell value, per-user explorer App Paths redirect) can be exercised in
 //! **drill mode** first: all logical registry paths are remapped under a
 //! throwaway `HKCU\Software\win-shell-rs-drill\<id>` prefix, with the same
 //! backup/restore code that production uses. The default `install` / `restore`
@@ -12,7 +12,7 @@
 //! Modules:
 //! - [`registry`]: small RAII registry helpers (values of any type, keys).
 //! - [`backup`]: serialisable snapshot of prior values (hex-encoded text).
-//! - [`plan`]: what shell integration changes (folder routing, Shell, IFEO).
+//! - [`plan`]: what shell integration changes (folder routing, Shell, explorer App Paths).
 //! - [`engine`]: dry-run / drill install-restore engine with automatic rollback
 //!   if a write fails midway.
 //! - [`policy`]: watchdog crash policy (3 restarts in 30 s, then restore).

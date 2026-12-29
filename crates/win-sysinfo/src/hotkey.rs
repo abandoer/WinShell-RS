@@ -1,10 +1,11 @@
 //! Global Ctrl+Shift+Esc host + single-instance support for `win-taskmgr`.
 //!
 //! WH_KEYBOARD_LL observes the sequence and brings the Task Manager window to
-//! the foreground. When IFEO (`win-taskmgr-install install`) is active, the
-//! system also launches our exe for Ctrl+Shift+Esc/taskmgr.exe; the single
-//! instance mutex then focuses the already running window instead of opening
-//! a second copy.
+//! the foreground. When the per-user Task Manager takeover is active
+//! (`win-taskmgr-install install` or the installer takeover), the user's
+//! `App Paths\taskmgr.exe` entry and the resident shell guard route launches
+//! to `win-shell.exe taskmgr`; the single instance mutex then focuses the
+//! already running window instead of opening a second copy.
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
@@ -53,6 +54,18 @@ pub struct CtrlShiftEscState {
 }
 
 impl CtrlShiftEscState {
+    pub const fn new() -> Self {
+        Self {
+            ctrl_left: false,
+            ctrl_right: false,
+            shift_left: false,
+            shift_right: false,
+            esc_down: false,
+        }
+    }
+    pub const fn esc_is_down(&self) -> bool {
+        self.esc_down
+    }
     fn ctrl(&self) -> bool {
         self.ctrl_left || self.ctrl_right
     }
