@@ -8,6 +8,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+win-locale = { path = "../../crates/win-locale" }
 gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 win-fs = { path = "../../crates/win-fs" }
 win-sysinfo = { path = "../../crates/win-sysinfo" }

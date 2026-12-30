@@ -135,7 +135,7 @@ fn parse_args(args: &[String]) -> Result<WdArgs, String> {
             *index += 1;
             args.get(*index)
                 .cloned()
-                .ok_or_else(|| format!("{name} 缺少参数值"))
+                .ok_or_else(|| win_locale::tr_format!("{name} 缺少参数值"))
         };
         match arg {
             "--help" | "-h" => return Err(String::new()),
@@ -143,9 +143,9 @@ fn parse_args(args: &[String]) -> Result<WdArgs, String> {
                 let value = take_value(&mut index, "--pid")?;
                 parsed.pid = value
                     .parse::<u32>()
-                    .map_err(|_| format!("--pid 不是有效数字：{value}"))?;
+                    .map_err(|_| win_locale::tr_format!("--pid 不是有效数字：{value}"))?;
                 if parsed.pid == 0 {
-                    return Err("--pid 不能为 0".to_string());
+                    return Err(win_locale::tr("--pid 不能为 0").to_string());
                 }
             }
             "--log" => parsed.log = Some(PathBuf::from(take_value(&mut index, "--log")?)),
@@ -161,13 +161,13 @@ fn parse_args(args: &[String]) -> Result<WdArgs, String> {
                 let value = take_value(&mut index, "--max-restarts")?;
                 parsed.max_restarts = value
                     .parse::<usize>()
-                    .map_err(|_| format!("--max-restarts 不是有效数字：{value}"))?;
+                    .map_err(|_| win_locale::tr_format!("--max-restarts 不是有效数字：{value}"))?;
             }
             "--window-sec" => {
                 let value = take_value(&mut index, "--window-sec")?;
                 parsed.window_sec = value
                     .parse::<u64>()
-                    .map_err(|_| format!("--window-sec 不是有效数字：{value}"))?;
+                    .map_err(|_| win_locale::tr_format!("--window-sec 不是有效数字：{value}"))?;
             }
             "--host-exe" => {
                 parsed.host_exe = Some(PathBuf::from(take_value(&mut index, "--host-exe")?))
@@ -175,21 +175,21 @@ fn parse_args(args: &[String]) -> Result<WdArgs, String> {
             "--host-arg" => parsed.host_args.push(take_value(&mut index, "--host-arg")?),
             "--confirm-production-restore" => parsed.confirm_production_restore = true,
             "--no-launch-explorer" => parsed.no_launch_explorer = true,
-            other => return Err(format!("未知参数：{other}")),
+            other => return Err(win_locale::tr_format!("未知参数：{other}")),
         }
         index += 1;
     }
     if parsed.pid == 0 {
-        return Err("缺少必填参数 --pid <pid>".to_string());
+        return Err(win_locale::tr("缺少必填参数 --pid <pid>").to_string());
     }
     if parsed.window_sec == 0 {
-        return Err("--window-sec 必须大于 0（0 秒窗口会导致无限重启）".to_string());
+        return Err(win_locale::tr("--window-sec 必须大于 0（0 秒窗口会导致无限重启）").to_string());
     }
     if let Some(root) = &parsed.drill_root {
         RegistryBase::hkcu_drill(root)
-            .map_err(|message| format!("--drill-root 非法：{message}"))?;
+            .map_err(|message| win_locale::tr_format!("--drill-root 非法：{message}"))?;
         if parsed.confirm_production_restore {
-            return Err("--confirm-production-restore 不能与 --drill-root 同时使用".to_string());
+            return Err(win_locale::tr("--confirm-production-restore 不能与 --drill-root 同时使用").to_string());
         }
     }
     Ok(parsed)
@@ -226,7 +226,7 @@ fn finish_production_restore(args: &WdArgs, logger: &Logger) -> i32 {
     let explorer = match std::env::var_os("SystemRoot").filter(|value| !value.is_empty()) {
         Some(root) => PathBuf::from(root).join("explorer.exe"),
         None => {
-            logger.log("explorer action=launch_failed launched=false error=\"SystemRoot 缺失\"");
+            logger.log(win_locale::tr("explorer action=launch_failed launched=false error=\"SystemRoot 缺失\""));
             return 1;
         }
     };
@@ -615,7 +615,7 @@ fn main() {
                 println!("{USAGE}");
                 std::process::exit(0);
             }
-            eprintln!("错误：{message}");
+            eprintln!("{}", win_locale::tr_format!("错误：{message}"));
             eprintln!("{USAGE}");
             std::process::exit(2);
         }

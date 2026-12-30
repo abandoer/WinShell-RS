@@ -19,7 +19,7 @@ pub fn has_payload(name: &str) -> bool {
 
 pub fn decode(name: &str) -> Result<Vec<u8>, String> {
     let Some(entry) = PAYLOAD.iter().find(|file| file.name == name) else {
-        return Err(format!(
+        return Err(win_locale::tr_format!(
             "安装包未嵌入 {name}（请使用 scripts/build-installer.ps1 完整构建安装器）"
         ));
     };
@@ -27,7 +27,7 @@ pub fn decode(name: &str) -> Result<Vec<u8>, String> {
     let mut bytes = Vec::new();
     decoder
         .read_to_end(&mut bytes)
-        .map_err(|err| format!("解压 {name} 失败：{err}"))?;
+        .map_err(|err| win_locale::tr_format!("解压 {name} 失败：{err}"))?;
     Ok(bytes)
 }
 

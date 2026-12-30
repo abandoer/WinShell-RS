@@ -7,6 +7,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+win-locale = { path = "../../crates/win-locale" }
 win-shell-setup = { path = "../../crates/win-shell-setup" }
 
 [build-dependencies]

@@ -77,11 +77,11 @@ impl PowerUsage {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::VeryLow => "非常低",
-            Self::Low => "低",
-            Self::Moderate => "中",
-            Self::High => "高",
-            Self::VeryHigh => "非常高",
+            Self::VeryLow => win_locale::tr("非常低"),
+            Self::Low => win_locale::tr("低"),
+            Self::Moderate => win_locale::tr("中"),
+            Self::High => win_locale::tr("高"),
+            Self::VeryHigh => win_locale::tr("非常高"),
         }
     }
 }
@@ -161,9 +161,9 @@ impl ProcRow {
 
     fn status_text(&self) -> SharedString {
         if self.protected {
-            "受保护".into()
+            win_locale::tr("受保护").into()
         } else {
-            "正在运行".into()
+            win_locale::tr("正在运行").into()
         }
     }
 }
@@ -783,7 +783,7 @@ impl ProcessTable {
         if !groups.is_empty() {
             rows.push(section_row(
                 RowKind::SectionApps,
-                format!("应用 ({})", groups.len()),
+                win_locale::tr_format!("应用 ({})", groups.len()),
                 "section:apps",
                 apps_expanded,
             ));
@@ -804,7 +804,7 @@ impl ProcessTable {
         if !background.is_empty() {
             rows.push(section_row(
                 RowKind::SectionBackground,
-                format!("后台进程 ({})", background.len()),
+                win_locale::tr_format!("后台进程 ({})", background.len()),
                 "section:background",
                 background_expanded,
             ));
@@ -888,7 +888,7 @@ impl ProcessTable {
         if row.is_section() {
             let key = row.group_key.clone().unwrap_or_default();
             let collapsed = self.collapsed.clone();
-            let label = if row.expanded { "折叠" } else { "展开" };
+            let label = if row.expanded { win_locale::tr("折叠") } else { win_locale::tr("展开") };
             return menu.item(
                 PopupMenuItem::new(label).on_click(move |_, _, cx: &mut App| {
                     {
@@ -909,7 +909,7 @@ impl ProcessTable {
         if row.is_group() && row.child_count > 1 {
             let key = row.group_key.clone().unwrap_or_default();
             let collapsed = self.collapsed.clone();
-            let label = if row.expanded { "折叠" } else { "展开" };
+            let label = if row.expanded { win_locale::tr("折叠") } else { win_locale::tr("展开") };
             menu = menu.item(
                 PopupMenuItem::new(label).on_click(move |_, _, cx: &mut App| {
                     {
@@ -930,7 +930,7 @@ impl ProcessTable {
         if row.has_window {
             let pid = row.pid;
             menu = menu.item(
-                PopupMenuItem::new("切换到").on_click(move |_, _, _cx: &mut App| {
+                PopupMenuItem::new(win_locale::tr("切换到")).on_click(move |_, _, _cx: &mut App| {
                     let _ = focus_process_window(pid);
                 }),
             );
@@ -938,7 +938,7 @@ impl ProcessTable {
         let app = self.app.clone();
         let name = row.name.to_string();
         let pids = row.pids.clone();
-        menu = menu.item(PopupMenuItem::new("结束任务").danger().on_click(
+        menu = menu.item(PopupMenuItem::new(win_locale::tr("结束任务")).danger().on_click(
             move |_, _, cx: &mut App| {
                 let name = name.clone();
                 let pids = pids.clone();
@@ -953,7 +953,7 @@ impl ProcessTable {
         let pids = row.pids.clone();
         let enable = !row.efficiency;
         menu = menu.item(
-            PopupMenuItem::new("效率模式")
+            PopupMenuItem::new(win_locale::tr("效率模式"))
                 .checked(row.efficiency)
                 .on_click(move |_, _, cx: &mut App| {
                     let pids = pids.clone();
@@ -968,7 +968,7 @@ impl ProcessTable {
         let app = self.app.clone();
         let pid = row.pid;
         menu = menu.item(
-            PopupMenuItem::new("转到详细信息").on_click(move |_, _, cx: &mut App| {
+            PopupMenuItem::new(win_locale::tr("转到详细信息")).on_click(move |_, _, cx: &mut App| {
                 if let Some(weak) = app.borrow().clone() {
                     let _ = weak.update(cx, |app, cx| app.open_details_for(pid, cx));
                 }
@@ -977,13 +977,13 @@ impl ProcessTable {
         let path = row.path.to_string();
         if !path.is_empty() {
             let path_for_open = path.clone();
-            menu = menu.item(PopupMenuItem::new("打开文件所在位置").on_click(
+            menu = menu.item(PopupMenuItem::new(win_locale::tr("打开文件所在位置")).on_click(
                 move |_, _, _cx: &mut App| {
                     let _ = open_file_location(&path_for_open);
                 },
             ));
             menu = menu.item(
-                PopupMenuItem::new("属性").on_click(move |_, _, _cx: &mut App| {
+                PopupMenuItem::new(win_locale::tr("属性")).on_click(move |_, _, _cx: &mut App| {
                     let _ = show_properties(Path::new(&path));
                 }),
             );
@@ -1003,7 +1003,7 @@ impl TableDelegate for ProcessTable {
 
     fn column(&self, col: usize, _: &App) -> Column {
         match col {
-            0 => Column::new("name", "名称")
+            0 => Column::new("name", win_locale::tr("名称"))
                 .width(px(200.))
                 .resizable(true)
                 .movable(false),
@@ -1012,7 +1012,7 @@ impl TableDelegate for ProcessTable {
                 .text_right()
                 .resizable(true)
                 .movable(false),
-            2 => Column::new("status", "状态")
+            2 => Column::new("status", win_locale::tr("状态"))
                 .width(px(82.))
                 .resizable(true)
                 .movable(false),
@@ -1021,17 +1021,17 @@ impl TableDelegate for ProcessTable {
                 .text_right()
                 .resizable(true)
                 .movable(false),
-            4 => Column::new("memory", "内存")
+            4 => Column::new("memory", win_locale::tr("内存"))
                 .width(px(84.))
                 .text_right()
                 .resizable(true)
                 .movable(false),
-            5 => Column::new("disk", "磁盘")
+            5 => Column::new("disk", win_locale::tr("磁盘"))
                 .width(px(88.))
                 .text_right()
                 .resizable(true)
                 .movable(false),
-            6 => Column::new("network", "网络")
+            6 => Column::new("network", win_locale::tr("网络"))
                 .width(px(72.))
                 .text_right()
                 .resizable(true)
@@ -1041,24 +1041,24 @@ impl TableDelegate for ProcessTable {
                 .text_right()
                 .resizable(true)
                 .movable(false),
-            8 => Column::new("gpu_engine", "GPU 引擎")
+            8 => Column::new("gpu_engine", win_locale::tr("GPU 引擎"))
                 .width(px(96.))
                 .resizable(true)
                 .movable(false),
-            9 => Column::new("power", "电源使用情况")
+            9 => Column::new("power", win_locale::tr("电源使用情况"))
                 .width(px(112.))
                 .resizable(true)
                 .movable(false),
-            10 => Column::new("power_trend", "电源使用情况趋势")
+            10 => Column::new("power_trend", win_locale::tr("电源使用情况趋势"))
                 .width(px(136.))
                 .resizable(true)
                 .movable(false),
-            11 => Column::new("threads", "线程")
+            11 => Column::new("threads", win_locale::tr("线程"))
                 .width(px(66.))
                 .text_right()
                 .resizable(true)
                 .movable(false),
-            _ => Column::new("actions", "操作")
+            _ => Column::new("actions", win_locale::tr("操作"))
                 .width(px(74.))
                 .resizable(false)
                 .movable(false)
@@ -1531,7 +1531,7 @@ impl TableDelegate for DetailsTable {
 
     fn column(&self, col: usize, _: &App) -> Column {
         match col {
-            0 => Column::new("name", "名称")
+            0 => Column::new("name", win_locale::tr("名称"))
                 .width(px(150.))
                 .resizable(true)
                 .movable(false),
@@ -1540,7 +1540,7 @@ impl TableDelegate for DetailsTable {
                 .text_right()
                 .resizable(true)
                 .movable(false),
-            2 => Column::new("status", "状态")
+            2 => Column::new("status", win_locale::tr("状态"))
                 .width(px(84.))
                 .resizable(true)
                 .movable(false),
@@ -1549,22 +1549,22 @@ impl TableDelegate for DetailsTable {
                 .text_right()
                 .resizable(true)
                 .movable(false),
-            4 => Column::new("memory", "内存")
+            4 => Column::new("memory", win_locale::tr("内存"))
                 .width(px(92.))
                 .text_right()
                 .resizable(true)
                 .movable(false),
-            5 => Column::new("commit", "提交大小")
+            5 => Column::new("commit", win_locale::tr("提交大小"))
                 .width(px(106.))
                 .text_right()
                 .resizable(true)
                 .movable(false),
-            6 => Column::new("threads", "线程")
+            6 => Column::new("threads", win_locale::tr("线程"))
                 .width(px(70.))
                 .text_right()
                 .resizable(true)
                 .movable(false),
-            7 => Column::new("handles", "句柄")
+            7 => Column::new("handles", win_locale::tr("句柄"))
                 .width(px(64.))
                 .text_right()
                 .resizable(true)
@@ -1574,7 +1574,7 @@ impl TableDelegate for DetailsTable {
                 .text_right()
                 .resizable(true)
                 .movable(false),
-            _ => Column::new("path", "路径")
+            _ => Column::new("path", win_locale::tr("路径"))
                 .width(px(240.))
                 .resizable(true)
                 .movable(false),
@@ -1656,7 +1656,7 @@ impl TableDelegate for DetailsTable {
         if row.has_window {
             let pid = row.pid;
             menu = menu.item(
-                PopupMenuItem::new("切换到").on_click(move |_, _, _cx: &mut App| {
+                PopupMenuItem::new(win_locale::tr("切换到")).on_click(move |_, _, _cx: &mut App| {
                     let _ = focus_process_window(pid);
                 }),
             );
@@ -1664,7 +1664,7 @@ impl TableDelegate for DetailsTable {
         let app = self.app.clone();
         let name = row.name.to_string();
         let pids = vec![row.pid];
-        menu = menu.item(PopupMenuItem::new("结束任务").danger().on_click(
+        menu = menu.item(PopupMenuItem::new(win_locale::tr("结束任务")).danger().on_click(
             move |_, _, cx: &mut App| {
                 let name = name.clone();
                 let pids = pids.clone();
@@ -1677,7 +1677,7 @@ impl TableDelegate for DetailsTable {
         let pids = vec![row.pid];
         let enable = !row.efficiency;
         menu = menu.item(
-            PopupMenuItem::new("效率模式")
+            PopupMenuItem::new(win_locale::tr("效率模式"))
                 .checked(row.efficiency)
                 .on_click(move |_, _, cx: &mut App| {
                     let pids = pids.clone();
@@ -1690,13 +1690,13 @@ impl TableDelegate for DetailsTable {
         let path = row.path.to_string();
         if !path.is_empty() {
             let path_for_open = path.clone();
-            menu = menu.item(PopupMenuItem::new("打开文件所在位置").on_click(
+            menu = menu.item(PopupMenuItem::new(win_locale::tr("打开文件所在位置")).on_click(
                 move |_, _, _cx: &mut App| {
                     let _ = open_file_location(&path_for_open);
                 },
             ));
             menu = menu.item(
-                PopupMenuItem::new("属性").on_click(move |_, _, _cx: &mut App| {
+                PopupMenuItem::new(win_locale::tr("属性")).on_click(move |_, _, _cx: &mut App| {
                     let _ = show_properties(Path::new(&path));
                 }),
             );

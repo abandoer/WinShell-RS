@@ -76,13 +76,13 @@ pub fn weekday_sun0(year: i32, month: u32, day: u32) -> u32 {
 
 pub fn weekday_zh_sun0(weekday: u32) -> &'static str {
     match weekday % 7 {
-        0 => "周日",
-        1 => "周一",
-        2 => "周二",
-        3 => "周三",
-        4 => "周四",
-        5 => "周五",
-        _ => "周六",
+        0 => win_locale::tr("周日"),
+        1 => win_locale::tr("周一"),
+        2 => win_locale::tr("周二"),
+        3 => win_locale::tr("周三"),
+        4 => win_locale::tr("周四"),
+        5 => win_locale::tr("周五"),
+        _ => win_locale::tr("周六"),
     }
 }
 
@@ -714,11 +714,11 @@ pub fn export_shelf_item(
     move_file: bool,
 ) -> Result<PathBuf, String> {
     let source = Path::new(&item.path);
-    let name = source.file_name().ok_or_else(|| "无效路径".to_string())?;
+    let name = source.file_name().ok_or_else(|| win_locale::tr("无效路径").to_string())?;
     fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
     let mut dest = dest_dir.join(name);
     let mut index = 1u32;
-    while dest.exists() {
+    while fs::symlink_metadata(&dest).is_ok() {
         let stem = source
             .file_stem()
             .and_then(|s| s.to_str())
@@ -732,19 +732,19 @@ pub fn export_shelf_item(
         dest = dest_dir.join(new_name);
         index += 1;
         if index > 9999 {
-            return Err("目标文件夹重名过多".into());
+            return Err(win_locale::tr("目标文件夹重名过多").into());
         }
     }
     if source.is_dir() {
-        return Err("暂存架仅导出文件，不移动文件夹".into());
+        return Err(win_locale::tr("暂存架仅导出文件，不移动文件夹").into());
     }
     if move_file {
         if fs::rename(source, &dest).is_err() {
-            fs::copy(source, &dest).map_err(|e| e.to_string())?;
-            fs::remove_file(source).map_err(|e| e.to_string())?;
+            win_fs::copy_entry_to(source, &dest).map_err(win_fs::describe_error)?;
+            win_fs::delete_path_permanently(source).map_err(win_fs::describe_error)?;
         }
     } else {
-        fs::copy(source, &dest).map_err(|e| e.to_string())?;
+        win_fs::copy_entry_to(source, &dest).map_err(win_fs::describe_error)?;
     }
     Ok(dest)
 }

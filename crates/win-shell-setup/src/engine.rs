@@ -68,10 +68,10 @@ fn process_is_elevated() -> Result<bool, u32> {
 fn elevation_gate_result(result: Result<bool, u32>, action: &str) -> Result<(), EngineError> {
     match result {
         Ok(true) => Ok(()),
-        Ok(false) => err(format!(
+        Ok(false) => err(win_locale::tr_format!(
             "生产{action}需要管理员权限（当前进程未提升）：为避免只写入部分 HKCU 项，未做任何修改。"
         )),
-        Err(code) => err(format!(
+        Err(code) => err(win_locale::tr_format!(
             "无法检查管理员权限（Win32 错误 {code}）：为避免只写入部分 HKCU 项，未做任何修改。"
         )),
     }
@@ -160,7 +160,7 @@ pub fn default_backup_path(routing: &HiveRouting) -> PathBuf {
 }
 
 fn display_name(name: &str) -> &str {
-    if name.is_empty() { "(默认)" } else { name }
+    if name.is_empty() { win_locale::tr("(默认)") } else { name }
 }
 
 fn effective_location(routing: &HiveRouting, entry: &PlannedValue) -> String {
@@ -180,7 +180,7 @@ fn effective_location(routing: &HiveRouting, entry: &PlannedValue) -> String {
 
 fn block_real_apply<T>() -> Result<T, EngineError> {
     err(
-        "真实整壳安装/恢复在本阶段已被安全锁定：请使用演练模式（--drill-root <id>），或加 --dry-run 查看计划。",
+        win_locale::tr("真实整壳安装/恢复在本阶段已被安全锁定：请使用演练模式（--drill-root <id>），或加 --dry-run 查看计划。"),
     )
 }
 
@@ -245,7 +245,7 @@ pub fn install_confirmed_production(
 /// though `Administrators` has FullControl in the ACL.
 fn ifeo_block_hint(subkey: &str, code: u32) -> &'static str {
     if code == 5 && subkey.contains("Image File Execution Options") {
-        "（检测到 IFEO 写入被拒绝：可能是火绒 HipsDaemon、360 等安全软件的 HIPS 主动防御在拦截 Image File Execution Options 修改。请在安全软件中将本安装器/WinShell 目录加入信任或临时关闭注册表/IFEO 防护后重试；若仅 Shell 接管受阻，也可使用安装器 `--shell-no-ifeo` 跳过 explorer IFEO 的策略接管模式）"
+        win_locale::tr("（检测到 IFEO 写入被拒绝：可能是火绒 HipsDaemon、360 等安全软件的 HIPS 主动防御在拦截 Image File Execution Options 修改。请在安全软件中将本安装器/WinShell 目录加入信任或临时关闭注册表/IFEO 防护后重试；若仅 Shell 接管受阻，也可使用安装器 `--shell-no-ifeo` 跳过 explorer IFEO 的策略接管模式）")
     } else {
         ""
     }
@@ -282,26 +282,26 @@ fn install_impl(
     };
     let warnings = plan_warnings_for(&options, features);
     if dry_run {
-        let mut lines = vec![format!(
+        let mut lines = vec![win_locale::tr_format!(
             "[计划] 整壳安装（未写入任何注册表），模式={}，共 {} 项",
             if routing.is_drill() {
-                "演练"
+                win_locale::tr("演练")
             } else {
-                "生产-只读"
+                win_locale::tr("生产-只读")
             },
             plan.len()
         )];
         for entry in &plan {
-            lines.push(format!(
+            lines.push(win_locale::tr_format!(
                 "[计划] {} -> {}  ({})",
                 effective_location(routing, entry),
                 entry.data.display(),
                 entry.description
             ));
         }
-        lines.push(format!("[计划] 备份文件: {}", backup_path.display()));
+        lines.push(win_locale::tr_format!("[计划] 备份文件: {}", backup_path.display()));
         for warning in &warnings {
-            lines.push(format!("[警告] {warning}"));
+            lines.push(win_locale::tr_format!("[警告] {warning}"));
         }
         return Ok(ApplyOutcome {
             dry_run: true,
@@ -320,14 +320,14 @@ fn install_impl(
         // legacy backups (0.3.3/0.3.4) still contain HKLM entries on restore.
         ensure_elevated_for("安装")?;
         if !warnings.is_empty() {
-            return err(format!(
+            return err(win_locale::tr_format!(
                 "生产安装前检查失败：{}；未做任何修改。",
                 warnings.join("；")
             ));
         }
     }
     if backup_path.exists() {
-        return err(format!(
+        return err(win_locale::tr_format!(
             "备份文件已存在，已中止安装（未修改注册表）：{}。请先恢复/卸载，或指定新的备份路径。",
             backup_path.display()
         ));
@@ -338,7 +338,7 @@ fn install_impl(
     for entry in &plan {
         let base = routing.base_for(entry.hive).map_err(EngineError)?;
         let previous = base.read(&entry.subkey, &entry.name).map_err(|code| {
-            EngineError(format!(
+            EngineError(win_locale::tr_format!(
                 "读取原值失败（Win32 错误 {code}）：{}",
                 effective_location(routing, entry)
             ))
@@ -352,7 +352,7 @@ fn install_impl(
         ));
     }
     if let Err(error) = save_snapshot(backup_path, &snapshot) {
-        return err(format!(
+        return err(win_locale::tr_format!(
             "无法写入备份文件（{}），已中止安装，未修改注册表。",
             error
         ));
@@ -395,14 +395,14 @@ fn install_impl(
                 prune_empty_install_parents(routing);
                 if rollback_failures == 0 {
                     let _ = std::fs::remove_file(backup_path);
-                    return err(format!(
+                    return err(win_locale::tr_format!(
                         "写入失败（Win32 错误 {code}）：{}{}；已回滚 {} 项，备份文件已移除。",
                         effective_location(routing, entry),
                         ifeo_block_hint(&entry.subkey, code),
                         applied.len()
                     ));
                 }
-                return err(format!(
+                return err(win_locale::tr_format!(
                     "写入失败（Win32 错误 {code}）：{}{}；已回滚 {} 项但其中 {rollback_failures} 项回滚失败，备份文件已保留以便人工恢复：{}",
                     effective_location(routing, entry),
                     ifeo_block_hint(&entry.subkey, code),
@@ -414,11 +414,11 @@ fn install_impl(
     }
 
     let label = if routing.is_drill() {
-        "[演练]"
+        win_locale::tr("[演练]")
     } else {
-        "[生产]"
+        win_locale::tr("[生产]")
     };
-    let mut lines = vec![format!(
+    let mut lines = vec![win_locale::tr_format!(
         "{label} 整壳安装完成：写入 {} 项，备份 {} 项原值到 {}（time={}）",
         plan.len(),
         snapshot.existing_count(),
@@ -426,14 +426,14 @@ fn install_impl(
         timestamp()
     )];
     for entry in &plan {
-        lines.push(format!(
+        lines.push(win_locale::tr_format!(
             "{label} 已写入 {} -> {}",
             effective_location(routing, entry),
             entry.data.display()
         ));
     }
     for warning in &warnings {
-        lines.push(format!("[警告] {warning}"));
+        lines.push(win_locale::tr_format!("[警告] {warning}"));
     }
     Ok(ApplyOutcome {
         dry_run: false,
@@ -473,22 +473,22 @@ fn restore_impl(
         // Refuse before touching any HKCU value or deleting the backup: legacy
         // backups (0.3.3/0.3.4) still contain HKLM entries whose restore would
         // fail without elevation and leave a partial restore behind.
-        ensure_elevated_for("恢复")?;
+        ensure_elevated_for(win_locale::tr("恢复"))?;
     }
     let snapshot = match load_snapshot(backup_path) {
         Ok(snapshot) => snapshot,
         Err(LoadBackupError::NotFound) => {
-            return err(format!(
+            return err(win_locale::tr_format!(
                 "未找到备份文件：{}。为避免误删系统设置，未做任何修改。",
                 backup_path.display()
             ));
         }
-        Err(error) => return err(format!("{error}；未做任何修改。")),
+        Err(error) => return err(win_locale::tr_format!("{error}；未做任何修改。")),
     };
     for entry in &snapshot.entries {
         if !is_planned_target(entry.hive, &entry.subkey, &entry.name) {
             let name = display_name(&entry.name);
-            return err(format!(
+            return err(win_locale::tr_format!(
                 "备份文件损坏：包含不在整壳计划内的目标 {}（{}），未做任何修改。",
                 entry.subkey, name
             ));
@@ -496,26 +496,26 @@ fn restore_impl(
     }
 
     if dry_run {
-        let mut lines = vec![format!(
+        let mut lines = vec![win_locale::tr_format!(
             "[计划] 恢复整壳设置（未写入任何注册表），模式={}，备份 {} 项",
             if routing.is_drill() {
-                "演练"
+                win_locale::tr("演练")
             } else {
-                "生产-只读"
+                win_locale::tr("生产-只读")
             },
             snapshot.entries.len()
         )];
         for entry in snapshot.entries.iter().rev() {
             let action = match (&entry.existed, &entry.value) {
-                (true, Some(value)) => format!("恢复为 {}", value.display()),
-                _ => "删除（原来不存在）".to_string(),
+                (true, Some(value)) => win_locale::tr_format!("恢复为 {}", value.display()),
+                _ => win_locale::tr("删除（原来不存在）").to_string(),
             };
-            lines.push(format!(
+            lines.push(win_locale::tr_format!(
                 "[计划] {} -> {action}",
                 logical_location(routing, &entry.hive, &entry.subkey, &entry.name)
             ));
         }
-        lines.push(format!("[计划] 删除备份文件: {}", backup_path.display()));
+        lines.push(win_locale::tr_format!("[计划] 删除备份文件: {}", backup_path.display()));
         return Ok(ApplyOutcome {
             dry_run: true,
             backup_path: backup_path.to_path_buf(),
@@ -525,11 +525,11 @@ fn restore_impl(
     }
 
     let label = if routing.is_drill() {
-        "[演练]"
+        win_locale::tr("[演练]")
     } else {
-        "[生产]"
+        win_locale::tr("[生产]")
     };
-    let mut lines = vec![format!(
+    let mut lines = vec![win_locale::tr_format!(
         "{label} 开始恢复 {} 项注册表原值（time={}）",
         snapshot.entries.len(),
         timestamp()
@@ -553,7 +553,7 @@ fn restore_impl(
                 if !entry.existed {
                     if entry.key_existed {
                         if let Err(code) = base.ensure_key(&entry.subkey) {
-                            failures.push(format!("{location} 恢复空键失败（Win32 错误 {code}）"));
+                            failures.push(win_locale::tr_format!("{location} 恢复空键失败（Win32 错误 {code}）"));
                             continue;
                         }
                     } else {
@@ -564,17 +564,17 @@ fn restore_impl(
                     "{label} {} -> {}",
                     location,
                     if entry.existed {
-                        "已恢复原值"
+                        win_locale::tr("已恢复原值")
                     } else {
-                        "已删除（原不存在）"
+                        win_locale::tr("已删除（原不存在）")
                     }
                 ));
             }
-            Err(code) => failures.push(format!("{location} 恢复失败（Win32 错误 {code}）")),
+            Err(code) => failures.push(win_locale::tr_format!("{location} 恢复失败（Win32 错误 {code}）")),
         }
     }
     if !failures.is_empty() {
-        return err(format!(
+        return err(win_locale::tr_format!(
             "恢复失败（{} 项）：{}；备份文件已保留以便重试。",
             failures.len(),
             failures.join("；")
@@ -585,12 +585,12 @@ fn restore_impl(
     // The drill container is intentionally left in its restored (prior) state
     // so the drill can inspect it; callers remove it with `cleanup_drill`.
     match std::fs::remove_file(backup_path) {
-        Ok(()) => lines.push(format!("{label} 已删除备份文件: {}", backup_path.display())),
+        Ok(()) => lines.push(win_locale::tr_format!("{label} 已删除备份文件: {}", backup_path.display())),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            lines.push(format!("{label} 备份文件已不存在"));
+            lines.push(win_locale::tr_format!("{label} 备份文件已不存在"));
         }
         Err(error) => {
-            return err(format!(
+            return err(win_locale::tr_format!(
                 "注册表已恢复，但删除备份文件失败（{error}）：{}",
                 backup_path.display()
             ));
@@ -623,15 +623,15 @@ fn logical_location_from_base(base: &RegistryBase, subkey: &str, name: &str) -> 
 /// Removes the throwaway drill registry container (drill routing only).
 pub fn cleanup_drill(routing: &HiveRouting) -> Result<Vec<String>, EngineError> {
     let Some(base) = routing.drill_base() else {
-        return err("仅演练模式允许清理演练注册表容器");
+        return err(win_locale::tr("仅演练模式允许清理演练注册表容器"));
     };
     base.cleanup_drill_tree().map_err(|code| {
-        EngineError(format!(
+        EngineError(win_locale::tr_format!(
             "清理演练容器 HKCU\\{} 失败（Win32 错误 {code}）",
             base.prefix
         ))
     })?;
-    Ok(vec![format!("[演练] 已清理演练容器 HKCU\\{}", base.prefix)])
+    Ok(vec![win_locale::tr_format!("[演练] 已清理演练容器 HKCU\\{}", base.prefix)])
 }
 
 /// Read-only status of every planned target plus backup health.
@@ -642,12 +642,12 @@ pub fn status(
 ) -> Result<Vec<String>, EngineError> {
     let options = PlanOptions::new(exe_dir);
     let plan = build_plan(&options);
-    let mut lines = vec![format!(
+    let mut lines = vec![win_locale::tr_format!(
         "整壳设置状态（模式={}）",
         if routing.is_drill() {
-            "演练"
+            win_locale::tr("演练")
         } else {
-            "生产-只读"
+            win_locale::tr("生产-只读")
         }
     )];
     for entry in &plan {
@@ -655,24 +655,24 @@ pub fn status(
         let location = effective_location(routing, entry);
         match base.read(&entry.subkey, &entry.name) {
             Ok(Some(value)) => lines.push(format!("{location} = {}", value.display())),
-            Ok(None) => lines.push(format!("{location} = （未设置）")),
-            Err(code) => lines.push(format!("{location} = （读取失败，Win32 错误 {code}）")),
+            Ok(None) => lines.push(win_locale::tr_format!("{location} = （未设置）")),
+            Err(code) => lines.push(win_locale::tr_format!("{location} = （读取失败，Win32 错误 {code}）")),
         }
     }
     match load_snapshot(backup_path) {
-        Ok(snapshot) => lines.push(format!(
+        Ok(snapshot) => lines.push(win_locale::tr_format!(
             "备份文件: {}（{} 项，其中 {} 项原有值）",
             backup_path.display(),
             snapshot.entries.len(),
             snapshot.existing_count()
         )),
         Err(LoadBackupError::NotFound) => {
-            lines.push(format!("备份文件: {}（不存在）", backup_path.display()));
+            lines.push(win_locale::tr_format!("备份文件: {}（不存在）", backup_path.display()));
         }
-        Err(error) => lines.push(format!("备份文件: {}（{error}）", backup_path.display())),
+        Err(error) => lines.push(win_locale::tr_format!("备份文件: {}（{error}）", backup_path.display())),
     }
     for warning in plan_warnings_for(&options, PlanFeatures::all()) {
-        lines.push(format!("[警告] {warning}"));
+        lines.push(win_locale::tr_format!("[警告] {warning}"));
     }
     Ok(lines)
 }

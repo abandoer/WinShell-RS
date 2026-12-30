@@ -1620,7 +1620,7 @@ pub fn share_paths(hwnd: isize, paths: &[std::path::PathBuf]) -> Result<(), u32>
             .first()
             .and_then(|path| path.file_name())
             .map(|name| name.to_string_lossy().to_string())
-            .unwrap_or_else(|| "共享".to_string());
+            .unwrap_or_else(|| win_locale::tr("共享").to_string());
         let handler = TypedEventHandler::<DataTransferManager, DataRequestedEventArgs>::new(
             move |_sender, args| {
                 let args = args.ok()?;
@@ -1709,27 +1709,27 @@ pub fn list_sessions() -> Result<Vec<UserSession>, u32> {
         let mut sessions = Vec::with_capacity(raw.len());
         for session in &raw {
             let state = if session.State == WTSActive {
-                "活动"
+                win_locale::tr("活动")
             } else if session.State == WTSConnected {
-                "已连接"
+                win_locale::tr("已连接")
             } else if session.State == WTSConnectQuery {
-                "正在连接"
+                win_locale::tr("正在连接")
             } else if session.State == WTSShadow {
-                "影子会话"
+                win_locale::tr("影子会话")
             } else if session.State == WTSDisconnected {
-                "已断开"
+                win_locale::tr("已断开")
             } else if session.State == WTSIdle {
-                "空闲"
+                win_locale::tr("空闲")
             } else if session.State == WTSListen {
-                "侦听"
+                win_locale::tr("侦听")
             } else if session.State == WTSReset {
-                "正在重置"
+                win_locale::tr("正在重置")
             } else if session.State == WTSDown {
-                "已关闭"
+                win_locale::tr("已关闭")
             } else if session.State == WTSInit {
-                "正在初始化"
+                win_locale::tr("正在初始化")
             } else {
-                "未知"
+                win_locale::tr("未知")
             };
             let user_name = query_session_string(session.SessionId, WTSUserName);
             let client_name = query_session_string(session.SessionId, WTSClientName);
@@ -1787,21 +1787,21 @@ fn service_state_label(
     state: windows::Win32::System::Services::SERVICE_STATUS_CURRENT_STATE,
 ) -> (&'static str, bool) {
     if state == SERVICE_RUNNING {
-        ("正在运行", true)
+        (win_locale::tr("正在运行"), true)
     } else if state == SERVICE_STOPPED {
-        ("已停止", false)
+        (win_locale::tr("已停止"), false)
     } else if state == SERVICE_START_PENDING {
-        ("正在启动", false)
+        (win_locale::tr("正在启动"), false)
     } else if state == SERVICE_STOP_PENDING {
-        ("正在停止", false)
+        (win_locale::tr("正在停止"), false)
     } else if state == SERVICE_PAUSED {
-        ("已暂停", false)
+        (win_locale::tr("已暂停"), false)
     } else if state == SERVICE_PAUSE_PENDING {
-        ("正在暂停", false)
+        (win_locale::tr("正在暂停"), false)
     } else if state == SERVICE_CONTINUE_PENDING {
-        ("正在继续", false)
+        (win_locale::tr("正在继续"), false)
     } else {
-        ("未知", false)
+        (win_locale::tr("未知"), false)
     }
 }
 

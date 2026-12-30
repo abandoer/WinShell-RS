@@ -48,7 +48,7 @@ fn remove_manifest(install_dir: &Path) -> Result<bool, String> {
     match fs::remove_file(&path) {
         Ok(()) => Ok(true),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(err) => Err(format!("移除安装清单 {} 失败：{err}", path.display())),
+        Err(err) => Err(win_locale::tr_format!("移除安装清单 {} 失败：{err}", path.display())),
     }
 }
 
@@ -80,7 +80,7 @@ where
 {
     let install_dir = resolve_install_dir(install_dir_raw)?;
     let Some(manifest) = load_manifest(&install_dir)? else {
-        return Err(format!(
+        return Err(win_locale::tr_format!(
             "目录中没有 WinShell 安装清单（{}），无法确定已安装组件；为避免误删，已中止卸载",
             manifest_path(&install_dir).display()
         ));
@@ -129,7 +129,7 @@ where
     // Shell registration (only UI apps are stopped now so their binaries are
     // unlocked). That way cancelling UAC or a restore failure leaves the
     // WinShell desktop running instead of killing the user's shell first.
-    progress("正在停止正在运行的 WinShell 程序...", step, total);
+    progress(win_locale::tr("正在停止正在运行的 WinShell 程序..."), step, total);
     let (stopped_procs, failed_stops) = if shell_action {
         takeover::force_stop_ui_processes(&install_dir)
     } else {
@@ -137,14 +137,14 @@ where
     };
     if !stopped_procs.is_empty() {
         progress(
-            &format!("已停止 {} 个正在运行的程序", stopped_procs.len()),
+            &win_locale::tr_format!("已停止 {} 个正在运行的程序", stopped_procs.len()),
             step,
             total,
         );
     }
     if !failed_stops.is_empty() {
         progress(
-            &format!("部分程序未能停止：{}", failed_stops.join("；")),
+            &win_locale::tr_format!("部分程序未能停止：{}", failed_stops.join("；")),
             step,
             total,
         );
@@ -156,7 +156,7 @@ where
         Vec::new()
     };
     if !running.is_empty() {
-        return Err(format!(
+        return Err(win_locale::tr_format!(
             "以下程序正在运行，请先关闭后再卸载（或右键以管理员身份运行安装器强制停止）：{}",
             running.join("、")
         ));
@@ -164,7 +164,7 @@ where
 
     if !actions.is_empty() {
         progress(
-            "正在恢复原系统接管设置（如弹出“用户账户控制”窗口，请选择“是”）...",
+            win_locale::tr("正在恢复原系统接管设置（如弹出“用户账户控制”窗口，请选择“是”）..."),
             step,
             total,
         );
@@ -178,24 +178,24 @@ where
                     ..manifest.clone()
                 };
                 save_manifest(&install_dir, &interim).map_err(|err| {
-                    format!(
+                    win_locale::tr_format!(
                         "原系统接管设置已恢复（{message}），但更新安装清单失败：{err}；请重新运行卸载器完成剩余清理，切勿再次执行接管"
                     )
                 })?;
                 takeover::clear_restore_markers(&state_dir);
                 takeover_message = message;
                 if shell_action {
-                    progress("正在恢复 Windows 资源管理器桌面...", step, total);
+                    progress(win_locale::tr("正在恢复 Windows 资源管理器桌面..."), step, total);
                     if !takeover::native_explorer_running()
                         && let Err(err) = takeover::launch_native_explorer()
                     {
-                        return Err(format!(
+                        return Err(win_locale::tr_format!(
                             "原系统接管设置已恢复、安装清单已更新，但启动 Windows 资源管理器失败：{err}；请手动启动 explorer.exe 后重新运行卸载器完成剩余清理"
                         ));
                     }
                     if !takeover::wait_native_explorer(Duration::from_secs(8)) {
                         return Err(
-                            "原系统接管设置已恢复、安装清单已更新，但 Windows 资源管理器未在 8 秒内启动；请手动启动 explorer.exe 后重新运行卸载器完成剩余清理".to_string(),
+                            win_locale::tr("原系统接管设置已恢复、安装清单已更新，但 Windows 资源管理器未在 8 秒内启动；请手动启动 explorer.exe 后重新运行卸载器完成剩余清理").to_string(),
                         );
                     }
                 }
@@ -212,7 +212,7 @@ where
                     let _ = takeover::launch_native_explorer();
                     let _ = takeover::wait_native_explorer(Duration::from_secs(6));
                 }
-                return Err(format!("{err}；卸载已中止，安装文件未删除"));
+                return Err(win_locale::tr_format!("{err}；卸载已中止，安装文件未删除"));
             }
         }
         step += 1;
@@ -222,12 +222,12 @@ where
     let mut skipped_files = Vec::new();
 
     for file in &plan.files_to_remove {
-        progress(&format!("正在移除文件：{}", file.name), step, total);
+        progress(&win_locale::tr_format!("正在移除文件：{}", file.name), step, total);
         let path = install_dir.join(&file.name);
         match fs::symlink_metadata(&path) {
             Ok(metadata) => {
                 if metadata.file_type().is_symlink() || !metadata.is_file() {
-                    skipped_files.push(format!("{}（不是普通文件，已保留）", file.name));
+                    skipped_files.push(win_locale::tr_format!("{}（不是普通文件，已保留）", file.name));
                     step += 1;
                     continue;
                 }
@@ -236,21 +236,21 @@ where
                         match fs::remove_file(&path) {
                             Ok(()) => removed_files.push(file.name.clone()),
                             Err(err) => skipped_files
-                                .push(format!("{}（删除失败：{err}，已保留）", file.name)),
+                                .push(win_locale::tr_format!("{}（删除失败：{err}，已保留）", file.name)),
                         }
                     }
                     Ok(_) => {
-                        skipped_files.push(format!("{}（文件已被修改或替换，已保留）", file.name))
+                        skipped_files.push(win_locale::tr_format!("{}（文件已被修改或替换，已保留）", file.name))
                     }
                     Err(err) => {
-                        skipped_files.push(format!("{}（无法校验：{err}，已保留）", file.name))
+                        skipped_files.push(win_locale::tr_format!("{}（无法校验：{err}，已保留）", file.name))
                     }
                 }
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
                 // Already absent: nothing to remove.
             }
-            Err(err) => skipped_files.push(format!("{}（无法访问：{err}，已保留）", file.name)),
+            Err(err) => skipped_files.push(win_locale::tr_format!("{}（无法访问：{err}，已保留）", file.name)),
         }
         step += 1;
     }
@@ -259,30 +259,30 @@ where
     let mut skipped_shortcuts = Vec::new();
     for (shortcut, root_dir) in &shortcut_paths {
         let label = format!("{}（{}）", shortcut.root.label(), shortcut.name);
-        progress(&format!("正在移除快捷方式：{}", shortcut.name), step, total);
+        progress(&win_locale::tr_format!("正在移除快捷方式：{}", shortcut.name), step, total);
         let path = root_dir.join(&shortcut.name);
         match fs::symlink_metadata(&path) {
             Ok(metadata) => {
                 if metadata.file_type().is_symlink() || !metadata.is_file() {
-                    skipped_shortcuts.push(format!("{label}（不是普通快捷方式文件，已保留）"));
+                    skipped_shortcuts.push(win_locale::tr_format!("{label}（不是普通快捷方式文件，已保留）"));
                 } else if !shortcut_matches_target(&path, &install_dir.join(&shortcut.target)) {
-                    skipped_shortcuts.push(format!("{label}（目标不匹配或无法读取，已保留）"));
+                    skipped_shortcuts.push(win_locale::tr_format!("{label}（目标不匹配或无法读取，已保留）"));
                 } else {
                     match fs::remove_file(&path) {
                         Ok(()) => removed_shortcuts.push(label),
                         Err(err) => {
-                            skipped_shortcuts.push(format!("{label}（删除失败：{err}，已保留）"))
+                            skipped_shortcuts.push(win_locale::tr_format!("{label}（删除失败：{err}，已保留）"))
                         }
                     }
                 }
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => skipped_shortcuts.push(format!("{label}（无法访问：{err}，已保留）")),
+            Err(err) => skipped_shortcuts.push(win_locale::tr_format!("{label}（无法访问：{err}，已保留）")),
         }
         step += 1;
     }
 
-    progress("正在更新安装清单", step, total);
+    progress(win_locale::tr("正在更新安装清单"), step, total);
     let manifest_removed = if let Some(updated) = &plan.updated_manifest {
         save_manifest(&install_dir, updated)?;
         false
@@ -300,7 +300,7 @@ where
     }
 
     step += 1;
-    progress("卸载完成", step, total);
+    progress(win_locale::tr("卸载完成"), step, total);
     Ok(UninstallSummary {
         install_dir,
         target_components: plan.target_components,

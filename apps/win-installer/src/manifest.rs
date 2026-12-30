@@ -74,8 +74,8 @@ impl ShortcutRootKind {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Desktop => "桌面",
-            Self::StartMenu => "开始菜单",
+            Self::Desktop => win_locale::tr("桌面"),
+            Self::StartMenu => win_locale::tr("开始菜单"),
         }
     }
 }
@@ -134,14 +134,14 @@ fn is_known_shortcut(name: &str, target: &str) -> bool {
 
 pub fn sha256_file(path: &Path) -> Result<(String, u64), String> {
     let mut file =
-        fs::File::open(path).map_err(|err| format!("读取文件 {} 失败：{err}", path.display()))?;
+        fs::File::open(path).map_err(|err| win_locale::tr_format!("读取文件 {} 失败：{err}", path.display()))?;
     let mut hasher = Sha256::new();
     let mut buffer = [0u8; 64 * 1024];
     let mut size = 0u64;
     loop {
         let read = file
             .read(&mut buffer)
-            .map_err(|err| format!("读取文件 {} 失败：{err}", path.display()))?;
+            .map_err(|err| win_locale::tr_format!("读取文件 {} 失败：{err}", path.display()))?;
         if read == 0 {
             break;
         }
@@ -176,7 +176,7 @@ fn parse_manifest(text: &str) -> Result<InstallManifest, String> {
             layout = match line {
                 HEADER => ManifestLayout::SingleExe,
                 HEADER_LEGACY => ManifestLayout::Legacy,
-                _ => return Err("缺少或无法识别清单头".to_string()),
+                _ => return Err(win_locale::tr("缺少或无法识别清单头").to_string()),
             };
             saw_header = true;
             continue;
@@ -186,7 +186,7 @@ fn parse_manifest(text: &str) -> Result<InstallManifest, String> {
         }
         if let Some(value) = line.strip_prefix("component=") {
             let Some(id) = parse_component(value) else {
-                return Err(format!("第 {line_number} 行未知组件：{value}"));
+                return Err(win_locale::tr_format!("第 {line_number} 行未知组件：{value}"));
             };
             if !components.contains(&id) {
                 components.push(id);
@@ -194,20 +194,20 @@ fn parse_manifest(text: &str) -> Result<InstallManifest, String> {
         } else if let Some(value) = line.strip_prefix("file=") {
             let parts: Vec<&str> = value.split('\t').collect();
             if parts.len() != 3 {
-                return Err(format!("第 {line_number} 行文件记录格式错误"));
+                return Err(win_locale::tr_format!("第 {line_number} 行文件记录格式错误"));
             }
             let (name, sha256, size_text) = (parts[0], parts[1], parts[2]);
             if !FILE_ORDER.contains(&name) {
-                return Err(format!("第 {line_number} 行包含未知文件：{name}"));
+                return Err(win_locale::tr_format!("第 {line_number} 行包含未知文件：{name}"));
             }
             if !is_sha256_hex(sha256) {
-                return Err(format!("第 {line_number} 行文件哈希格式错误：{name}"));
+                return Err(win_locale::tr_format!("第 {line_number} 行文件哈希格式错误：{name}"));
             }
             let size = size_text
                 .parse::<u64>()
-                .map_err(|_| format!("第 {line_number} 行文件大小格式错误：{name}"))?;
+                .map_err(|_| win_locale::tr_format!("第 {line_number} 行文件大小格式错误：{name}"))?;
             if files.contains_key(name) {
-                return Err(format!("第 {line_number} 行重复文件记录：{name}"));
+                return Err(win_locale::tr_format!("第 {line_number} 行重复文件记录：{name}"));
             }
             files.insert(
                 name.to_string(),
@@ -220,21 +220,21 @@ fn parse_manifest(text: &str) -> Result<InstallManifest, String> {
         } else if let Some(value) = line.strip_prefix("shortcut=") {
             let parts: Vec<&str> = value.split('\t').collect();
             if parts.len() != 3 {
-                return Err(format!("第 {line_number} 行快捷方式记录格式错误"));
+                return Err(win_locale::tr_format!("第 {line_number} 行快捷方式记录格式错误"));
             }
             let (root_text, name, target) = (parts[0], parts[1], parts[2]);
             let Some(root) = ShortcutRootKind::parse(root_text) else {
-                return Err(format!("第 {line_number} 行快捷方式位置未知：{root_text}"));
+                return Err(win_locale::tr_format!("第 {line_number} 行快捷方式位置未知：{root_text}"));
             };
             if !validate_shortcut_name(name) || !FILE_ORDER.contains(&target) {
-                return Err(format!("第 {line_number} 行快捷方式名称或目标无效"));
+                return Err(win_locale::tr_format!("第 {line_number} 行快捷方式名称或目标无效"));
             }
             if !is_known_shortcut(name, target) {
-                return Err(format!("第 {line_number} 行快捷方式不属于已知组件：{name}"));
+                return Err(win_locale::tr_format!("第 {line_number} 行快捷方式不属于已知组件：{name}"));
             }
             let key = (root, name.to_string());
             if shortcuts.insert(key, target.to_string()).is_some() {
-                return Err(format!(
+                return Err(win_locale::tr_format!(
                     "第 {line_number} 行重复快捷方式记录：{} / {name}",
                     root.id()
                 ));
@@ -244,7 +244,7 @@ fn parse_manifest(text: &str) -> Result<InstallManifest, String> {
                 continue;
             }
             let Some(feature) = TakeoverFeature::parse(value) else {
-                return Err(format!("第 {line_number} 行未知系统接管项：{value}"));
+                return Err(win_locale::tr_format!("第 {line_number} 行未知系统接管项：{value}"));
             };
             if !takeover_features.contains(&feature) {
                 takeover_features.push(feature);
@@ -254,21 +254,21 @@ fn parse_manifest(text: &str) -> Result<InstallManifest, String> {
                 continue;
             }
             let Some(service) = OptionalService::parse(value) else {
-                return Err(format!("第 {line_number} 行未知停用服务：{value}"));
+                return Err(win_locale::tr_format!("第 {line_number} 行未知停用服务：{value}"));
             };
             if !takeover_services.contains(&service) {
                 takeover_services.push(service);
             }
         } else {
-            return Err(format!("第 {line_number} 行无法识别"));
+            return Err(win_locale::tr_format!("第 {line_number} 行无法识别"));
         }
     }
 
     if !saw_header {
-        return Err("清单文件为空".to_string());
+        return Err(win_locale::tr("清单文件为空").to_string());
     }
     if components.is_empty() {
-        return Err("未记录任何已安装组件".to_string());
+        return Err(win_locale::tr("未记录任何已安装组件").to_string());
     }
     let components = canonical_components(&components);
     let required_files = layout.required_files(&components);
@@ -280,7 +280,7 @@ fn parse_manifest(text: &str) -> Result<InstallManifest, String> {
     // installers reconcile/hash existing disk files on the next upgrade.
     for name in files.keys() {
         if !required_files.contains(&name.as_str()) {
-            return Err(format!("文件记录不属于已安装组件：{name}"));
+            return Err(win_locale::tr_format!("文件记录不属于已安装组件：{name}"));
         }
     }
     // Manifests written by older installers may still contain legacy shortcut
@@ -288,7 +288,7 @@ fn parse_manifest(text: &str) -> Result<InstallManifest, String> {
     // upgrades/uninstalls can load and clean them up safely.
     for ((_, name), target) in &shortcuts {
         if !legacy_shortcut_allowed(name, target, &components) {
-            return Err(format!("快捷方式记录不属于已安装组件：{name}"));
+            return Err(win_locale::tr_format!("快捷方式记录不属于已安装组件：{name}"));
         }
     }
 
@@ -306,18 +306,18 @@ fn parse_manifest(text: &str) -> Result<InstallManifest, String> {
     }
     .canonical();
     if takeover.has_feature(TakeoverFeature::Shell) && !components.contains(&ComponentId::Host) {
-        return Err("清单记录了 Shell 接管，但未安装桌面与任务栏外壳组件".to_string());
+        return Err(win_locale::tr("清单记录了 Shell 接管，但未安装桌面与任务栏外壳组件").to_string());
     }
     if takeover.has_feature(TakeoverFeature::FileManager)
         && !components.contains(&ComponentId::Files)
         && !components.contains(&ComponentId::Host)
     {
-        return Err("清单记录了文件管理器接管，但未安装文件资源管理器或桌面与任务栏外壳组件".to_string());
+        return Err(win_locale::tr("清单记录了文件管理器接管，但未安装文件资源管理器或桌面与任务栏外壳组件").to_string());
     }
     if takeover.has_feature(TakeoverFeature::TaskManager)
         && !components.contains(&ComponentId::Taskmgr)
     {
-        return Err("清单记录了任务管理器接管，但未安装任务管理器组件".to_string());
+        return Err(win_locale::tr("清单记录了任务管理器接管，但未安装任务管理器组件").to_string());
     }
 
     Ok(InstallManifest {
@@ -383,13 +383,13 @@ pub fn load_manifest(install_dir: &Path) -> Result<Option<InstallManifest>, Stri
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(err) => return Err(format!("读取安装清单 {} 失败：{err}", path.display())),
+        Err(err) => return Err(win_locale::tr_format!("读取安装清单 {} 失败：{err}", path.display())),
     };
     let text = String::from_utf8(bytes)
-        .map_err(|_| format!("安装清单 {} 不是有效的 UTF-8 文本", path.display()))?;
+        .map_err(|_| win_locale::tr_format!("安装清单 {} 不是有效的 UTF-8 文本", path.display()))?;
     let text = text.trim_start_matches('\u{feff}');
     parse_manifest(text).map(Some).map_err(|err| {
-        format!(
+        win_locale::tr_format!(
             "安装目录中的安装清单 {} 损坏或无法识别：{err}。为避免误删文件，已中止操作",
             path.display()
         )
@@ -398,14 +398,14 @@ pub fn load_manifest(install_dir: &Path) -> Result<Option<InstallManifest>, Stri
 
 pub fn save_manifest(install_dir: &Path, manifest: &InstallManifest) -> Result<(), String> {
     if manifest.components.is_empty() {
-        return Err("安装清单不能为空；最后一个组件卸载时应删除清单文件".to_string());
+        return Err(win_locale::tr("安装清单不能为空；最后一个组件卸载时应删除清单文件").to_string());
     }
     let text = serialize_manifest(manifest);
     // Round-trip validation guarantees we never persist a manifest that
     // `load_manifest` would reject.
-    parse_manifest(&text).map_err(|err| format!("内部错误：生成的安装清单无效：{err}"))?;
+    parse_manifest(&text).map_err(|err| win_locale::tr_format!("内部错误：生成的安装清单无效：{err}"))?;
     fs::create_dir_all(install_dir)
-        .map_err(|err| format!("创建安装目录 {} 失败：{err}", install_dir.display()))?;
+        .map_err(|err| win_locale::tr_format!("创建安装目录 {} 失败：{err}", install_dir.display()))?;
     let path = manifest_path(install_dir);
     let temp = install_dir.join(format!("{MANIFEST_FILE_NAME}.{}.tmp", std::process::id()));
     let write_result = (|| -> std::io::Result<()> {
@@ -415,11 +415,11 @@ pub fn save_manifest(install_dir: &Path, manifest: &InstallManifest) -> Result<(
     })();
     if let Err(err) = write_result {
         let _ = fs::remove_file(&temp);
-        return Err(format!("写入安装清单 {} 失败：{err}", path.display()));
+        return Err(win_locale::tr_format!("写入安装清单 {} 失败：{err}", path.display()));
     }
     if let Err(err) = fs::rename(&temp, &path) {
         let _ = fs::remove_file(&temp);
-        return Err(format!("保存安装清单 {} 失败：{err}", path.display()));
+        return Err(win_locale::tr_format!("保存安装清单 {} 失败：{err}", path.display()));
     }
     Ok(())
 }
@@ -467,7 +467,7 @@ pub fn build_after_install(
     }
     for name in written_files {
         if !required_files.contains(&name.as_str()) {
-            return Err(format!("文件 {name} 不属于本次安装的组件"));
+            return Err(win_locale::tr_format!("文件 {name} 不属于本次安装的组件"));
         }
         let path = install_dir.join(name);
         let (sha256, size) = sha256_file(&path)?;
@@ -521,18 +521,18 @@ fn validate_takeover_components(
     takeover: &TakeoverRecord,
 ) -> Result<(), String> {
     if takeover.has_feature(TakeoverFeature::Shell) && !components.contains(&ComponentId::Host) {
-        return Err("接管桌面与任务栏外壳需要同时安装桌面与任务栏外壳组件".to_string());
+        return Err(win_locale::tr("接管桌面与任务栏外壳需要同时安装桌面与任务栏外壳组件").to_string());
     }
     if takeover.has_feature(TakeoverFeature::FileManager)
         && !components.contains(&ComponentId::Files)
         && !components.contains(&ComponentId::Host)
     {
-        return Err("接管文件管理器需要安装文件资源管理器或桌面与任务栏外壳组件".to_string());
+        return Err(win_locale::tr("接管文件管理器需要安装文件资源管理器或桌面与任务栏外壳组件").to_string());
     }
     if takeover.has_feature(TakeoverFeature::TaskManager)
         && !components.contains(&ComponentId::Taskmgr)
     {
-        return Err("接管任务管理器需要安装任务管理器组件".to_string());
+        return Err(win_locale::tr("接管任务管理器需要安装任务管理器组件").to_string());
     }
     Ok(())
 }
@@ -578,12 +578,12 @@ pub fn plan_uninstall(
         if !missing.is_empty() {
             missing.sort_unstable();
             missing.dedup();
-            return Err(format!("以下组件未安装，无法卸载：{}", missing.join("、")));
+            return Err(win_locale::tr_format!("以下组件未安装，无法卸载：{}", missing.join("、")));
         }
         canonical_components(requested)
     };
     if targets.is_empty() {
-        return Err("请至少指定一个要卸载的组件".to_string());
+        return Err(win_locale::tr("请至少指定一个要卸载的组件").to_string());
     }
 
     let remaining_components: Vec<ComponentId> = manifest

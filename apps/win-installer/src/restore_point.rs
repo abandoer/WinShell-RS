@@ -113,17 +113,13 @@ fn helper_result_path() -> PathBuf {
     ))
 }
 
-fn write_helper_result(path: &str, line: &str) {
-    let _ = fs::write(path, line);
-}
-
 /// Runs in the elevated helper process: creates the restore point through
 /// `SRSetRestorePointW` and writes `OK|seq|desc[|WARN|warning]` or `ERR|msg`.
 fn run_helper(result_path: &str) -> i32 {
-    if result_path.trim().is_empty() {
+    let path = Path::new(result_path);
+    if result_path.trim().is_empty() || !crate::takeover::valid_helper_result_path(path) {
         return 2;
     }
-    let _ = fs::remove_file(result_path);
     match create_restore_point_native() {
         Ok(info) => {
             let mut line = format!("OK|{}|{}", info.sequence_number, info.description);
@@ -131,14 +127,15 @@ fn run_helper(result_path: &str) -> i32 {
                 line.push_str("|WARN|");
                 line.push_str(&warning);
             }
-            write_helper_result(result_path, &(line.replace(['\r', '\n'], " ") + "\n"));
+            let line = line.replace(['\r', '\n'], " ") + "\n";
+            if !crate::takeover::write_helper_result(path, &line) {
+                return 1;
+            }
             0
         }
         Err(message) => {
-            write_helper_result(
-                result_path,
-                &format!("ERR|{}\n", message.replace(['\r', '\n'], " ")),
-            );
+            let line = format!("ERR|{}\n", message.replace(['\r', '\n'], " "));
+            let _ = crate::takeover::write_helper_result(path, &line);
             1
         }
     }
@@ -153,7 +150,7 @@ fn local_timestamp() -> String {
 }
 
 fn restore_point_description() -> String {
-    format!("WinShell-RS 安装前自动还原点 {}", local_timestamp())
+    win_locale::tr_format!("WinShell-RS 安装前自动还原点 {}", local_timestamp())
 }
 
 fn build_restore_point_info_with(
@@ -198,7 +195,7 @@ impl ComGuard {
     fn initialize() -> Result<Self, String> {
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
             .ok()
-            .map_err(|err| format!("初始化 COM 失败（SRSetRestorePointW 需要 COM）：{err}"))?;
+            .map_err(|err| win_locale::tr_format!("初始化 COM 失败（SRSetRestorePointW 需要 COM）：{err}"))?;
         let capabilities =
             EOLE_AUTHENTICATION_CAPABILITIES(EOAC_DISABLE_AAA.0 | EOAC_NO_CUSTOM_MARSHAL.0);
         let security = unsafe {
@@ -219,7 +216,7 @@ impl ComGuard {
             // host process before entering helper mode; that is acceptable.
             if err.code() != windows::Win32::Foundation::RPC_E_TOO_LATE {
                 unsafe { CoUninitialize() };
-                return Err(format!("初始化 COM 安全描述符失败：{err}"));
+                return Err(win_locale::tr_format!("初始化 COM 安全描述符失败：{err}"));
             }
         }
         Ok(Self)
@@ -242,12 +239,12 @@ fn describe_native_failure(call_ok: bool, status: u32, last_error: u32) -> Strin
     };
     match code {
         0x8007_0422 | 1058 => {
-            format!("系统还原服务可能已禁用（0x{code:08X}），请确认系统盘已启用“系统保护”后重试")
+            win_locale::tr_format!("系统还原服务可能已禁用（0x{code:08X}），请确认系统盘已启用“系统保护”后重试")
         }
-        0x8007_0005 | 5 => "未获得管理员权限，无法创建系统还原点".to_string(),
-        0 => "SRSetRestorePointW 调用失败且未返回错误码，请确认系统盘已启用“系统保护”后重试"
+        0x8007_0005 | 5 => win_locale::tr("未获得管理员权限，无法创建系统还原点").to_string(),
+        0 => win_locale::tr("SRSetRestorePointW 调用失败且未返回错误码，请确认系统盘已启用“系统保护”后重试")
             .to_string(),
-        _ => format!(
+        _ => win_locale::tr_format!(
             "SRSetRestorePointW 返回错误码 0x{code:08X}，请确认系统盘已启用“系统保护”后重试"
         ),
     }
@@ -263,12 +260,12 @@ impl SrClient {
         let name = wide("srclient.dll");
         let module = unsafe {
             LoadLibraryW(PCWSTR(name.as_ptr()))
-                .map_err(|err| format!("无法加载 srclient.dll（系统还原组件不可用）：{err}"))?
+                .map_err(|err| win_locale::tr_format!("无法加载 srclient.dll（系统还原组件不可用）：{err}"))?
         };
         let proc = unsafe { GetProcAddress(module, PCSTR(c"SRSetRestorePointW".as_ptr().cast())) };
         let Some(proc) = proc else {
             let _ = unsafe { FreeLibrary(module) };
-            return Err("srclient.dll 缺少 SRSetRestorePointW 导出".to_string());
+            return Err(win_locale::tr("srclient.dll 缺少 SRSetRestorePointW 导出").to_string());
         };
         let set_restore_point: SrSetRestorePointWFn = unsafe { std::mem::transmute(proc) };
         Ok(Self {
@@ -307,7 +304,7 @@ impl FrequencyValue {
             )
         };
         if rc != ERROR_SUCCESS {
-            return Err(format!("无法打开系统还原注册表项（错误码 {}）", rc.0));
+            return Err(win_locale::tr_format!("无法打开系统还原注册表项（错误码 {}）", rc.0));
         }
         let name = wide(FREQUENCY_VALUE_NAME);
         let mut value_type = REG_VALUE_TYPE(0);
@@ -332,7 +329,7 @@ impl FrequencyValue {
                 unsafe { RegSetValueExW(key, PCWSTR(name.as_ptr()), None, REG_DWORD, Some(&zero)) };
             if set != ERROR_SUCCESS {
                 let _ = unsafe { RegCloseKey(key) };
-                return Err(format!(
+                return Err(win_locale::tr_format!(
                     "无法写入 SystemRestorePointCreationFrequency=0（错误码 {}）",
                     set.0
                 ));
@@ -369,7 +366,7 @@ impl FrequencyValue {
         if rc == ERROR_SUCCESS {
             Ok(())
         } else {
-            Err(format!("错误码 {}", rc.0))
+            Err(win_locale::tr_format!("错误码 {}", rc.0))
         }
     }
 }
@@ -392,7 +389,7 @@ fn create_restore_point_native() -> Result<RestorePointInfo, String> {
     let mut frequency = match FrequencyValue::prepare() {
         Ok(value) => Some(value),
         Err(err) => {
-            warning = Some(format!(
+            warning = Some(win_locale::tr_format!(
                 "未能调整还原点创建频率（{err}），若当日已有还原点可能复用该还原点"
             ));
             None
@@ -420,8 +417,8 @@ fn create_restore_point_native() -> Result<RestorePointInfo, String> {
         if !end_ok || end_n_status != 0 {
             let end_message = describe_native_failure(end_ok, end_n_status, end_last_error);
             warning = Some(match warning {
-                Some(existing) => format!("{existing}；结束还原点事务提示：{end_message}"),
-                None => format!("还原点已创建，但结束还原点事务时提示：{end_message}"),
+                Some(existing) => win_locale::tr_format!("{existing}；结束还原点事务提示：{end_message}"),
+                None => win_locale::tr_format!("还原点已创建，但结束还原点事务时提示：{end_message}"),
             });
         }
     }
@@ -429,7 +426,7 @@ fn create_restore_point_native() -> Result<RestorePointInfo, String> {
     if let Some(frequency) = frequency.as_mut()
         && let Err(err) = frequency.restore()
     {
-        let message = format!("恢复 SystemRestorePointCreationFrequency 注册表值失败：{err}");
+        let message = win_locale::tr_format!("恢复 SystemRestorePointCreationFrequency 注册表值失败：{err}");
         warning = Some(match warning {
             Some(existing) => format!("{existing}；{message}"),
             None => message,
@@ -439,7 +436,7 @@ fn create_restore_point_native() -> Result<RestorePointInfo, String> {
     if !ok || n_status != 0 || sequence <= 0 {
         let mut message = describe_native_failure(ok, n_status, last_error);
         if let Some(warning) = warning {
-            message.push_str(&format!("（另：{warning}）"));
+            message.push_str(&win_locale::tr_format!("（另：{warning}）"));
         }
         return Err(message);
     }
@@ -462,11 +459,11 @@ fn parse_helper_result(text: &str) -> Result<RestorePointInfo, String> {
     if let Some(rest) = line.strip_prefix("OK|") {
         let parts: Vec<&str> = rest.splitn(4, '|').collect();
         if parts.len() < 2 {
-            return Err("创建系统还原点失败：提权辅助进程返回的结果格式无效".to_string());
+            return Err(win_locale::tr("创建系统还原点失败：提权辅助进程返回的结果格式无效").to_string());
         }
         let sequence_number = parts[0]
             .parse::<u32>()
-            .map_err(|_| "创建系统还原点失败：还原点序列号格式无效".to_string())?;
+            .map_err(|_| win_locale::tr("创建系统还原点失败：还原点序列号格式无效").to_string())?;
         let description = parts[1].to_string();
         let warning = if parts.len() >= 4 && parts[2] == "WARN" && !parts[3].is_empty() {
             Some(parts[3].to_string())
@@ -482,15 +479,15 @@ fn parse_helper_result(text: &str) -> Result<RestorePointInfo, String> {
     if let Some(message) = line.strip_prefix("ERR|") {
         let message = message.trim();
         let message = if message.is_empty() {
-            "未知错误"
+            win_locale::tr("未知错误")
         } else {
             message
         };
-        return Err(format!(
+        return Err(win_locale::tr_format!(
             "创建系统还原点失败：{message}（请确认系统盘已启用“系统保护”，并允许管理员权限后重试）"
         ));
     }
-    Err("创建系统还原点失败：提权辅助进程未返回可识别结果".to_string())
+    Err(win_locale::tr("创建系统还原点失败：提权辅助进程未返回可识别结果").to_string())
 }
 
 struct RegKey(HKEY);
@@ -506,7 +503,7 @@ impl Drop for RegKey {
 fn policy_error_from_disablesr(value: Option<u32>) -> Option<String> {
     match value {
         Some(v) if v != 0 => Some(
-            "系统还原已被策略禁用（HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\SystemRestore\\DisableSR=1）；请在“系统属性 → 系统保护”中为系统盘启用系统保护，并移除该策略后重试"
+            win_locale::tr("系统还原已被策略禁用（HKLM\\SOFTWARE\\Policies\\Microsoft\\Windows NT\\SystemRestore\\DisableSR=1）；请在“系统属性 → 系统保护”中为系统盘启用系统保护，并移除该策略后重试")
                 .to_string(),
         ),
         _ => None,
@@ -572,12 +569,12 @@ fn restore_point_components_available_at(system_root: &Path) -> bool {
 /// Blocks until the elevated helper finishes (or a 180 s timeout expires).
 pub fn create_restore_point() -> Result<RestorePointInfo, String> {
     if let Some(reason) = system_restore_policy_error() {
-        return Err(format!(
+        return Err(win_locale::tr_format!(
             "创建系统还原点失败：{reason}。安装已中止，未写入任何文件"
         ));
     }
     let exe = std::env::current_exe()
-        .map_err(|err| format!("无法确定安装器路径，不能创建系统还原点：{err}"))?;
+        .map_err(|err| win_locale::tr_format!("无法确定安装器路径，不能创建系统还原点：{err}"))?;
     let result_path = helper_result_path();
     let _ = fs::remove_file(&result_path);
     let result_text = result_path.to_string_lossy().into_owned();
@@ -599,15 +596,15 @@ pub fn create_restore_point() -> Result<RestorePointInfo, String> {
         let code = err.code().0 as u32;
         if code == HRESULT_CANCELLED_UAC {
             return Err(
-                "未获得管理员权限（已取消用户账户控制授权），安装已中止，未写入任何文件。请重新运行并选择“是”以创建系统还原点"
+                win_locale::tr("未获得管理员权限（已取消用户账户控制授权），安装已中止，未写入任何文件。请重新运行并选择“是”以创建系统还原点")
                     .to_string(),
             );
         }
-        return Err(format!("启动管理员还原点辅助进程失败：{err}"));
+        return Err(win_locale::tr_format!("启动管理员还原点辅助进程失败：{err}"));
     }
     let process: HANDLE = info.hProcess;
     if process.0.is_null() {
-        return Err("启动管理员还原点辅助进程失败：未返回进程句柄".to_string());
+        return Err(win_locale::tr("启动管理员还原点辅助进程失败：未返回进程句柄").to_string());
     }
     let wait = unsafe { WaitForSingleObject(process, WAIT_TIMEOUT_MS) };
     let timed_out = wait == WAIT_TIMEOUT;
@@ -619,18 +616,18 @@ pub fn create_restore_point() -> Result<RestorePointInfo, String> {
     let _ = unsafe { CloseHandle(process) };
     if timed_out {
         let _ = fs::remove_file(&result_path);
-        return Err(format!(
+        return Err(win_locale::tr_format!(
             "创建系统还原点超时（{} 秒），安装已中止，未写入任何文件",
             WAIT_TIMEOUT_MS / 1000
         ));
     }
     if wait != WAIT_OBJECT_0 {
         let _ = fs::remove_file(&result_path);
-        return Err("等待管理员还原点辅助进程失败，安装已中止".to_string());
+        return Err(win_locale::tr("等待管理员还原点辅助进程失败，安装已中止").to_string());
     }
     let parsed = match fs::read_to_string(&result_path) {
         Ok(text) => parse_helper_result(&text),
-        Err(err) => Err(format!(
+        Err(err) => Err(win_locale::tr_format!(
             "创建系统还原点的管理员辅助进程未返回结果（可能被安全软件拦截或提前退出）：{err}"
         )),
     };

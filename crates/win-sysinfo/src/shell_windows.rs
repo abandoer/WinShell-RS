@@ -1353,14 +1353,14 @@ pub fn end_task_for_window(hwnd: isize) -> Result<String, String> {
         "conhost.exe",
     ];
     if hwnd == 0 {
-        return Err("无效的窗口句柄".to_string());
+        return Err(win_locale::tr("无效的窗口句柄").to_string());
     }
     let mut pid = 0u32;
     unsafe {
         GetWindowThreadProcessId(hwnd_from(hwnd), Some(&mut pid));
     }
     if pid == 0 || pid == 4 || pid == std::process::id() {
-        return Err("拒绝结束系统或 WinShell 自身进程".to_string());
+        return Err(win_locale::tr("拒绝结束系统或 WinShell 自身进程").to_string());
     }
     let process = unsafe {
         OpenProcess(
@@ -1369,7 +1369,7 @@ pub fn end_task_for_window(hwnd: isize) -> Result<String, String> {
             pid,
         )
     }
-    .map_err(|err| format!("无法打开目标应用进程（错误 {}）", err.code().0 as u32))?;
+    .map_err(|err| win_locale::tr_format!("无法打开目标应用进程（错误 {}）", err.code().0 as u32))?;
     let mut buffer = vec![0u16; 32768];
     let mut size = buffer.len() as u32;
     let query = unsafe {
@@ -1382,7 +1382,7 @@ pub fn end_task_for_window(hwnd: isize) -> Result<String, String> {
     };
     if query.is_err() || size == 0 {
         let _ = unsafe { windows::Win32::Foundation::CloseHandle(process) };
-        return Err("无法读取目标应用的可执行文件路径".to_string());
+        return Err(win_locale::tr("无法读取目标应用的可执行文件路径").to_string());
     }
     buffer.truncate(size as usize);
     let image_path = PathBuf::from(OsString::from_wide(&buffer));
@@ -1396,12 +1396,12 @@ pub fn end_task_for_window(hwnd: isize) -> Result<String, String> {
             .any(|protected| image_name.eq_ignore_ascii_case(protected))
     {
         let _ = unsafe { windows::Win32::Foundation::CloseHandle(process) };
-        return Err(format!("为保护系统，不允许结束 {image_name}"));
+        return Err(win_locale::tr_format!("为保护系统，不允许结束 {image_name}"));
     }
     let terminated = unsafe { TerminateProcess(process, 1) };
     if let Err(err) = terminated {
         let _ = unsafe { windows::Win32::Foundation::CloseHandle(process) };
-        return Err(format!(
+        return Err(win_locale::tr_format!(
             "结束 {image_name} 失败（错误 {}）",
             err.code().0 as u32
         ));
@@ -1409,7 +1409,7 @@ pub fn end_task_for_window(hwnd: isize) -> Result<String, String> {
     let wait = unsafe { WaitForSingleObject(process, 2000) };
     let _ = unsafe { windows::Win32::Foundation::CloseHandle(process) };
     if wait != WAIT_OBJECT_0 {
-        return Err(format!("已请求结束 {image_name}，但进程未在 2 秒内退出"));
+        return Err(win_locale::tr_format!("已请求结束 {image_name}，但进程未在 2 秒内退出"));
     }
     Ok(image_name)
 }
@@ -1737,7 +1737,7 @@ pub fn show_taskbar_pinned_menu(
         .map(|title| {
             let trimmed = title.trim();
             let shown = if trimmed.is_empty() {
-                "未命名窗口"
+                win_locale::tr("未命名窗口")
             } else {
                 trimmed
             };
@@ -1757,15 +1757,15 @@ pub fn show_taskbar_pinned_menu(
         if !titles.is_empty() {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         }
-        let new_window = make_wide("打开新窗口");
+        let new_window = make_wide(win_locale::tr("打开新窗口"));
         let _ = AppendMenuW(menu, MF_STRING, 2000, PCWSTR(new_window.as_ptr()));
-        let unpin = make_wide("从任务栏取消固定");
+        let unpin = make_wide(win_locale::tr("从任务栏取消固定"));
         let _ = AppendMenuW(menu, MF_STRING, 2001, PCWSTR(unpin.as_ptr()));
         if !titles.is_empty() {
             let close = make_wide(if titles.len() > 1 {
-                "关闭所有窗口"
+                win_locale::tr("关闭所有窗口")
             } else {
-                "关闭窗口"
+                win_locale::tr("关闭窗口")
             });
             let _ = AppendMenuW(menu, MF_STRING, 2002, PCWSTR(close.as_ptr()));
         }
@@ -1785,7 +1785,7 @@ pub fn show_taskbar_pinned_menu(
 fn clamp_menu_title(title: &str) -> String {
     let trimmed = title.trim();
     let shown = if trimmed.is_empty() {
-        "未命名窗口"
+        win_locale::tr("未命名窗口")
     } else {
         trimmed
     };
@@ -1851,12 +1851,12 @@ pub fn show_taskbar_window_menu(
         if !titles.is_empty() {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         }
-        let pin = make_wide("固定到任务栏");
+        let pin = make_wide(win_locale::tr("固定到任务栏"));
         let _ = AppendMenuW(menu, MF_STRING, 2002, PCWSTR(pin.as_ptr()));
         let close = make_wide(if grouped {
-            "关闭所有窗口"
+            win_locale::tr("关闭所有窗口")
         } else {
-            "关闭窗口"
+            win_locale::tr("关闭窗口")
         });
         let _ = AppendMenuW(menu, MF_STRING, 2003, PCWSTR(close.as_ptr()));
         let command = super::popup_owner::track_popup_menu_following_right_click(
@@ -1901,8 +1901,8 @@ pub fn show_taskbar_context_menu(screen_x: i32, screen_y: i32) -> Option<Taskbar
     let menu = unsafe { CreatePopupMenu() }.ok()?;
     let make_wide =
         |text: &str| -> Vec<u16> { text.encode_utf16().chain(std::iter::once(0)).collect() };
-    let task_manager = make_wide("任务管理器");
-    let taskbar_settings = make_wide("任务栏设置");
+    let task_manager = make_wide(win_locale::tr("任务管理器"));
+    let taskbar_settings = make_wide(win_locale::tr("任务栏设置"));
     unsafe {
         let _ = AppendMenuW(menu, MF_STRING, 3000, PCWSTR(task_manager.as_ptr()));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
@@ -1963,10 +1963,10 @@ pub fn show_tray_icon_menu(
     screen_y: i32,
 ) -> Option<TrayIconMenuAction> {
     let (primary_label, primary_id) = match kind {
-        TrayIconKind::Network => ("网络和 Internet 设置", 3100),
-        TrayIconKind::Volume => ("声音设置", 3110),
-        TrayIconKind::Battery => ("电源和电池", 3120),
-        TrayIconKind::Clock => ("调整日期和时间", 3130),
+        TrayIconKind::Network => (win_locale::tr("网络和 Internet 设置"), 3100),
+        TrayIconKind::Volume => (win_locale::tr("声音设置"), 3110),
+        TrayIconKind::Battery => (win_locale::tr("电源和电池"), 3120),
+        TrayIconKind::Clock => (win_locale::tr("调整日期和时间"), 3130),
     };
     let owner_window = super::popup_owner::PopupMenuOwner::create(screen_x, screen_y)?;
     let owner = owner_window.hwnd();
@@ -1975,7 +1975,7 @@ pub fn show_tray_icon_menu(
     let make_wide =
         |text: &str| -> Vec<u16> { text.encode_utf16().chain(std::iter::once(0)).collect() };
     let primary = make_wide(primary_label);
-    let taskbar_settings = make_wide("任务栏设置");
+    let taskbar_settings = make_wide(win_locale::tr("任务栏设置"));
     unsafe {
         let _ = AppendMenuW(
             menu,

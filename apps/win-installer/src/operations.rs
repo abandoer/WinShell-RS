@@ -20,7 +20,7 @@ const NATIVE_START_CAPTURE_TIMEOUT_MS: u64 = 6000;
 fn capture_native_start_layout() {
     let state_dir = takeover::state_dir();
     if let Err(err) = std::fs::create_dir_all(&state_dir) {
-        eprintln!("[WinShell] 跳过原生开始布局快照（无法创建状态目录）：{err}");
+        eprintln!("{}", win_locale::tr_format!("[WinShell] 跳过原生开始布局快照（无法创建状态目录）：{err}"));
         return;
     }
     let script_path = state_dir.join("capture-native-start-layout.ps1");
@@ -28,7 +28,7 @@ fn capture_native_start_layout() {
         &script_path,
         include_str!("../assets/capture-native-start-layout.ps1"),
     ) {
-        eprintln!("[WinShell] 跳过原生开始布局快照（无法写入脚本）：{err}");
+        eprintln!("{}", win_locale::tr_format!("[WinShell] 跳过原生开始布局快照（无法写入脚本）：{err}"));
         return;
     }
     let output_path = env::var("WIN_SHELL_START_NATIVE_LAYOUT")
@@ -55,7 +55,7 @@ fn capture_native_start_layout() {
         let mut child = match child {
             Ok(child) => child,
             Err(err) => {
-                eprintln!("[WinShell] 原生开始布局快照执行失败：{err}");
+                eprintln!("{}", win_locale::tr_format!("[WinShell] 原生开始布局快照执行失败：{err}"));
                 return;
             }
         };
@@ -69,16 +69,16 @@ fn capture_native_start_layout() {
                 Ok(None) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    eprintln!(
+                    eprintln!("{}", win_locale::tr_format!(
                         "[WinShell] 原生开始布局快照超时（{}ms），已终止并跳过，继续安装",
                         NATIVE_START_CAPTURE_TIMEOUT_MS
-                    );
+                    ));
                     return;
                 }
                 Err(err) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    eprintln!("[WinShell] 原生开始布局快照等待失败，已跳过：{err}");
+                    eprintln!("{}", win_locale::tr_format!("[WinShell] 原生开始布局快照等待失败，已跳过：{err}"));
                     return;
                 }
             }
@@ -87,14 +87,14 @@ fn capture_native_start_layout() {
             Ok(output) => {
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 let stderr = String::from_utf8_lossy(&output.stderr);
-                eprintln!(
+                eprintln!("{}", win_locale::tr_format!(
                     "[WinShell] 原生开始布局快照：status={} stdout={} stderr={}",
                     output.status,
                     stdout.trim(),
                     stderr.trim()
-                );
+                ));
             }
-            Err(err) => eprintln!("[WinShell] 原生开始布局快照读取结果失败：{err}"),
+            Err(err) => eprintln!("{}", win_locale::tr_format!("[WinShell] 原生开始布局快照读取结果失败：{err}")),
         }
     }
     #[cfg(not(windows))]
@@ -144,12 +144,12 @@ fn preflight_install(
     takeover_selection: &TakeoverSelection,
 ) -> Result<Option<InstallManifest>, String> {
     if selected.is_empty() {
-        return Err("请至少选择一个要安装的组件".to_string());
+        return Err(win_locale::tr("请至少选择一个要安装的组件").to_string());
     }
     let install_dir = resolve_install_dir(install_dir_raw)?;
     let files = needed_files(selected);
     if files.is_empty() {
-        return Err("所选组件没有可安装文件".to_string());
+        return Err(win_locale::tr("所选组件没有可安装文件").to_string());
     }
     // Failing closed on a corrupt manifest before creating a restore point or
     // touching files prevents leaving files the uninstaller cannot track.
@@ -180,7 +180,7 @@ fn preflight_install(
         .filter(|name| !payload::has_payload(name))
         .collect();
     if !missing.is_empty() {
-        return Err(format!(
+        return Err(win_locale::tr_format!(
             "安装包缺少嵌入文件：{}；请运行 scripts/build-installer.ps1 重新构建安装器",
             missing.join("、")
         ));
@@ -193,7 +193,7 @@ fn preflight_install(
                 || active_takeover.has_feature(takeover::TakeoverFeature::FileManager);
             let path = shell_backup_path(&state_dir);
             if !already_active && path.exists() {
-                return Err(format!(
+                return Err(win_locale::tr_format!(
                     "检测到已有的 Shell/文件管理器接管备份：{}；请先卸载恢复原系统后再重新接管",
                     path.display()
                 ));
@@ -204,7 +204,7 @@ fn preflight_install(
         {
             let path = taskmgr_backup_path(&state_dir);
             if path.exists() {
-                return Err(format!(
+                return Err(win_locale::tr_format!(
                     "检测到已有的任务管理器接管备份：{}；请先卸载恢复原系统后再重新接管",
                     path.display()
                 ));
@@ -213,7 +213,7 @@ fn preflight_install(
         if !takeover_selection.services.is_empty() && active_takeover.services.is_empty() {
             let path = services_backup_path(&state_dir);
             if path.exists() {
-                return Err(format!(
+                return Err(win_locale::tr_format!(
                     "检测到已有的服务停用备份：{}；请先卸载恢复原系统后再重新接管",
                     path.display()
                 ));
@@ -234,7 +234,7 @@ fn preflight_install(
         }
         let running = find_running_processes(&install_dir, &guard_files);
         if !running.is_empty() {
-            return Err(format!(
+            return Err(win_locale::tr_format!(
                 "以下程序正在运行，请先关闭后重试：{}",
                 running.join("、")
             ));
@@ -254,7 +254,7 @@ fn cleanup_legacy_gui_files(
             Ok(metadata) => metadata,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
             Err(err) => {
-                return Err(format!(
+                return Err(win_locale::tr_format!(
                     "检查旧版程序 {} 失败：{err}；旧版本接管已恢复，请关闭占用该文件的程序后重新运行安装器",
                     path.display()
                 ));
@@ -269,7 +269,7 @@ fn cleanup_legacy_gui_files(
             continue;
         }
         std::fs::remove_file(&path).map_err(|err| {
-            format!(
+            win_locale::tr_format!(
                 "删除旧版程序 {} 失败：{err}；旧版本接管已恢复，请关闭占用该文件的程序后重新运行安装器",
                 path.display()
             )
@@ -308,7 +308,7 @@ fn ensure_explorer_after_rollback() {
                 let _ = takeover::wait_native_explorer(std::time::Duration::from_secs(6));
             }
             Err(err) => {
-                eprintln!("警告：恢复 Windows 资源管理器失败：{err}");
+                eprintln!("{}", win_locale::tr_format!("警告：恢复 Windows 资源管理器失败：{err}"));
             }
         }
     }
@@ -361,14 +361,14 @@ where
     let (info, skipped) = match skip_reason {
         Some(RestorePointSkipReason::TestMode) => {
             progress(
-                "测试模式已启用：跳过系统还原点创建（仅用于自动化验证）",
+                win_locale::tr("测试模式已启用：跳过系统还原点创建（仅用于自动化验证）"),
                 0,
                 100,
             );
             (
                 RestorePointInfo {
                     sequence_number: 0,
-                    description: "（测试模式：跳过系统还原点创建）".to_string(),
+                    description: win_locale::tr("（测试模式：跳过系统还原点创建）").to_string(),
                     warning: None,
                 },
                 Some(RestorePointSkipReason::TestMode),
@@ -376,8 +376,8 @@ where
         }
         Some(RestorePointSkipReason::SystemRestoreUnavailable) => {
             let description =
-                "系统未安装“系统还原”组件（rstrui.exe / srclient.dll 缺失），已跳过创建";
-            progress(&format!("提示：{description}；安装将继续进行"), 0, 100);
+                win_locale::tr("系统未安装“系统还原”组件（rstrui.exe / srclient.dll 缺失），已跳过创建");
+            progress(&win_locale::tr_format!("提示：{description}；安装将继续进行"), 0, 100);
             (
                 RestorePointInfo {
                     sequence_number: 0,
@@ -389,13 +389,13 @@ where
         }
         None => {
             progress(
-                "正在创建 Windows 系统还原点（如弹出“用户账户控制”窗口，请选择“是”）...",
+                win_locale::tr("正在创建 Windows 系统还原点（如弹出“用户账户控制”窗口，请选择“是”）..."),
                 0,
                 100,
             );
             let info = restore_point::create_restore_point()?;
             progress(
-                &format!(
+                &win_locale::tr_format!(
                     "已创建系统还原点 #{}：{}",
                     info.sequence_number, info.description
                 ),
@@ -403,7 +403,7 @@ where
                 100,
             );
             if let Some(warning) = &info.warning {
-                progress(&format!("提示：{warning}"), 0, 100);
+                progress(&win_locale::tr_format!("提示：{warning}"), 0, 100);
             }
             (info, None)
         }
@@ -424,7 +424,7 @@ where
         let install_dir = resolve_install_dir(install_dir_raw)?;
         let state_dir = takeover::state_dir();
         progress(
-            "检测到旧版本已接管系统，正在先恢复原系统设置以安全更新（如弹出“用户账户控制”窗口，请选择“是”）...",
+            win_locale::tr("检测到旧版本已接管系统，正在先恢复原系统设置以安全更新（如弹出“用户账户控制”窗口，请选择“是”）..."),
             0,
             100,
         );
@@ -435,28 +435,28 @@ where
                     ..old_manifest
                 };
                 save_manifest(&install_dir, &interim).map_err(|err| {
-                    format!(
+                    win_locale::tr_format!(
                         "旧版本系统接管已恢复（{message}），但写入升级中间安装清单失败：{err}；安装文件未修改，请保留状态目录并重新运行新安装器继续升级"
                     )
                 })?;
                 takeover::clear_restore_markers(&state_dir);
                 if upgrade_restore_actions.contains(&RestoreAction::Shell) {
-                    progress("正在恢复 Windows 资源管理器桌面...", 0, 100);
+                    progress(win_locale::tr("正在恢复 Windows 资源管理器桌面..."), 0, 100);
                     if !takeover::native_explorer_running()
                         && let Err(err) = takeover::launch_native_explorer()
                     {
-                        return Err(format!(
+                        return Err(win_locale::tr_format!(
                             "旧版本系统接管已恢复、安装清单已更新，但启动 Windows 资源管理器失败：{err}；请手动启动 explorer.exe 后重新运行新安装器继续升级"
                         ));
                     }
                     if !takeover::wait_native_explorer(std::time::Duration::from_secs(8)) {
                         return Err(
-                            "旧版本系统接管已恢复、安装清单已更新，但 Windows 资源管理器未在 8 秒内启动；请手动启动 explorer.exe 后重新运行新安装器继续升级"
+                            win_locale::tr("旧版本系统接管已恢复、安装清单已更新，但 Windows 资源管理器未在 8 秒内启动；请手动启动 explorer.exe 后重新运行新安装器继续升级")
                                 .to_string(),
                         );
                     }
                 }
-                progress("旧版本接管已恢复，正在更新安装文件...", 0, 100);
+                progress(win_locale::tr("旧版本接管已恢复，正在更新安装文件..."), 0, 100);
                 existing = Some(interim);
             }
             Err(err) => {
@@ -470,7 +470,7 @@ where
                     let _ = takeover::launch_native_explorer();
                     let _ = takeover::wait_native_explorer(std::time::Duration::from_secs(6));
                 }
-                return Err(format!(
+                return Err(win_locale::tr_format!(
                     "升级前恢复旧版本系统接管失败：{err}；安装文件未修改"
                 ));
             }
@@ -488,18 +488,18 @@ where
         && let Some(old) = existing.as_ref()
         && old.layout == ManifestLayout::Legacy
     {
-        progress("正在清理旧版独立可执行文件", 96, 100);
+        progress(win_locale::tr("正在清理旧版独立可执行文件"), 96, 100);
         let removed = cleanup_legacy_gui_files(&summary.install_dir, old)?;
         if removed > 0 {
             progress(
-                &format!("已清理 {removed} 个旧版独立可执行文件"),
+                &win_locale::tr_format!("已清理 {removed} 个旧版独立可执行文件"),
                 96,
                 100,
             );
         }
     }
 
-    progress("正在校验并登记安装文件", 97, 100);
+    progress(win_locale::tr("正在校验并登记安装文件"), 97, 100);
     let manifest_without_takeover = build_after_install(
         &summary.install_dir,
         existing.as_ref(),
@@ -511,7 +511,7 @@ where
     // always tracked for uninstall even if the takeover or final manifest
     // write fails afterwards.
     save_manifest(&summary.install_dir, &manifest_without_takeover).map_err(|save_err| {
-        format!("安装文件已复制，但写入安装清单失败：{save_err}；请重新运行安装器完成登记")
+        win_locale::tr_format!("安装文件已复制，但写入安装清单失败：{save_err}；请重新运行安装器完成登记")
     })?;
 
     let state_dir = takeover::state_dir();
@@ -520,11 +520,11 @@ where
         TakeoverRecord::default()
     } else {
         if takeover_selection.shell && takeover::native_explorer_running() {
-            progress("正在检查原版开始菜单固定布局...", 98, 100);
+            progress(win_locale::tr("正在检查原版开始菜单固定布局..."), 98, 100);
             capture_native_start_layout();
         }
         progress(
-            "正在接管所选系统功能（如弹出“用户账户控制”窗口，请选择“是”）...",
+            win_locale::tr("正在接管所选系统功能（如弹出“用户账户控制”窗口，请选择“是”）..."),
             98,
             100,
         );
@@ -539,17 +539,17 @@ where
                 // only those leftover actions so "uninstall" can restore them.
                 let leftover = leftover_takeover_record(&state_dir, takeover_selection);
                 if leftover.is_empty() {
-                    return Err(format!(
+                    return Err(win_locale::tr_format!(
                         "文件已安装并登记，但{err}。本次系统修改已回滚，可关闭相关程序后重新运行安装器，或卸载已安装组件。"
                     ));
                 }
                 let mut recover_manifest = manifest_without_takeover.clone();
                 recover_manifest.takeover = leftover;
                 return match save_manifest(&summary.install_dir, &recover_manifest) {
-                    Ok(()) => Err(format!(
+                    Ok(()) => Err(win_locale::tr_format!(
                         "文件已安装并登记，但{err}。检测到仍有未回滚的系统修改，已记录在安装清单中；请运行卸载器恢复原系统设置后再重试。"
                     )),
-                    Err(manifest_err) => Err(format!(
+                    Err(manifest_err) => Err(win_locale::tr_format!(
                         "文件已安装并登记，但{err}；同时保存恢复用安装清单失败：{manifest_err}。备份文件仍保存在 {}，请勿手动删除该目录，并联系支持或手动恢复后再重试。",
                         state_dir.display()
                     )),
@@ -562,9 +562,9 @@ where
     manifest.takeover = takeover_record;
 
     if !takeover_selection.is_empty() {
-        progress("正在写入安装清单", 99, 100);
+        progress(win_locale::tr("正在写入安装清单"), 99, 100);
         if let Err(save_err) = save_manifest(&summary.install_dir, &manifest) {
-            let mut message = format!(
+            let mut message = win_locale::tr_format!(
                 "安装文件已复制并登记，但写入最终安装清单失败：{save_err}。正在回滚本次系统接管。"
             );
             let actions = takeover::selection_restore_actions(takeover_selection);
@@ -574,7 +574,7 @@ where
                         ensure_explorer_after_rollback();
                     }
                     takeover::clear_restore_markers(&state_dir);
-                    message.push_str("本次系统接管已完整回滚。");
+                    message.push_str(win_locale::tr("本次系统接管已完整回滚。"));
                 }
                 Err(rollback_err) => {
                     let leftover = leftover_takeover_record(&state_dir, takeover_selection);
@@ -583,11 +583,11 @@ where
                     if !leftover.is_empty()
                         && save_manifest(&summary.install_dir, &recovery).is_ok()
                     {
-                        message.push_str(&format!(
+                        message.push_str(&win_locale::tr_format!(
                             "回滚系统接管失败（{rollback_err}）；未回滚项已记录在安装清单中，请运行卸载器恢复原系统设置后再重试。"
                         ));
                     } else {
-                        message.push_str(&format!(
+                        message.push_str(&win_locale::tr_format!(
                             "回滚系统接管失败（{rollback_err}）；请勿手动删除备份目录 {}，请立即运行安装器并选择卸载以恢复原系统。",
                             state_dir.display()
                         ));
@@ -597,7 +597,7 @@ where
             return Err(message);
         }
     }
-    progress("安装完成", 100, 100);
+    progress(win_locale::tr("安装完成"), 100, 100);
 
     Ok(InstallOutcome {
         summary,

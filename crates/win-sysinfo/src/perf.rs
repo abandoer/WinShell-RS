@@ -405,9 +405,9 @@ impl PerfSampler {
                 let write = get(2, instance).unwrap_or(0.0).max(0.0);
                 let resp_sec = get(3, instance).unwrap_or(0.0).max(0.0);
                 let name = if drive_letter.is_empty() {
-                    format!("磁盘 {}", index)
+                    win_locale::tr_format!("磁盘 {}", index)
                 } else {
-                    format!("磁盘 {} ({})", index, drive_letter)
+                    win_locale::tr_format!("磁盘 {} ({})", index, drive_letter)
                 };
                 stats.insert(
                     index,
@@ -442,7 +442,7 @@ impl PerfSampler {
                         .any(|p| p.eq_ignore_ascii_case(&letter));
                     stats.entry(index).or_insert_with(|| PerfDisk {
                         index,
-                        name: format!("磁盘 {} ({})", index, letter),
+                        name: win_locale::tr_format!("磁盘 {} ({})", index, letter),
                         drive_letter: letter.clone(),
                         model: static_info.model.clone(),
                         media: static_info.media.clone(),
@@ -530,7 +530,7 @@ impl PerfSampler {
             ("Wi-Fi", _) => 0,
             ("Wi-Fi Direct", _) => 1,
             (_, "Wi-Fi") => 2,
-            (_, "以太网") => 3,
+            (_, "以太网") | (_, "Ethernet") => 3,
             _ => 4,
         });
         adapters
@@ -1698,6 +1698,17 @@ fn read_adapter_addresses() -> HashMap<u64, AdapterAddressEntry> {
     map
 }
 
+/// Maps the stable adapter-kind tags used for classification to the active UI
+/// language. Logic must compare the stable tags, never this display string.
+pub fn localize_adapter_kind(kind: &str) -> String {
+    match kind {
+        "以太网" => win_locale::tr("以太网").to_string(),
+        "蓝牙" => win_locale::tr("蓝牙").to_string(),
+        "虚拟以太网" => win_locale::tr("虚拟以太网").to_string(),
+        _ => kind.to_string(),
+    }
+}
+
 fn classify_adapter(
     alias: &str,
     description: &str,
@@ -1752,7 +1763,7 @@ fn classify_adapter(
         return (true, "Wi-Fi".to_string(), "Wi-Fi");
     }
     let name = if alias.is_empty() {
-        "以太网".to_string()
+        win_locale::tr("以太网").to_string()
     } else {
         alias.to_string()
     };
@@ -1840,7 +1851,7 @@ pub fn network_adapters_for_settings() -> Vec<SettingsAdapter> {
             } else if is_wifi {
                 "Wi-Fi".to_string()
             } else {
-                "以太网".to_string()
+                win_locale::tr("以太网").to_string()
             }
         } else {
             alias
@@ -1963,17 +1974,17 @@ fn engine_label(raw: &str) -> Option<String> {
     if lower.contains("3d") {
         Some("3D".to_string())
     } else if lower == "copy" {
-        Some("复制".to_string())
+        Some(win_locale::tr("复制").to_string())
     } else if lower.contains("video decode") || lower.contains("videodecode") {
-        Some("视频解码".to_string())
+        Some(win_locale::tr("视频解码").to_string())
     } else if lower.contains("video encode") || lower.contains("videoencode") {
-        Some("视频编码".to_string())
+        Some(win_locale::tr("视频编码").to_string())
     } else if lower.contains("video processing") || lower.contains("videoprocessing") {
-        Some("视频处理".to_string())
+        Some(win_locale::tr("视频处理").to_string())
     } else if lower.contains("video codec") {
-        Some("视频编解码".to_string())
+        Some(win_locale::tr("视频编解码").to_string())
     } else if lower.contains("compute") || lower.contains("cuda") {
-        Some("计算".to_string())
+        Some(win_locale::tr("计算").to_string())
     } else {
         None
     }
@@ -2078,7 +2089,7 @@ fn pwstr_to_string(ptr: PWSTR) -> String {
     }
     let mut len = 0usize;
     unsafe {
-        while *ptr.0.add(len) != 0 && len < 1024 {
+        while len < 1024 && *ptr.0.add(len) != 0 {
             len += 1;
         }
         let slice = std::slice::from_raw_parts(ptr.0, len);

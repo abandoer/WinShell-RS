@@ -93,9 +93,9 @@ impl OpenWithPicker {
             .map(|ext| format!(".{}", ext))
             .unwrap_or_default();
         let title = if ext.is_empty() {
-            "选择一个应用以打开此文件".to_string()
+            win_locale::tr("选择一个应用以打开此文件").to_string()
         } else {
-            format!("选择一个应用以打开此{ext}文件")
+            win_locale::tr_format!("选择一个应用以打开此{ext}文件")
         };
         Self {
             focus_handle,
@@ -123,7 +123,7 @@ impl OpenWithPicker {
                 if always && !outcome.default_applied {
                     self.error = None;
                     self.notice = Some(
-                        "已用所选应用打开此文件一次。Windows 11 不允许应用直接修改默认打开方式，请在“设置 > 应用 > 默认应用”中按文件类型设置默认应用。"
+                        win_locale::tr("已用所选应用打开此文件一次。Windows 11 不允许应用直接修改默认打开方式，请在“设置 > 应用 > 默认应用”中按文件类型设置默认应用。")
                             .to_string(),
                     );
                     cx.notify();
@@ -134,7 +134,7 @@ impl OpenWithPicker {
             }
             Err(code) => {
                 self.notice = None;
-                self.error = Some(format!("无法使用所选应用打开此文件（0x{code:08X}）"));
+                self.error = Some(win_locale::tr_format!("无法使用所选应用打开此文件（0x{code:08X}）"));
                 cx.notify();
             }
         }
@@ -237,13 +237,13 @@ impl Render for OpenWithPicker {
                         div()
                             .text_base()
                             .text_color(rgb(p.text))
-                            .child("未找到可用于打开此文件的应用"),
+                            .child(win_locale::tr("未找到可用于打开此文件的应用")),
                     )
                     .child(
                         div()
                             .text_sm()
                             .text_color(rgb(p.text_muted))
-                            .child("请点击下方“选择其他应用…”手动指定应用程序。"),
+                            .child(win_locale::tr("请点击下方“选择其他应用…”手动指定应用程序。")),
                     ),
             );
         }
@@ -370,7 +370,7 @@ impl Render for OpenWithPicker {
                                 .child(
                                     Button::new("open-with-notice-close")
                                         .ghost()
-                                        .label("关闭")
+                                        .label(win_locale::tr("关闭"))
                                         .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
                                             window.remove_window();
                                             cx.notify();
@@ -379,7 +379,7 @@ impl Render for OpenWithPicker {
                                 .child(
                                     Button::new("open-with-settings")
                                         .primary()
-                                        .label("打开默认应用设置")
+                                        .label(win_locale::tr("打开默认应用设置"))
                                         .on_click(cx.listener(
                                             |this, _: &ClickEvent, window, cx| {
                                                 match win_sysinfo::open_shell_target(
@@ -391,7 +391,7 @@ impl Render for OpenWithPicker {
                                                     }
                                                     Err(code) => {
                                                         this.notice = None;
-                                                        this.error = Some(format!(
+                                                        this.error = Some(win_locale::tr_format!(
                                                             "无法打开 Windows 设置（0x{code:08X}）"
                                                         ));
                                                         cx.notify();
@@ -425,7 +425,7 @@ impl Render for OpenWithPicker {
                     .child(
                         Button::new("open-with-browse")
                             .ghost()
-                            .label("选择其他应用…")
+                            .label(win_locale::tr("选择其他应用…"))
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.browse_other_app(window, cx);
                             })),
@@ -434,7 +434,7 @@ impl Render for OpenWithPicker {
                     .child(
                         Button::new("open-with-cancel")
                             .ghost()
-                            .label("取消")
+                            .label(win_locale::tr("取消"))
                             .on_click(cx.listener(|_, _: &ClickEvent, window, cx| {
                                 window.remove_window();
                                 cx.notify();
@@ -443,7 +443,7 @@ impl Render for OpenWithPicker {
                     .child(
                         Button::new("open-with-always")
                             .ghost()
-                            .label("始终")
+                            .label(win_locale::tr("始终"))
                             .disabled(!has_selection)
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.activate(true, window, cx);
@@ -452,7 +452,7 @@ impl Render for OpenWithPicker {
                     .child(
                         Button::new("open-with-once")
                             .primary()
-                            .label("仅一次")
+                            .label(win_locale::tr("仅一次"))
                             .disabled(!has_selection)
                             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                                 this.activate(false, window, cx);
@@ -495,7 +495,7 @@ pub fn run(target: PathBuf) {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_background,
                     titlebar: Some(TitlebarOptions {
-                        title: Some("打开方式".into()),
+                        title: Some(win_locale::t("打开方式", "Open with").into()),
                         appears_transparent: true,
                         ..Default::default()
                     }),

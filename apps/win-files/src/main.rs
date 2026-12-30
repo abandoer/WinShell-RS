@@ -249,10 +249,10 @@ struct ContextMenuState {
 
 fn sort_key_label(key: SortKey) -> &'static str {
     match key {
-        SortKey::Name => "名称",
-        SortKey::Modified => "修改日期",
-        SortKey::Type => "类型",
-        SortKey::Size => "大小",
+        SortKey::Name => win_locale::tr("名称"),
+        SortKey::Modified => win_locale::tr("修改日期"),
+        SortKey::Type => win_locale::tr("类型"),
+        SortKey::Size => win_locale::tr("大小"),
     }
 }
 
@@ -397,11 +397,11 @@ enum UndoOp {
 impl UndoOp {
     fn label(&self) -> &'static str {
         match self {
-            UndoOp::Rename { .. } => "重命名",
-            UndoOp::Created { .. } => "新建",
-            UndoOp::Moved { .. } => "移动",
-            UndoOp::Copied { .. } => "复制",
-            UndoOp::Deleted { .. } => "删除",
+            UndoOp::Rename { .. } => win_locale::tr("重命名"),
+            UndoOp::Created { .. } => win_locale::tr("新建"),
+            UndoOp::Moved { .. } => win_locale::tr("移动"),
+            UndoOp::Copied { .. } => win_locale::tr("复制"),
+            UndoOp::Deleted { .. } => win_locale::tr("删除"),
             UndoOp::Unsupported { label } => label,
         }
     }
@@ -494,25 +494,25 @@ enum SpecialView {
 impl SpecialView {
     fn title(self) -> &'static str {
         match self {
-            SpecialView::Home => "主文件夹",
-            SpecialView::Gallery => "图库",
-            SpecialView::ThisPc => "此电脑",
-            SpecialView::RecycleBin => "回收站",
-            SpecialView::Network => "网络",
+            SpecialView::Home => win_locale::t("主文件夹", "Home"),
+            SpecialView::Gallery => win_locale::t("图库", "Gallery"),
+            SpecialView::ThisPc => win_locale::t("此电脑", "This PC"),
+            SpecialView::RecycleBin => win_locale::t("回收站", "Recycle Bin"),
+            SpecialView::Network => win_locale::t("网络", "Network"),
             SpecialView::OneDrive => "OneDrive",
-            SpecialView::Libraries => "库",
+            SpecialView::Libraries => win_locale::t("库", "Libraries"),
         }
     }
 
     fn empty_message(self) -> &'static str {
         match self {
-            SpecialView::Home => "最近没有可显示的文件",
-            SpecialView::Gallery => "图库中还没有图片",
-            SpecialView::ThisPc => "没有可显示的文件夹或驱动器",
-            SpecialView::RecycleBin => "回收站为空",
-            SpecialView::Network => "未发现网络位置（没有映射的网络驱动器）",
-            SpecialView::OneDrive => "此设备未配置 OneDrive",
-            SpecialView::Libraries => "没有可用的库文件夹",
+            SpecialView::Home => win_locale::t("最近没有可显示的文件", "No recent files to show"),
+            SpecialView::Gallery => win_locale::t("图库中还没有图片", "No pictures in Gallery yet"),
+            SpecialView::ThisPc => win_locale::t("没有可显示的文件夹或驱动器", "No folders or drives to show"),
+            SpecialView::RecycleBin => win_locale::t("回收站为空", "Recycle Bin is empty"),
+            SpecialView::Network => win_locale::t("未发现网络位置（没有映射的网络驱动器）", "No network locations found (no mapped network drives)"),
+            SpecialView::OneDrive => win_locale::t("此设备未配置 OneDrive", "OneDrive is not configured on this device"),
+            SpecialView::Libraries => win_locale::t("没有可用的库文件夹", "No library folders available"),
         }
     }
 }
@@ -533,8 +533,8 @@ enum FileOpKind {
 impl FileOpKind {
     fn verb(self) -> &'static str {
         match self {
-            FileOpKind::Copy => "复制",
-            FileOpKind::Move => "移动",
+            FileOpKind::Copy => win_locale::tr("复制"),
+            FileOpKind::Move => win_locale::tr("移动"),
         }
     }
 }
@@ -576,25 +576,25 @@ enum RecycleOpKind {
 impl RecycleOpKind {
     fn dialog_title(self) -> &'static str {
         match self {
-            RecycleOpKind::Empty => "清空回收站",
-            RecycleOpKind::Delete => "永久删除项目",
-            RecycleOpKind::Restore => "还原项目",
+            RecycleOpKind::Empty => win_locale::tr("清空回收站"),
+            RecycleOpKind::Delete => win_locale::tr("永久删除项目"),
+            RecycleOpKind::Restore => win_locale::tr("还原项目"),
         }
     }
 
     fn working_label(self) -> &'static str {
         match self {
-            RecycleOpKind::Empty => "正在清空回收站…",
-            RecycleOpKind::Delete => "正在永久删除项目…",
-            RecycleOpKind::Restore => "正在还原项目…",
+            RecycleOpKind::Empty => win_locale::tr("正在清空回收站…"),
+            RecycleOpKind::Delete => win_locale::tr("正在永久删除项目…"),
+            RecycleOpKind::Restore => win_locale::tr("正在还原项目…"),
         }
     }
 
     fn scanning_label(self) -> &'static str {
         match self {
-            RecycleOpKind::Empty => "正在扫描回收站项目…",
-            RecycleOpKind::Delete => "正在准备删除…",
-            RecycleOpKind::Restore => "正在准备还原…",
+            RecycleOpKind::Empty => win_locale::tr("正在扫描回收站项目…"),
+            RecycleOpKind::Delete => win_locale::tr("正在准备删除…"),
+            RecycleOpKind::Restore => win_locale::tr("正在准备还原…"),
         }
     }
 }
@@ -780,6 +780,7 @@ struct FileExplorerApp {
     conflict: Option<ConflictDialog>,
     delete_prompt: Option<DeletePrompt>,
     action_message: Option<(String, bool)>,
+    recycle_loading_message: Option<String>,
     clipboard: Option<(ClipMode, Vec<PathBuf>)>,
     quick: Vec<(&'static str, PathBuf)>,
     pinned: Vec<PathBuf>,
@@ -918,7 +919,7 @@ impl FileExplorerApp {
         let drives = logical_drives();
         let linux_distros = win_sysinfo::wsl_registered_distributions();
         let nav_visibility = optional_nav_visibility(nav_os_build(), &linux_distros);
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("在当前文件夹中搜索"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder(win_locale::t("在当前文件夹中搜索", "Search in current folder")));
         let search_sub = cx.subscribe(&search, |this, input, event: &InputEvent, cx| match event {
             InputEvent::Change => {
                 let value = input.read(cx).value().to_string();
@@ -952,7 +953,7 @@ impl FileExplorerApp {
             .collect();
         let next_tab_id = tabs.len() as u64 + 1;
         let active = tabs.len() - 1;
-        let action_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入名称"));
+        let action_input = cx.new(|cx| InputState::new(window, cx).placeholder(win_locale::tr("输入名称")));
         let action_sub = cx.subscribe_in(
             &action_input,
             window,
@@ -968,7 +969,7 @@ impl FileExplorerApp {
                 _ => {}
             },
         );
-        let address_input = cx.new(|cx| InputState::new(window, cx).placeholder("输入路径"));
+        let address_input = cx.new(|cx| InputState::new(window, cx).placeholder(win_locale::tr("输入路径")));
         let address_sub = cx.subscribe_in(
             &address_input,
             window,
@@ -1010,7 +1011,7 @@ impl FileExplorerApp {
             type_ahead: String::new(),
             type_ahead_at: None,
             search,
-            search_placeholder: "在当前文件夹中搜索".to_string(),
+            search_placeholder: win_locale::t("在当前文件夹中搜索", "Search in current folder").to_string(),
             this_pc_icon_cache: RefCell::new(HashMap::new()),
             special_icon_cache: RefCell::new(HashMap::new()),
             action_input,
@@ -1028,6 +1029,7 @@ impl FileExplorerApp {
             conflict: None,
             delete_prompt: None,
             action_message: None,
+            recycle_loading_message: None,
             clipboard: None,
             quick,
             pinned,
@@ -1219,14 +1221,14 @@ impl FileExplorerApp {
             self.history_open = false;
             if let Err(code) = win_sysinfo::open_path(&target) {
                 self.action_message = Some((
-                    format!("无法打开“{}”：{}", target.display(), describe_error(code)),
+                    win_locale::tr_format!("无法打开“{}”：{}", target.display(), describe_error(code)),
                     false,
                 ));
             }
             window.focus(&self.focus_handle, cx);
             cx.notify();
         } else {
-            self.action_message = Some((format!("找不到路径“{}”", target.display()), false));
+            self.action_message = Some((win_locale::tr_format!("找不到路径“{}”", target.display()), false));
             cx.notify();
         }
     }
@@ -1358,7 +1360,7 @@ impl FileExplorerApp {
         } else if value >= KB {
             (value / KB, "KB")
         } else {
-            return format!("{} 字节", bytes);
+            return win_locale::tr_format!("{} 字节", bytes);
         };
         let text = if scaled >= 100.0 {
             format!("{}", scaled.floor())
@@ -1750,14 +1752,14 @@ impl FileExplorerApp {
         }
         self.action_message = Some(if found > 0 {
             (
-                format!(
+                win_locale::tr_format!(
                     "找到 {} 个项目（含子文件夹 · 并行扫描 {} 项）",
                     found, scanned
                 ),
                 true,
             )
         } else {
-            (format!("未找到匹配项（扫描 {} 项）", scanned), false)
+            (win_locale::tr_format!("未找到匹配项（扫描 {} 项）", scanned), false)
         });
         cx.notify();
     }
@@ -1771,7 +1773,7 @@ impl FileExplorerApp {
             is_system: false,
             size: 0,
             modified: std::fs::metadata(&path).and_then(|m| m.modified()).ok(),
-            type_label: "文件夹".to_string(),
+            type_label: win_locale::tr("文件夹").to_string(),
             display_name: None,
             origin: None,
         };
@@ -1826,7 +1828,7 @@ impl FileExplorerApp {
                     is_system: false,
                     size: 0,
                     modified: None,
-                    type_label: "网络驱动器".to_string(),
+                    type_label: win_locale::tr("网络驱动器").to_string(),
                     origin: None,
                 })
                 .collect(),
@@ -1902,16 +1904,17 @@ impl FileExplorerApp {
         let done = progress.done.load(Ordering::Relaxed);
         let total = progress.total.load(Ordering::Relaxed);
         let message = if total == 0 {
-            "正在读取回收站…".to_string()
+            win_locale::tr("正在读取回收站…").to_string()
         } else {
-            format!("正在读取回收站… {done}/{total}")
+            win_locale::tr_format!("正在读取回收站… {done}/{total}")
         };
         let can_update = self.recycle_op.is_none()
             && self
                 .action_message
                 .as_ref()
-                .is_none_or(|(message, _)| message.starts_with("正在读取回收站"));
+                .is_none_or(|(message, _)| self.recycle_loading_message.as_deref() == Some(message.as_str()));
         if can_update {
+            self.recycle_loading_message = Some(message.clone());
             self.action_message = Some((message, true));
         }
         cx.notify();
@@ -1938,10 +1941,11 @@ impl FileExplorerApp {
         if self
             .action_message
             .as_ref()
-            .is_some_and(|(message, _)| message.starts_with("正在读取回收站"))
+            .is_some_and(|(message, _)| self.recycle_loading_message.as_deref() == Some(message.as_str()))
         {
             self.action_message = None;
         }
+        self.recycle_loading_message = None;
         if let Some(tab) = self.tabs.get_mut(self.active)
             && tab.special == Some(view)
         {
@@ -2025,20 +2029,20 @@ impl FileExplorerApp {
             return;
         };
         if tab.special.is_some() {
-            self.action_message = Some(("只能固定文件系统文件夹".to_string(), false));
+            self.action_message = Some((win_locale::tr("只能固定文件系统文件夹").to_string(), false));
             cx.notify();
             return;
         }
         let path = tab.path.clone();
         if self.quick.iter().any(|(_, existing)| *existing == path) || self.pinned.contains(&path) {
-            self.action_message = Some(("该文件夹已在快速访问中".to_string(), false));
+            self.action_message = Some((win_locale::tr("该文件夹已在快速访问中").to_string(), false));
             cx.notify();
             return;
         }
         self.pinned.push(path);
         self.action_message = Some(match save_quick_pins(&self.pinned) {
-            Ok(()) => ("已固定到快速访问".to_string(), true),
-            Err(code) => (format!("固定失败：{}", describe_error(code)), false),
+            Ok(()) => (win_locale::tr("已固定到快速访问").to_string(), true),
+            Err(code) => (win_locale::tr_format!("固定失败：{}", describe_error(code)), false),
         });
         cx.notify();
     }
@@ -2049,8 +2053,8 @@ impl FileExplorerApp {
         }
         self.pinned.remove(index);
         self.action_message = Some(match save_quick_pins(&self.pinned) {
-            Ok(()) => ("已取消固定".to_string(), true),
-            Err(code) => (format!("保存固定项失败：{}", describe_error(code)), false),
+            Ok(()) => (win_locale::tr("已取消固定").to_string(), true),
+            Err(code) => (win_locale::tr_format!("保存固定项失败：{}", describe_error(code)), false),
         });
         cx.notify();
     }
@@ -2622,7 +2626,7 @@ impl FileExplorerApp {
                 cx.notify();
             }
             Err(code) => {
-                self.action_message = Some((format!("共享失败：{}", describe_error(code)), false));
+                self.action_message = Some((win_locale::tr_format!("共享失败：{}", describe_error(code)), false));
                 cx.notify();
             }
         }
@@ -2720,11 +2724,10 @@ impl FileExplorerApp {
     /// so a symlink/junction is removed as an entry instead of recursively following
     /// it into the target directory. Missing paths are already moved and are OK.
     fn remove_moved_source(path: &std::path::Path) -> std::io::Result<()> {
-        match std::fs::symlink_metadata(path) {
-            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(path),
-            Ok(_) => std::fs::remove_file(path),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(err) => Err(err),
+        match win_fs::delete_path_permanently(path) {
+            Ok(()) => Ok(()),
+            Err(code) if code == 2 || code == 3 => Ok(()),
+            Err(code) => Err(std::io::Error::from_raw_os_error(code as i32)),
         }
     }
 
@@ -2751,19 +2754,19 @@ impl FileExplorerApp {
                     self.clipboard = None;
                     self.reload(cx);
                     self.refresh_inactive_tabs(cx);
-                    self.action_message = Some((format!("已移动 {} 个项目", count), true));
+                    self.action_message = Some((win_locale::tr_format!("已移动 {} 个项目", count), true));
                 } else if remaining < count {
                     self.reload(cx);
                     self.refresh_inactive_tabs(cx);
                     self.action_message = Some((
-                        format!(
+                        win_locale::tr_format!(
                             "部分项目已移出原位置（{} 项保留），请检查",
                             remaining
                         ),
                         false,
                     ));
                 } else {
-                    self.action_message = Some((format!("已复制 {} 个项目", count), true));
+                    self.action_message = Some((win_locale::tr_format!("已复制 {} 个项目", count), true));
                 }
             }
             Ok(DragOutcome::Move) => {
@@ -2777,10 +2780,10 @@ impl FileExplorerApp {
                 self.reload(cx);
                 self.refresh_inactive_tabs(cx);
                 if failed == 0 {
-                    self.action_message = Some((format!("已移动 {} 个项目", count), true));
+                    self.action_message = Some((win_locale::tr_format!("已移动 {} 个项目", count), true));
                 } else {
                     self.action_message = Some((
-                        format!(
+                        win_locale::tr_format!(
                             "已移动 {} 个项目，但有 {} 个源项未能删除，请手动检查",
                             count, failed
                         ),
@@ -2800,23 +2803,23 @@ impl FileExplorerApp {
                     self.clipboard = None;
                     self.reload(cx);
                     self.refresh_inactive_tabs(cx);
-                    self.action_message = Some((format!("已移动 {} 个项目", count), true));
+                    self.action_message = Some((win_locale::tr_format!("已移动 {} 个项目", count), true));
                 } else if remaining < count {
                     self.reload(cx);
                     self.refresh_inactive_tabs(cx);
                     self.action_message = Some((
-                        format!(
+                        win_locale::tr_format!(
                             "部分项目已不在原位置（{} 项保留），未执行额外删除，请检查",
                             remaining
                         ),
                         false,
                     ));
                 } else {
-                    self.action_message = Some(("已取消拖拽".to_string(), false));
+                    self.action_message = Some((win_locale::tr("已取消拖拽").to_string(), false));
                 }
             }
             Err(code) => {
-                self.action_message = Some((format!("拖拽失败：{}", describe_error(code)), false));
+                self.action_message = Some((win_locale::tr_format!("拖拽失败：{}", describe_error(code)), false));
             }
         }
         cx.notify();
@@ -3046,7 +3049,7 @@ impl FileExplorerApp {
                     .iter()
                     .all(|p| p.parent() == Some(dest.as_path()))
                 {
-                    self.action_message = Some(("这些项目已在该文件夹中".to_string(), false));
+                    self.action_message = Some((win_locale::tr("这些项目已在该文件夹中").to_string(), false));
                     cx.notify();
                     return;
                 }
@@ -3066,7 +3069,7 @@ impl FileExplorerApp {
                 .iter()
                 .all(|p| p.parent() == Some(dest.as_path()))
             {
-                self.action_message = Some(("这些项目已在该文件夹中".to_string(), false));
+                self.action_message = Some((win_locale::tr("这些项目已在该文件夹中").to_string(), false));
                 cx.notify();
                 return;
             }
@@ -3097,11 +3100,11 @@ impl FileExplorerApp {
             drag.paths[0]
                 .file_name()
                 .map(|name| name.to_string_lossy().to_string())
-                .unwrap_or_else(|| "项目".to_string())
+                .unwrap_or_else(|| win_locale::tr("项目").to_string())
         } else {
-            format!("{} 个项目", count)
+            win_locale::tr_format!("{} 个项目", count)
         };
-        let label = format!("{} {}", if drag.copy { "复制" } else { "移动" }, subject);
+        let label = format!("{} {}", if drag.copy { win_locale::tr("复制") } else { win_locale::tr("移动") }, subject);
         let x = drag.current.x / px(1.0) + 14.0;
         let y = drag.current.y / px(1.0) + 16.0;
         Some(
@@ -3489,7 +3492,7 @@ impl FileExplorerApp {
                 panel = panel
                     .child(self.toolbar_menu_item(
                         "tmenu-new-folder",
-                        "新建文件夹",
+                        win_locale::tr("新建文件夹"),
                         "Ctrl+Shift+N",
                         false,
                         !is_special,
@@ -3498,7 +3501,7 @@ impl FileExplorerApp {
                     ))
                     .child(self.toolbar_menu_item(
                         "tmenu-new-shortcut",
-                        "新建快捷方式",
+                        win_locale::tr("新建快捷方式"),
                         "",
                         false,
                         !is_special,
@@ -3507,7 +3510,7 @@ impl FileExplorerApp {
                     ))
                     .child(self.toolbar_menu_item(
                         "tmenu-new-text",
-                        "新建文本文档",
+                        win_locale::tr("新建文本文档"),
                         "",
                         false,
                         !is_special,
@@ -3516,7 +3519,7 @@ impl FileExplorerApp {
                     ))
                     .child(self.toolbar_menu_item(
                         "tmenu-new-bitmap",
-                        "新建位图图像",
+                        win_locale::tr("新建位图图像"),
                         "",
                         false,
                         !is_special,
@@ -3525,7 +3528,7 @@ impl FileExplorerApp {
                     ))
                     .child(self.toolbar_menu_item(
                         "tmenu-new-zip",
-                        "压缩(zipped)文件夹",
+                        win_locale::tr("压缩(zipped)文件夹"),
                         "",
                         false,
                         !is_special,
@@ -3539,7 +3542,7 @@ impl FileExplorerApp {
                 panel = panel
                     .child(self.toolbar_menu_item(
                         "tmenu-sort-name",
-                        "名称",
+                        win_locale::tr("名称"),
                         "",
                         current == SortKey::Name,
                         true,
@@ -3548,13 +3551,13 @@ impl FileExplorerApp {
                             this.sort_key = SortKey::Name;
                             this.sort_ascending = true;
                             this.apply_sort();
-                            this.action_message = Some(("排序：名称".to_string(), true));
+                            this.action_message = Some((win_locale::tr("排序：名称").to_string(), true));
                             cx.notify();
                         },
                     ))
                     .child(self.toolbar_menu_item(
                         "tmenu-sort-modified",
-                        "修改日期",
+                        win_locale::tr("修改日期"),
                         "",
                         current == SortKey::Modified,
                         true,
@@ -3563,13 +3566,13 @@ impl FileExplorerApp {
                             this.sort_key = SortKey::Modified;
                             this.sort_ascending = true;
                             this.apply_sort();
-                            this.action_message = Some(("排序：修改日期".to_string(), true));
+                            this.action_message = Some((win_locale::tr("排序：修改日期").to_string(), true));
                             cx.notify();
                         },
                     ))
                     .child(self.toolbar_menu_item(
                         "tmenu-sort-type",
-                        "类型",
+                        win_locale::tr("类型"),
                         "",
                         current == SortKey::Type,
                         true,
@@ -3578,13 +3581,13 @@ impl FileExplorerApp {
                             this.sort_key = SortKey::Type;
                             this.sort_ascending = true;
                             this.apply_sort();
-                            this.action_message = Some(("排序：类型".to_string(), true));
+                            this.action_message = Some((win_locale::tr("排序：类型").to_string(), true));
                             cx.notify();
                         },
                     ))
                     .child(self.toolbar_menu_item(
                         "tmenu-sort-size",
-                        "大小",
+                        win_locale::tr("大小"),
                         "",
                         current == SortKey::Size,
                         true,
@@ -3593,14 +3596,14 @@ impl FileExplorerApp {
                             this.sort_key = SortKey::Size;
                             this.sort_ascending = true;
                             this.apply_sort();
-                            this.action_message = Some(("排序：大小".to_string(), true));
+                            this.action_message = Some((win_locale::tr("排序：大小").to_string(), true));
                             cx.notify();
                         },
                     ))
                     .child(separator())
                     .child(self.toolbar_menu_item(
                         "tmenu-sort-asc",
-                        "递增",
+                        win_locale::tr("递增"),
                         "",
                         asc,
                         true,
@@ -3613,7 +3616,7 @@ impl FileExplorerApp {
                     ))
                     .child(self.toolbar_menu_item(
                         "tmenu-sort-desc",
-                        "递减",
+                        win_locale::tr("递减"),
                         "",
                         !asc,
                         true,
@@ -3639,11 +3642,11 @@ impl FileExplorerApp {
                 ];
                 for mode in modes {
                     let (id, label) = match mode {
-                        ViewMode::Icons => ("tmenu-view-icons", "大图标"),
-                        ViewMode::List => ("tmenu-view-list", "列表"),
-                        ViewMode::Details => ("tmenu-view-details-mode", "详细信息"),
-                        ViewMode::Tiles => ("tmenu-view-tiles", "平铺"),
-                        ViewMode::Content => ("tmenu-view-content", "内容"),
+                        ViewMode::Icons => ("tmenu-view-icons", win_locale::tr("大图标")),
+                        ViewMode::List => ("tmenu-view-list", win_locale::tr("列表")),
+                        ViewMode::Details => ("tmenu-view-details-mode", win_locale::t("详细信息", "Details")),
+                        ViewMode::Tiles => ("tmenu-view-tiles", win_locale::tr("平铺")),
+                        ViewMode::Content => ("tmenu-view-content", win_locale::tr("内容")),
                     };
                     panel = panel.child(self.toolbar_menu_item(
                         id,
@@ -3659,7 +3662,7 @@ impl FileExplorerApp {
                     .child(separator())
                     .child(self.toolbar_menu_item(
                         "tmenu-view-hidden",
-                        "显示隐藏的项目",
+                        win_locale::tr("显示隐藏的项目"),
                         "",
                         hidden,
                         !is_special,
@@ -3671,7 +3674,7 @@ impl FileExplorerApp {
                     ))
                     .child(self.toolbar_menu_item(
                         "tmenu-view-ext",
-                        "显示文件扩展名",
+                        win_locale::tr("显示文件扩展名"),
                         "",
                         extensions,
                         true,
@@ -3684,7 +3687,7 @@ impl FileExplorerApp {
                     .child(separator())
                     .child(self.toolbar_menu_item(
                         "tmenu-view-details",
-                        "详细信息窗格",
+                        win_locale::tr("详细信息窗格"),
                         "",
                         details,
                         true,
@@ -3696,7 +3699,7 @@ impl FileExplorerApp {
                     ))
                     .child(self.toolbar_menu_item(
                         "tmenu-view-refresh",
-                        "刷新",
+                        win_locale::tr("刷新"),
                         "F5",
                         false,
                         true,
@@ -3709,7 +3712,7 @@ impl FileExplorerApp {
                 panel = panel
                     .child(self.toolbar_menu_item(
                         "tmenu-more-undo",
-                        "撤销",
+                        win_locale::tr("撤销"),
                         "Ctrl+Z",
                         false,
                         can_undo,
@@ -3718,7 +3721,7 @@ impl FileExplorerApp {
                     ))
                     .child(self.toolbar_menu_item(
                         "tmenu-more-redo",
-                        "重做",
+                        win_locale::tr("重做"),
                         "Ctrl+Y",
                         false,
                         can_redo,
@@ -3727,7 +3730,7 @@ impl FileExplorerApp {
                     ))
                     .child(self.toolbar_menu_item(
                         "tmenu-more-select-all",
-                        "全选",
+                        win_locale::tr("全选"),
                         "Ctrl+A",
                         false,
                         has_entries && !is_special,
@@ -3736,7 +3739,7 @@ impl FileExplorerApp {
                     ))
                     .child(self.toolbar_menu_item(
                         "tmenu-more-properties",
-                        "属性",
+                        win_locale::tr("属性"),
                         "Alt+Enter",
                         false,
                         has_selection,
@@ -3745,7 +3748,7 @@ impl FileExplorerApp {
                     ))
                     .child(self.toolbar_menu_item(
                         "tmenu-more-pin",
-                        "固定当前文件夹到快速访问",
+                        win_locale::tr("固定当前文件夹到快速访问"),
                         "",
                         false,
                         !is_special,
@@ -3755,7 +3758,7 @@ impl FileExplorerApp {
                     .child(separator())
                     .child(self.toolbar_menu_item(
                         "tmenu-more-hidden",
-                        "显示隐藏的项目",
+                        win_locale::tr("显示隐藏的项目"),
                         "",
                         hidden,
                         !is_special,
@@ -3767,7 +3770,7 @@ impl FileExplorerApp {
                     ))
                     .child(self.toolbar_menu_item(
                         "tmenu-more-refresh",
-                        "刷新",
+                        win_locale::tr("刷新"),
                         "F5",
                         false,
                         true,
@@ -3865,15 +3868,15 @@ impl FileExplorerApp {
             Action::UndoDelete => self.undo_last(window, cx),
             Action::DisplaySettings | Action::Personalize => {
                 let (uri, label) = if matches!(action, Action::DisplaySettings) {
-                    ("ms-settings:display", "显示设置")
+                    ("ms-settings:display", win_locale::tr("显示设置"))
                 } else {
-                    ("ms-settings:personalization", "个性化")
+                    ("ms-settings:personalization", win_locale::tr("个性化"))
                 };
                 let result = win_sysinfo::settings_launcher::open_settings_uri(uri);
                 self.action_message = Some((
                     match result {
-                        Ok(()) => format!("已打开：{label}"),
-                        Err(code) => format!("打开失败（错误 {code}）：{label}"),
+                        Ok(()) => win_locale::tr_format!("已打开：{label}"),
+                        Err(code) => win_locale::tr_format!("打开失败（错误 {code}）：{label}"),
                     },
                     result.is_ok(),
                 ));
@@ -3888,7 +3891,7 @@ impl FileExplorerApp {
                 };
                 if let Err(code) = result {
                     self.action_message = Some((
-                        format!("无法打开文件夹属性：{}", describe_error(code)),
+                        win_locale::tr_format!("无法打开文件夹属性：{}", describe_error(code)),
                         false,
                     ));
                 }
@@ -3920,9 +3923,9 @@ impl FileExplorerApp {
                 self.save_layout_prefs();
                 self.action_message = Some((
                     if self.auto_arrange {
-                        "已开启自动排列图标".to_string()
+                        win_locale::tr("已开启自动排列图标").to_string()
                     } else {
-                        "已关闭自动排列图标".to_string()
+                        win_locale::tr("已关闭自动排列图标").to_string()
                     },
                     true,
                 ));
@@ -3933,9 +3936,9 @@ impl FileExplorerApp {
                 self.save_layout_prefs();
                 self.action_message = Some((
                     if self.align_to_grid {
-                        "已将图标与网格对齐".to_string()
+                        win_locale::tr("已将图标与网格对齐").to_string()
                     } else {
-                        "已取消将图标与网格对齐".to_string()
+                        win_locale::tr("已取消将图标与网格对齐").to_string()
                     },
                     true,
                 ));
@@ -4066,9 +4069,9 @@ impl FileExplorerApp {
                                     .file_name()
                                     .map(|name| name.to_string_lossy().to_string())
                                     .unwrap_or_else(|| deleted[0].display().to_string());
-                                format!("已移到回收站：{name}")
+                                win_locale::tr_format!("已移到回收站：{name}")
                             } else {
-                                format!("已移动 {} 个项目到回收站", deleted.len())
+                                win_locale::tr_format!("已移动 {} 个项目到回收站", deleted.len())
                             };
                             this.push_undo(UndoOp::Deleted { paths: deleted });
                             this.action_message = Some((message, true));
@@ -4079,9 +4082,9 @@ impl FileExplorerApp {
                                     .file_name()
                                     .map(|name| name.to_string_lossy().to_string())
                                     .unwrap_or_else(|| created[0].display().to_string());
-                                format!("已新建：{name}")
+                                win_locale::tr_format!("已新建：{name}")
                             } else {
-                                format!("已新建 {} 个项目", created.len())
+                                win_locale::tr_format!("已新建 {} 个项目", created.len())
                             };
                             for path in created {
                                 let is_dir = path.is_dir();
@@ -4101,7 +4104,7 @@ impl FileExplorerApp {
                     Err(code) => {
                         this.show_custom_context_menu(kind, cursor, window, cx);
                         this.action_message = Some((
-                            format!(
+                            win_locale::tr_format!(
                                 "无法打开系统右键菜单，已回退内置菜单：{}",
                                 describe_error(code)
                             ),
@@ -4212,17 +4215,17 @@ impl FileExplorerApp {
                 self.sort_key = key;
                 self.sort_ascending = true;
                 self.apply_sort();
-                self.action_message = Some((format!("排序：{}", sort_key_label(key)), true));
+                self.action_message = Some((win_locale::tr_format!("排序：{}", sort_key_label(key)), true));
                 cx.notify();
             }
             MenuAction::SortDirection(ascending) => {
                 self.sort_ascending = ascending;
                 self.apply_sort();
                 self.action_message = Some((
-                    format!(
+                    win_locale::tr_format!(
                         "排序：{}{}",
                         sort_key_label(self.sort_key),
-                        if ascending { "递增" } else { "递减" }
+                        if ascending { win_locale::tr("递增") } else { win_locale::tr("递减") }
                     ),
                     true,
                 ));
@@ -4309,7 +4312,7 @@ impl FileExplorerApp {
                             }
                             Err(code) => {
                                 this.action_message = Some((
-                                    format!("无法打开系统菜单：{}", describe_error(code)),
+                                    win_locale::tr_format!("无法打开系统菜单：{}", describe_error(code)),
                                     false,
                                 ))
                             }
@@ -4325,22 +4328,22 @@ impl FileExplorerApp {
 
     fn begin_new_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs[self.active].special.is_some() {
-            self.action_message = Some(("无法在此位置新建文件夹".to_string(), false));
+            self.action_message = Some((win_locale::tr("无法在此位置新建文件夹").to_string(), false));
             cx.notify();
             return;
         }
         let parent = self.active_path();
-        let mut name = "新建文件夹".to_string();
+        let mut name = win_locale::tr("新建文件夹").to_string();
         let mut result = create_folder(&parent, &name);
         let mut suffix = 2u32;
         while let Err(code) = result {
             if code != 183 || suffix > 999 {
                 self.action_message =
-                    Some((format!("无法新建文件夹：{}", describe_error(code)), false));
+                    Some((win_locale::tr_format!("无法新建文件夹：{}", describe_error(code)), false));
                 cx.notify();
                 return;
             }
-            name = format!("新建文件夹 ({})", suffix);
+            name = win_locale::tr_format!("新建文件夹 ({})", suffix);
             suffix += 1;
             result = create_folder(&parent, &name);
         }
@@ -4361,7 +4364,7 @@ impl FileExplorerApp {
 
     fn begin_new_text_document(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs[self.active].special.is_some() {
-            self.action_message = Some(("无法在此位置新建文本文档".to_string(), false));
+            self.action_message = Some((win_locale::tr("无法在此位置新建文本文档").to_string(), false));
             cx.notify();
             return;
         }
@@ -4379,7 +4382,7 @@ impl FileExplorerApp {
             }
             Err(code) => {
                 self.action_message =
-                    Some((format!("无法新建文本文档：{}", describe_error(code)), false));
+                    Some((win_locale::tr_format!("无法新建文本文档：{}", describe_error(code)), false));
                 cx.notify();
             }
         }
@@ -4387,7 +4390,7 @@ impl FileExplorerApp {
 
     fn begin_new_zip_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs[self.active].special.is_some() {
-            self.action_message = Some(("无法在此位置新建压缩文件夹".to_string(), false));
+            self.action_message = Some((win_locale::tr("无法在此位置新建压缩文件夹").to_string(), false));
             cx.notify();
             return;
         }
@@ -4405,7 +4408,7 @@ impl FileExplorerApp {
             }
             Err(code) => {
                 self.action_message = Some((
-                    format!("无法新建压缩文件夹：{}", describe_error(code)),
+                    win_locale::tr_format!("无法新建压缩文件夹：{}", describe_error(code)),
                     false,
                 ));
                 cx.notify();
@@ -4415,7 +4418,7 @@ impl FileExplorerApp {
 
     fn begin_new_bitmap_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs[self.active].special.is_some() {
-            self.action_message = Some(("无法在此位置新建位图图像".to_string(), false));
+            self.action_message = Some((win_locale::tr("无法在此位置新建位图图像").to_string(), false));
             cx.notify();
             return;
         }
@@ -4433,7 +4436,7 @@ impl FileExplorerApp {
             }
             Err(code) => {
                 self.action_message =
-                    Some((format!("无法新建位图图像：{}", describe_error(code)), false));
+                    Some((win_locale::tr_format!("无法新建位图图像：{}", describe_error(code)), false));
                 cx.notify();
             }
         }
@@ -4441,7 +4444,7 @@ impl FileExplorerApp {
 
     fn begin_new_shortcut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.tabs[self.active].special.is_some() {
-            self.action_message = Some(("无法在此位置新建快捷方式".to_string(), false));
+            self.action_message = Some((win_locale::tr("无法在此位置新建快捷方式").to_string(), false));
             cx.notify();
             return;
         }
@@ -4450,7 +4453,7 @@ impl FileExplorerApp {
         let target = selected.clone().unwrap_or_else(|| parent.clone());
         let preferred = selected.as_ref().and_then(|path| {
             path.file_name()
-                .map(|name| format!("{} - 快捷方式", name.to_string_lossy()))
+                .map(|name| win_locale::tr_format!("{} - 快捷方式", name.to_string_lossy()))
         });
         match create_shortcut(&parent, &target, preferred.as_deref()) {
             Ok(path) => {
@@ -4465,7 +4468,7 @@ impl FileExplorerApp {
             }
             Err(code) => {
                 self.action_message =
-                    Some((format!("无法新建快捷方式：{}", describe_error(code)), false));
+                    Some((win_locale::tr_format!("无法新建快捷方式：{}", describe_error(code)), false));
                 cx.notify();
             }
         }
@@ -4596,19 +4599,19 @@ impl FileExplorerApp {
 
     fn undo_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(op) = self.undo_stack.pop() else {
-            self.action_message = Some(("没有可撤销的操作".to_string(), false));
+            self.action_message = Some((win_locale::tr("没有可撤销的操作").to_string(), false));
             cx.notify();
             return;
         };
         let label = op.label();
         if matches!(op, UndoOp::Unsupported { .. }) {
-            self.action_message = Some((format!("无法撤销{}操作", label), false));
+            self.action_message = Some((win_locale::tr_format!("无法撤销{}操作", label), false));
             window.focus(&self.focus_handle, cx);
             cx.notify();
             return;
         }
         if let UndoOp::Deleted { paths } = op {
-            self.action_message = Some(("正在撤销删除…".to_string(), true));
+            self.action_message = Some((win_locale::tr("正在撤销删除…").to_string(), true));
             cx.notify();
             window.focus(&self.focus_handle, cx);
             let paths_for_task = paths.clone();
@@ -4639,7 +4642,7 @@ impl FileExplorerApp {
                             app.push_redo(UndoOp::Deleted { paths });
                             app.reload(cx);
                             app.action_message =
-                                Some((format!("已撤销：删除（已还原 {} 个项目）", count), true));
+                                Some((win_locale::tr_format!("已撤销：删除（已还原 {} 个项目）", count), true));
                         }
                         Err((restored, code)) => {
                             if restored > 0 {
@@ -4649,7 +4652,7 @@ impl FileExplorerApp {
                             }
                             app.reload(cx);
                             app.action_message =
-                                Some((format!("无法撤销删除：{}", describe_error(code)), false));
+                                Some((win_locale::tr_format!("无法撤销删除：{}", describe_error(code)), false));
                         }
                     }
                     cx.notify();
@@ -4663,11 +4666,11 @@ impl FileExplorerApp {
             Ok(()) => {
                 self.push_redo(op);
                 self.reload(cx);
-                self.action_message = Some((format!("已撤销：{}", label), true));
+                self.action_message = Some((win_locale::tr_format!("已撤销：{}", label), true));
             }
             Err(code) => {
                 self.action_message = Some((
-                    format!("无法撤销{}：{}", label, describe_error(code)),
+                    win_locale::tr_format!("无法撤销{}：{}", label, describe_error(code)),
                     false,
                 ));
             }
@@ -4678,13 +4681,13 @@ impl FileExplorerApp {
 
     fn redo_last(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(op) = self.redo_stack.pop() else {
-            self.action_message = Some(("没有可重做的操作".to_string(), false));
+            self.action_message = Some((win_locale::tr("没有可重做的操作").to_string(), false));
             cx.notify();
             return;
         };
         let label = op.label();
         if matches!(op, UndoOp::Unsupported { .. }) {
-            self.action_message = Some((format!("无法重做{}操作", label), false));
+            self.action_message = Some((win_locale::tr_format!("无法重做{}操作", label), false));
             window.focus(&self.focus_handle, cx);
             cx.notify();
             return;
@@ -4693,11 +4696,11 @@ impl FileExplorerApp {
             Ok(()) => {
                 self.push_undo_keep_redo(op);
                 self.reload(cx);
-                self.action_message = Some((format!("已重做：{}", label), true));
+                self.action_message = Some((win_locale::tr_format!("已重做：{}", label), true));
             }
             Err(code) => {
                 self.action_message = Some((
-                    format!("无法重做{}：{}", label, describe_error(code)),
+                    win_locale::tr_format!("无法重做{}：{}", label, describe_error(code)),
                     false,
                 ));
             }
@@ -5076,7 +5079,7 @@ impl FileExplorerApp {
         if paths.is_empty() {
             return;
         }
-        let verb = if cut { "剪切" } else { "复制" };
+        let verb = if cut { win_locale::tr("剪切") } else { win_locale::tr("复制") };
         let system_ok = write_file_clipboard(&paths, cut).is_ok();
         let message = if paths.len() == 1 {
             let name = paths[0]
@@ -5084,14 +5087,14 @@ impl FileExplorerApp {
                 .map(|name| name.to_string_lossy().to_string())
                 .unwrap_or_else(|| paths[0].display().to_string());
             if system_ok {
-                format!("已{}到剪贴板：{}", verb, name)
+                win_locale::tr_format!("已{}到剪贴板：{}", verb, name)
             } else {
-                format!("已{}到应用内剪贴板：{}（系统剪贴板不可用）", verb, name)
+                win_locale::tr_format!("已{}到应用内剪贴板：{}（系统剪贴板不可用）", verb, name)
             }
         } else if system_ok {
-            format!("已{} {} 个项目到剪贴板", verb, paths.len())
+            win_locale::tr_format!("已{} {} 个项目到剪贴板", verb, paths.len())
         } else {
-            format!(
+            win_locale::tr_format!(
                 "已{} {} 个项目到应用内剪贴板（系统剪贴板不可用）",
                 verb,
                 paths.len()
@@ -5116,9 +5119,9 @@ impl FileExplorerApp {
         if self.operation.is_some() || self.recycle_op.is_some() {
             self.action_message = Some((
                 if self.recycle_op.is_some() {
-                    "回收站操作正在进行，请等待完成".to_string()
+                    win_locale::tr("回收站操作正在进行，请等待完成").to_string()
                 } else {
-                    "已有文件操作正在进行，请等待完成或取消".to_string()
+                    win_locale::tr("已有文件操作正在进行，请等待完成或取消").to_string()
                 },
                 false,
             ));
@@ -5277,9 +5280,9 @@ impl FileExplorerApp {
         if self.operation.is_some() || self.recycle_op.is_some() {
             self.action_message = Some((
                 if self.recycle_op.is_some() {
-                    "回收站操作正在进行，请等待完成".to_string()
+                    win_locale::tr("回收站操作正在进行，请等待完成").to_string()
                 } else {
-                    "已有文件操作正在进行，请等待完成或取消".to_string()
+                    win_locale::tr("已有文件操作正在进行，请等待完成或取消").to_string()
                 },
                 false,
             ));
@@ -5346,7 +5349,7 @@ impl FileExplorerApp {
             select_target,
         } = dialog;
         let Some(overwrite) = replace else {
-            self.action_message = Some(("已取消操作".to_string(), false));
+            self.action_message = Some((win_locale::tr("已取消操作").to_string(), false));
             window.focus(&self.focus_handle, cx);
             cx.notify();
             return;
@@ -5364,7 +5367,7 @@ impl FileExplorerApp {
                 .collect::<Vec<_>>()
         };
         if sources.is_empty() {
-            self.action_message = Some(("已跳过所有同名项目".to_string(), false));
+            self.action_message = Some((win_locale::tr("已跳过所有同名项目").to_string(), false));
             window.focus(&self.focus_handle, cx);
             cx.notify();
             return;
@@ -5390,7 +5393,7 @@ impl FileExplorerApp {
                     .cloned()
                     .collect();
                 if sources.is_empty() {
-                    self.action_message = Some(("没有可移到回收站的项目".to_string(), false));
+                    self.action_message = Some((win_locale::tr("没有可移到回收站的项目").to_string(), false));
                     cx.notify();
                     return;
                 }
@@ -5410,10 +5413,10 @@ impl FileExplorerApp {
                 self.reload(cx);
                 self.refresh_inactive_tabs(cx);
                 self.action_message = Some(if deleted > 0 && failed == 0 {
-                    (format!("已移到回收站 {deleted} 个项目"), true)
+                    (win_locale::tr_format!("已移到回收站 {deleted} 个项目"), true)
                 } else if deleted > 0 {
                     (
-                        format!(
+                        win_locale::tr_format!(
                             "已移到回收站 {deleted} 个项目，{failed} 个失败：{}",
                             describe_error(last_error)
                         ),
@@ -5421,14 +5424,14 @@ impl FileExplorerApp {
                     )
                 } else {
                     (
-                        format!("移到回收站失败：{}", describe_error(last_error)),
+                        win_locale::tr_format!("移到回收站失败：{}", describe_error(last_error)),
                         false,
                     )
                 });
                 cx.notify();
                 return;
             }
-            self.action_message = Some(("无法将项目放入此位置".to_string(), false));
+            self.action_message = Some((win_locale::tr("无法将项目放入此位置").to_string(), false));
             cx.notify();
             return;
         }
@@ -5438,7 +5441,7 @@ impl FileExplorerApp {
         }
         let dest = self.active_path();
         if sources.iter().all(|p| p.parent() == Some(dest.as_path())) {
-            self.action_message = Some(("这些项目已在该文件夹中".to_string(), false));
+            self.action_message = Some((win_locale::tr("这些项目已在该文件夹中").to_string(), false));
             cx.notify();
             return;
         }
@@ -5526,17 +5529,17 @@ impl FileExplorerApp {
         let verb = op.kind.verb();
         let ok = errors.is_empty() && !cancelled;
         let message = if cancelled {
-            format!("已取消{}操作，已完成 {} 个项目", verb, moved_count)
+            win_locale::tr_format!("已取消{}操作，已完成 {} 个项目", verb, moved_count)
         } else if moved_count == 0 {
             let code = errors.first().copied().unwrap_or(1);
-            format!("无法{}：{}", verb, describe_error(code))
+            win_locale::tr_format!("无法{}：{}", verb, describe_error(code))
         } else if let Some(target) = &op.select_target {
             let target_name = target
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_else(|| target.display().to_string());
             if let Some(code) = errors.first() {
-                format!(
+                win_locale::tr_format!(
                     "已{} {} 个项目到“{}”，部分失败：{}",
                     verb,
                     moved_count,
@@ -5544,23 +5547,23 @@ impl FileExplorerApp {
                     describe_error(*code)
                 )
             } else {
-                format!("已{} {} 个项目到“{}”", verb, moved_count, target_name)
+                win_locale::tr_format!("已{} {} 个项目到“{}”", verb, moved_count, target_name)
             }
         } else if moved_count == 1 {
             let name = results[0]
                 .file_name()
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
-            format!("已{}：{}", verb, name)
+            win_locale::tr_format!("已{}：{}", verb, name)
         } else if let Some(code) = errors.first() {
-            format!(
+            win_locale::tr_format!(
                 "已{} {} 个项目，部分失败：{}",
                 verb,
                 moved_count,
                 describe_error(*code)
             )
         } else {
-            format!("已{} {} 个项目", verb, moved_count)
+            win_locale::tr_format!("已{} {} 个项目", verb, moved_count)
         };
         self.action_message = Some((message, ok));
         self.pending = PendingOp::None;
@@ -5579,9 +5582,9 @@ impl FileExplorerApp {
         if self.operation.is_some() || self.recycle_op.is_some() {
             self.action_message = Some((
                 if self.recycle_op.is_some() {
-                    "回收站操作正在进行，请等待完成".to_string()
+                    win_locale::tr("回收站操作正在进行，请等待完成").to_string()
                 } else {
-                    "已有文件操作正在进行，请等待完成或取消".to_string()
+                    win_locale::tr("已有文件操作正在进行，请等待完成或取消").to_string()
                 },
                 false,
             ));
@@ -5589,7 +5592,7 @@ impl FileExplorerApp {
             return;
         }
         if self.tabs[self.active].special.is_some() {
-            self.action_message = Some(("无法在此位置粘贴项目".to_string(), false));
+            self.action_message = Some((win_locale::tr("无法在此位置粘贴项目").to_string(), false));
             cx.notify();
             return;
         }
@@ -5602,14 +5605,14 @@ impl FileExplorerApp {
             Ok(None) => match self.clipboard.clone() {
                 Some((mode, paths)) if !paths.is_empty() => (paths, mode == ClipMode::Cut),
                 _ => {
-                    self.action_message = Some(("剪贴板中没有可粘贴的文件".to_string(), false));
+                    self.action_message = Some((win_locale::tr("剪贴板中没有可粘贴的文件").to_string(), false));
                     cx.notify();
                     return;
                 }
             },
             Err(code) => {
                 self.action_message = Some((
-                    format!("无法读取系统剪贴板：{}", describe_error(code)),
+                    win_locale::tr_format!("无法读取系统剪贴板：{}", describe_error(code)),
                     false,
                 ));
                 cx.notify();
@@ -5639,7 +5642,7 @@ impl FileExplorerApp {
     /// in-app recycle-bin path and undo history with the Delete key.
     fn begin_delete_paths(&mut self, paths: Vec<PathBuf>, permanent: bool, cx: &mut Context<Self>) {
         if self.recycle_op.is_some() {
-            self.action_message = Some(("回收站操作正在进行，请等待完成".to_string(), false));
+            self.action_message = Some((win_locale::tr("回收站操作正在进行，请等待完成").to_string(), false));
             cx.notify();
             return;
         }
@@ -5657,7 +5660,7 @@ impl FileExplorerApp {
                 self.delete_prompt = Some(DeletePrompt::Recycle(paths));
             }
             Some(_) => {
-                self.action_message = Some(("无法在此位置删除项目".to_string(), false));
+                self.action_message = Some((win_locale::tr("无法在此位置删除项目").to_string(), false));
                 cx.notify();
                 return;
             }
@@ -5756,11 +5759,11 @@ impl FileExplorerApp {
                         let tab = &mut self.tabs[self.active];
                         tab.selected = vec![new_path.clone()];
                         tab.anchor = Some(new_path);
-                        self.finish_action(format!("已重命名：{}", name), true, window, cx);
+                        self.finish_action(win_locale::tr_format!("已重命名：{}", name), true, window, cx);
                     }
                     Err(code) => {
                         self.action_message =
-                            Some((format!("无法重命名：{}", describe_error(code)), false));
+                            Some((win_locale::tr_format!("无法重命名：{}", describe_error(code)), false));
                         cx.notify();
                     }
                 }
@@ -5795,7 +5798,7 @@ impl FileExplorerApp {
                 .cloned()
                 .unwrap_or_else(|| (paths[0].clone(), 1));
             self.pending = PendingOp::None;
-            self.action_message = Some((format!("无法删除：{}", describe_error(code)), false));
+            self.action_message = Some((win_locale::tr_format!("无法删除：{}", describe_error(code)), false));
             cx.notify();
             return;
         }
@@ -5821,14 +5824,14 @@ impl FileExplorerApp {
                     .file_name()
                     .map(|name| name.to_string_lossy().to_string())
                     .unwrap_or_else(|| deleted[0].display().to_string());
-                format!("已移到回收站：{}", name)
+                win_locale::tr_format!("已移到回收站：{}", name)
             } else {
-                format!("已移动 {} 个项目到回收站", deleted.len())
+                win_locale::tr_format!("已移动 {} 个项目到回收站", deleted.len())
             };
             self.finish_action(message, true, window, cx);
         } else {
             let (_, code) = &failed[0];
-            let message = format!(
+            let message = win_locale::tr_format!(
                 "已移动 {} 个项目到回收站，{} 个失败：{}",
                 deleted.len(),
                 failed.len(),
@@ -5866,7 +5869,7 @@ impl FileExplorerApp {
                 .cloned()
                 .unwrap_or_else(|| (paths[0].clone(), 1));
             self.pending = PendingOp::None;
-            self.action_message = Some((format!("无法永久删除：{}", describe_error(code)), false));
+            self.action_message = Some((win_locale::tr_format!("无法永久删除：{}", describe_error(code)), false));
             window.focus(&self.focus_handle, cx);
             cx.notify();
             return;
@@ -5882,7 +5885,7 @@ impl FileExplorerApp {
             self.clipboard = None;
         }
         self.push_undo(UndoOp::Unsupported {
-            label: "永久删除"
+            label: win_locale::tr("永久删除"),
         });
         self.reload(cx);
         let message = if failed.is_empty() {
@@ -5891,12 +5894,12 @@ impl FileExplorerApp {
                     .file_name()
                     .map(|name| name.to_string_lossy().to_string())
                     .unwrap_or_else(|| deleted[0].display().to_string());
-                format!("已永久删除：{}", name)
+                win_locale::tr_format!("已永久删除：{}", name)
             } else {
-                format!("已永久删除 {} 个项目", deleted.len())
+                win_locale::tr_format!("已永久删除 {} 个项目", deleted.len())
             }
         } else {
-            format!(
+            win_locale::tr_format!(
                 "已永久删除 {} 个项目，{} 个失败：{}",
                 deleted.len(),
                 failed.len(),
@@ -5918,7 +5921,7 @@ impl FileExplorerApp {
             return;
         }
         if self.recycle_op.is_some() {
-            self.action_message = Some(("回收站操作正在进行，请等待完成".to_string(), false));
+            self.action_message = Some((win_locale::tr("回收站操作正在进行，请等待完成").to_string(), false));
             cx.notify();
             return;
         }
@@ -5950,7 +5953,7 @@ impl FileExplorerApp {
 
     fn restore_selected_recycle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.recycle_op.is_some() {
-            self.action_message = Some(("回收站操作正在进行，请等待完成".to_string(), false));
+            self.action_message = Some((win_locale::tr("回收站操作正在进行，请等待完成").to_string(), false));
             cx.notify();
             return;
         }
@@ -5990,7 +5993,7 @@ impl FileExplorerApp {
         }
         if self.recycle_op.is_some() {
             self.delete_prompt = None;
-            self.action_message = Some(("回收站操作正在进行，请等待完成".to_string(), false));
+            self.action_message = Some((win_locale::tr("回收站操作正在进行，请等待完成").to_string(), false));
             cx.notify();
             return;
         }
@@ -6008,9 +6011,9 @@ impl FileExplorerApp {
         if self.recycle_op.is_some() || self.operation.is_some() {
             self.action_message = Some((
                 if self.recycle_op.is_some() {
-                    "回收站操作正在进行，请等待完成".to_string()
+                    win_locale::tr("回收站操作正在进行，请等待完成").to_string()
                 } else {
-                    "文件操作正在进行，请等待完成或取消".to_string()
+                    win_locale::tr("文件操作正在进行，请等待完成或取消").to_string()
                 },
                 false,
             ));
@@ -6114,29 +6117,29 @@ impl FileExplorerApp {
             self.reload(cx);
         }
         let (message, success) = match (op.kind, result) {
-            (RecycleOpKind::Empty, Ok(())) => ("回收站已清空".to_string(), true),
+            (RecycleOpKind::Empty, Ok(())) => (win_locale::tr("回收站已清空").to_string(), true),
             (RecycleOpKind::Empty, Err(code)) => {
-                (format!("清空回收站失败：{}", describe_error(code)), false)
+                (win_locale::tr_format!("清空回收站失败：{}", describe_error(code)), false)
             }
             (RecycleOpKind::Delete, Ok(())) => {
                 if total == 1 {
                     (
-                        format!(
+                        win_locale::tr_format!(
                             "已永久删除：{}",
-                            op.single_name.unwrap_or_else(|| "所选项目".to_string())
+                            op.single_name.unwrap_or_else(|| win_locale::tr("所选项目").to_string())
                         ),
                         true,
                     )
                 } else {
-                    (format!("已永久删除 {succeeded} 个项目"), true)
+                    (win_locale::tr_format!("已永久删除 {succeeded} 个项目"), true)
                 }
             }
             (RecycleOpKind::Delete, Err(code)) => {
                 if succeeded == 0 {
-                    (format!("无法永久删除：{}", describe_error(code)), false)
+                    (win_locale::tr_format!("无法永久删除：{}", describe_error(code)), false)
                 } else {
                     (
-                        format!(
+                        win_locale::tr_format!(
                             "已永久删除 {succeeded} 个项目，{failed} 个失败：{}",
                             describe_error(code)
                         ),
@@ -6147,22 +6150,22 @@ impl FileExplorerApp {
             (RecycleOpKind::Restore, Ok(())) => {
                 if total == 1 {
                     (
-                        format!(
+                        win_locale::tr_format!(
                             "已还原到原位置：{}",
-                            op.single_name.unwrap_or_else(|| "所选项目".to_string())
+                            op.single_name.unwrap_or_else(|| win_locale::tr("所选项目").to_string())
                         ),
                         true,
                     )
                 } else {
-                    (format!("已还原 {succeeded} 个项目到原位置"), true)
+                    (win_locale::tr_format!("已还原 {succeeded} 个项目到原位置"), true)
                 }
             }
             (RecycleOpKind::Restore, Err(code)) => {
                 if succeeded == 0 {
-                    (format!("还原失败：{}", describe_error(code)), false)
+                    (win_locale::tr_format!("还原失败：{}", describe_error(code)), false)
                 } else {
                     (
-                        format!(
+                        win_locale::tr_format!(
                             "已还原 {succeeded} 个项目，{failed} 个失败：{}",
                             describe_error(code)
                         ),
@@ -6595,7 +6598,7 @@ impl FileExplorerApp {
                         cx.notify();
                     })
                     .child(svg_icon(IC_DELETE, 15., p.warning))
-                    .child("清空回收站"),
+                    .child(win_locale::tr("清空回收站")),
                 )
                 .child(div().w(px(8.)).flex_shrink_0())
                 .child(
@@ -6608,14 +6611,14 @@ impl FileExplorerApp {
                         },
                     )
                     .child(svg_icon(IC_RESTORE, 15., p.text))
-                    .child("还原选定的项目"),
+                    .child(win_locale::tr("还原选定的项目")),
                 )
                 .child(
                     cmd_style("cmd-delete-recycle", has_selection, cx, |this, _, cx| {
                         this.begin_delete(cx);
                     })
                     .child(svg_icon(IC_DELETE, 15., p.warning))
-                    .child("永久删除"),
+                    .child(win_locale::tr("永久删除")),
                 )
                 .into_any_element();
         }
@@ -6678,7 +6681,7 @@ impl FileExplorerApp {
                     .when(!new_enabled, |d| d.opacity(0.45))
                     .mr(px(2.))
                     .child(div().pt(px(4.)).child(new_icon))
-                    .child(div().pt(px(4.)).pl(px(3.)).text_size(px(12.)).child("新建"))
+                    .child(div().pt(px(4.)).pl(px(3.)).text_size(px(12.)).child(win_locale::t("新建", "New")))
                     .child(div().ml(px(-2.)).child(self.command_chevron(chev_color))),
             )
             .child(self.command_bar_separator())
@@ -6774,7 +6777,7 @@ impl FileExplorerApp {
                         p.text,
                         cmd_accent,
                     )))
-                    .child(div().pt(px(4.)).pl(px(4.)).text_size(px(12.)).child("排序"))
+                    .child(div().pt(px(4.)).pl(px(4.)).text_size(px(12.)).child(win_locale::t("排序", "Sort")))
                     .child(self.command_chevron(chev_color)),
             )
             .child(
@@ -6795,7 +6798,7 @@ impl FileExplorerApp {
                             .pt(px(4.))
                             .child(svg_icon(IC_CMD_VIEW_LINES, 16., p.text)),
                     )
-                    .child(div().pt(px(4.)).text_size(px(12.)).child("查看"))
+                    .child(div().pt(px(4.)).text_size(px(12.)).child(win_locale::t("查看", "View")))
                     .child(div().ml(px(-3.)).child(self.command_chevron(chev_color))),
             )
             .child(self.command_bar_separator())
@@ -6828,7 +6831,7 @@ impl FileExplorerApp {
                         p.text,
                         cmd_accent,
                     )))
-                    .child(div().pt(px(4.)).text_size(px(12.)).child("详细信息")),
+                    .child(div().pt(px(4.)).text_size(px(12.)).child(win_locale::t("详细信息", "Details"))),
             )
             .into_any_element()
     }
@@ -6863,7 +6866,7 @@ impl FileExplorerApp {
             } else {
                 0.0
             };
-            let mut label = format!(
+            let mut label = win_locale::tr_format!(
                 "正在{} {} 个项目（已完成 {}）",
                 op.kind.verb(),
                 items_total.max(1),
@@ -6881,7 +6884,7 @@ impl FileExplorerApp {
             }
             let elapsed = op.started.elapsed().as_secs();
             if elapsed > 0 {
-                label.push_str(&format!(" · {} 秒", elapsed));
+                label.push_str(&win_locale::tr_format!(" · {} 秒", elapsed));
             }
             let cancel_requested = op.cancel.load(Ordering::Relaxed);
             return h_flex()
@@ -6923,9 +6926,9 @@ impl FileExplorerApp {
                         .compact()
                         .ghost()
                         .label(if cancel_requested {
-                            "正在取消…"
+                            win_locale::tr("正在取消…")
                         } else {
-                            "取消"
+                            win_locale::tr("取消")
                         })
                         .disabled(cancel_requested)
                         .on_click(cx.listener(|this, _, _, cx| this.cancel_operation(cx))),
@@ -6950,7 +6953,7 @@ impl FileExplorerApp {
             None => {
                 let mut items: Vec<(String, PathBuf, Option<SpecialView>)> = Vec::new();
                 items.push((
-                    "此电脑".to_string(),
+                    win_locale::tr("此电脑").to_string(),
                     PathBuf::new(),
                     Some(SpecialView::ThisPc),
                 ));
@@ -7068,7 +7071,7 @@ impl FileExplorerApp {
                 .bordered(false)
                 .focus_bordered(false)
                 .w_full()
-                .aria_label("地址")
+                .aria_label(win_locale::tr("地址"))
                 .into_any_element()
         } else {
             h_flex()
@@ -7164,7 +7167,7 @@ impl FileExplorerApp {
                         .rounded(px(4.))
                         .bg(p.card)
                         .cleanable(true)
-                        .aria_label("搜索当前文件夹")
+                        .aria_label(win_locale::tr("搜索当前文件夹"))
                         .suffix(fluent_icon('\u{E721}', 16., p.text)),
                 ),
             )
@@ -7210,7 +7213,7 @@ impl FileExplorerApp {
                     .py(px(4.))
                     .text_xs()
                     .text_color(rgb(p.text_muted))
-                    .child("历史记录"),
+                    .child(win_locale::tr("历史记录")),
             );
         if entries.is_empty() {
             panel = panel.child(
@@ -7219,7 +7222,7 @@ impl FileExplorerApp {
                     .py(px(4.))
                     .text_sm()
                     .text_color(rgb(p.text_muted))
-                    .child("暂无历史记录"),
+                    .child(win_locale::tr("暂无历史记录")),
             );
         } else {
             for (index, (entry, label, current)) in entries.into_iter().enumerate() {
@@ -7542,7 +7545,7 @@ impl FileExplorerApp {
         if self.nav_show_home {
             nav = nav.child(self.render_special_nav_item(
                 ("home-view", 0usize),
-                "主文件夹",
+                win_locale::t("主文件夹", "Home"),
                 "shell:::{F874310E-B6B7-47DC-BC84-B9E6B38F5903}",
                 active_special == Some(SpecialView::Home),
                 SpecialView::Home,
@@ -7552,7 +7555,7 @@ impl FileExplorerApp {
         if self.nav_show_gallery {
             nav = nav.child(self.render_special_nav_item(
                 ("gallery-view", 0usize),
-                "图库",
+                win_locale::t("图库", "Gallery"),
                 "shell:::{E88865EA-0E1C-4E20-9AA6-EDCD0212C87C}",
                 active_special == Some(SpecialView::Gallery),
                 SpecialView::Gallery,
@@ -7687,7 +7690,7 @@ impl FileExplorerApp {
                         .flex_1()
                         .truncate()
                         .text_size(px(12.))
-                        .child("此电脑"),
+                        .child(win_locale::t("此电脑", "This PC")),
                 ),
         );
         if self.this_pc_expanded {
@@ -7776,7 +7779,7 @@ impl FileExplorerApp {
                         .flex_1()
                         .truncate()
                         .text_size(px(12.))
-                        .child("网络"),
+                        .child(win_locale::t("网络", "Network")),
                 ),
         );
 
@@ -8175,9 +8178,9 @@ impl FileExplorerApp {
                     .text_size(px(12.))
                     .text_color(rgb(p.text_muted))
                     .child(if tab.filter.trim().is_empty() {
-                        "最近没有可显示的文件"
+                        win_locale::tr("最近没有可显示的文件")
                     } else {
-                        "没有与搜索匹配的项目"
+                        win_locale::tr("没有与搜索匹配的项目")
                     }),
             );
         } else {
@@ -8203,7 +8206,7 @@ impl FileExplorerApp {
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             if let Err(code) = win_sysinfo::open_path(&path) {
                                 this.action_message =
-                                    Some((format!("无法打开：{}", describe_error(code)), false));
+                                    Some((win_locale::tr_format!("无法打开：{}", describe_error(code)), false));
                                 cx.notify();
                             }
                         }))
@@ -8260,7 +8263,7 @@ impl FileExplorerApp {
                 div()
                     .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("快速访问"),
+                    .child(win_locale::tr("快速访问")),
             )
             .child(cards)
             .child(
@@ -8268,7 +8271,7 @@ impl FileExplorerApp {
                     .mt(px(8.))
                     .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("最近"),
+                    .child(win_locale::tr("最近")),
             )
             .child(recent_list)
             .into_any_element()
@@ -8287,9 +8290,9 @@ impl FileExplorerApp {
                 .text_size(px(12.5))
                 .text_color(rgb(p.text_muted))
                 .child(if tab.filter.trim().is_empty() {
-                    "图库中还没有图片"
+                    win_locale::tr("图库中还没有图片")
                 } else {
-                    "没有与搜索匹配的图片"
+                    win_locale::tr("没有与搜索匹配的图片")
                 })
                 .into_any_element();
         }
@@ -8315,7 +8318,7 @@ impl FileExplorerApp {
                             this.navigate_to(path.clone(), true, cx);
                         } else if let Err(code) = win_sysinfo::open_path(&path) {
                             this.action_message =
-                                Some((format!("无法打开：{}", describe_error(code)), false));
+                                Some((win_locale::tr_format!("无法打开：{}", describe_error(code)), false));
                             cx.notify();
                         }
                     }))
@@ -8364,7 +8367,7 @@ impl FileExplorerApp {
                 div()
                     .text_size(px(15.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(format!(
+                    .child(win_locale::tr_format!(
                         "图库 · {} 张图片",
                         self.tabs[self.active].entries.len()
                     )),
@@ -8436,13 +8439,13 @@ impl FileExplorerApp {
             0.0
         };
         let capacity_text = if total > 0 {
-            format!(
+            win_locale::tr_format!(
                 "{} 可用，共 {}",
                 Self::format_capacity_short(free),
                 Self::format_capacity_short(total)
             )
         } else {
-            "容量不可用".to_string()
+            win_locale::tr("容量不可用").to_string()
         };
         let (track_color, border_color, fill_color) = match p.variant {
             ThemeVariant::Dark => (rgb(0xe6e6e6), rgb(0xbcbcbc), rgb(0x0070cb)),
@@ -8549,7 +8552,7 @@ impl FileExplorerApp {
                     div()
                         .text_sm()
                         .text_color(rgb(p.text_muted))
-                        .child("没有与搜索匹配的项目"),
+                        .child(win_locale::tr("没有与搜索匹配的项目")),
                 )
                 .into_any_element();
         }
@@ -8579,7 +8582,7 @@ impl FileExplorerApp {
         if !drives.is_empty() || filter.is_empty() {
             list = list.child(self.render_this_pc_group_header(
                 "thispc-group-drives",
-                "设备和驱动器".to_string(),
+                win_locale::tr("设备和驱动器").to_string(),
                 self.this_pc_drives_collapsed,
                 cx,
             ));
@@ -8607,7 +8610,7 @@ impl FileExplorerApp {
                 div()
                     .text_size(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child("详细信息"),
+                    .child(win_locale::tr("详细信息")),
             )
             .child(
                 div()
@@ -8654,7 +8657,7 @@ impl FileExplorerApp {
                 .filter(|parent| !parent.as_os_str().is_empty())
                 .map(|parent| parent.display().to_string())
                 .unwrap_or_else(|| entry.path.display().to_string());
-            let size_text = if entry.is_dir && entry.type_label == "文件夹" {
+            let size_text = if entry.is_dir {
                 "—".to_string()
             } else {
                 format_size(entry.size)
@@ -8692,10 +8695,10 @@ impl FileExplorerApp {
                     v_flex()
                         .w_full()
                         .gap(px(10.))
-                        .child(field("类型", entry.type_label.clone(), p))
-                        .child(field("位置", location, p))
-                        .child(field("大小", size_text, p))
-                        .child(field("修改日期", modified_text, p)),
+                        .child(field(win_locale::tr("类型"), entry.type_label.clone(), p))
+                        .child(field(win_locale::tr("位置"), location, p))
+                        .child(field(win_locale::tr("大小"), size_text, p))
+                        .child(field(win_locale::tr("修改日期"), modified_text, p)),
                 )
                 .into_any_element()
         } else {
@@ -8709,7 +8712,7 @@ impl FileExplorerApp {
                     div()
                         .text_size(px(12.5))
                         .text_color(rgb(p.text_muted))
-                        .child("选择项目以查看详细信息"),
+                        .child(win_locale::tr("选择项目以查看详细信息")),
                 )
                 .into_any_element()
         };
@@ -8764,7 +8767,7 @@ impl FileExplorerApp {
                     }),
                 )
                 .child(self.render_header_cell(
-                    "名称",
+                    win_locale::tr("名称"),
                     SortKey::Name,
                     // Header has 14px more left padding than a file row
                     // (30 vs 16), so trim that from the first cell to keep
@@ -8783,7 +8786,7 @@ impl FileExplorerApp {
                         .flex_shrink_0()
                         .text_size(px(12.))
                         .text_color(rgb(p.text))
-                        .child("原位置")
+                        .child(win_locale::tr("原位置"))
                         .child(
                             div()
                                 .absolute()
@@ -8806,9 +8809,9 @@ impl FileExplorerApp {
             if self.show_col_modified {
                 header = header.child(self.render_header_cell(
                     if in_recycle {
-                        "删除日期"
+                        win_locale::tr("删除日期")
                     } else {
-                        "修改日期"
+                        win_locale::tr("修改日期")
                     },
                     SortKey::Modified,
                     self.scaled_col_width(0),
@@ -8820,7 +8823,7 @@ impl FileExplorerApp {
             }
             if self.show_col_type {
                 header = header.child(self.render_header_cell(
-                    "类型",
+                    win_locale::tr("类型"),
                     SortKey::Type,
                     self.scaled_col_width(1),
                     false,
@@ -8832,9 +8835,9 @@ impl FileExplorerApp {
             if self.show_col_size {
                 header = header.child(self.render_header_cell(
                     if tab.special == Some(SpecialView::ThisPc) {
-                        "可用空间"
+                        win_locale::tr("可用空间")
                     } else {
-                        "大小"
+                        win_locale::tr("大小")
                     },
                     SortKey::Size,
                     self.scaled_col_width(2),
@@ -8853,8 +8856,8 @@ impl FileExplorerApp {
                 .items_center()
                 .justify_center()
                 .gap_1()
-                .child(div().text_sm().child("无法访问此文件夹"))
-                .child(div().text_xs().text_color(rgb(p.text_muted)).child(format!(
+                .child(div().text_sm().child(win_locale::tr("无法访问此文件夹")))
+                .child(div().text_xs().text_color(rgb(p.text_muted)).child(win_locale::tr_format!(
                     "Win32 错误 {} · {}",
                     code,
                     tab.path.display()
@@ -8879,15 +8882,15 @@ impl FileExplorerApp {
                         .text_sm()
                         .text_color(rgb(p.text_muted))
                         .child(if self.searching {
-                            "正在搜索子文件夹…"
+                            win_locale::tr("正在搜索子文件夹…")
                         } else if self.special_loading || self.searching {
-                            "正在加载…"
+                            win_locale::tr("正在加载…")
                         } else if let Some(view) = tab.special {
                             view.empty_message()
                         } else if tab.filter.is_empty() {
-                            "此文件夹为空"
+                            win_locale::tr("此文件夹为空")
                         } else {
-                            "没有与搜索匹配的项目"
+                            win_locale::tr("没有与搜索匹配的项目")
                         }),
                 )
                 .on_mouse_down(
@@ -9366,7 +9369,7 @@ impl FileExplorerApp {
                                 Input::new(&self.action_input)
                                     .small()
                                     .cleanable(false)
-                                    .aria_label("重命名"),
+                                    .aria_label(win_locale::tr("重命名")),
                             )
                             .into_any_element()
                     } else {
@@ -9559,7 +9562,7 @@ impl FileExplorerApp {
                         Input::new(&self.action_input)
                             .small()
                             .cleanable(false)
-                            .aria_label("重命名"),
+                            .aria_label(win_locale::tr("重命名")),
                     )
                     .into_any_element()
             } else {
@@ -9646,7 +9649,7 @@ impl FileExplorerApp {
             *mode == ClipMode::Cut && paths.iter().any(|item| item == &entry.path)
         });
         let meta_text = if entry.is_dir {
-            "文件夹".to_string()
+            win_locale::tr("文件夹").to_string()
         } else {
             format!("{} · {}", entry.type_label, format_size(entry.size))
         };
@@ -9734,7 +9737,7 @@ impl FileExplorerApp {
                                 Input::new(&self.action_input)
                                     .small()
                                     .cleanable(false)
-                                    .aria_label("重命名"),
+                                    .aria_label(win_locale::tr("重命名")),
                             )
                             .into_any_element()
                     } else {
@@ -9774,7 +9777,7 @@ impl FileExplorerApp {
                                     Input::new(&self.action_input)
                                         .small()
                                         .cleanable(false)
-                                        .aria_label("重命名"),
+                                        .aria_label(win_locale::tr("重命名")),
                                 )
                                 .into_any_element()
                         } else {
@@ -9923,18 +9926,18 @@ impl FileExplorerApp {
         match menu.kind {
             ContextMenuKind::Header => {
                 let modified_label = if in_recycle {
-                    "删除日期"
+                    win_locale::tr("删除日期")
                 } else {
-                    "修改日期"
+                    win_locale::tr("修改日期")
                 };
                 let size_label = if special == Some(SpecialView::ThisPc) {
-                    "可用空间"
+                    win_locale::tr("可用空间")
                 } else {
-                    "大小"
+                    win_locale::tr("大小")
                 };
                 panel = panel.child(self.column_toggle_item(
                     "menu-col-name",
-                    "名称",
+                    win_locale::tr("名称"),
                     true,
                     false,
                     ColumnToggle::Modified,
@@ -9943,7 +9946,7 @@ impl FileExplorerApp {
                 if in_recycle {
                     panel = panel.child(self.column_toggle_item(
                         "menu-col-origin",
-                        "原位置",
+                        win_locale::tr("原位置"),
                         self.show_col_origin,
                         true,
                         ColumnToggle::Origin,
@@ -9961,7 +9964,7 @@ impl FileExplorerApp {
                     ))
                     .child(self.column_toggle_item(
                         "menu-col-type",
-                        "类型",
+                        win_locale::tr("类型"),
                         self.show_col_type,
                         true,
                         ColumnToggle::Type,
@@ -9978,7 +9981,7 @@ impl FileExplorerApp {
                     .child(separator())
                     .child(self.context_menu_item(
                         "menu-autofit-columns",
-                        "自动调整所有列宽",
+                        win_locale::tr("自动调整所有列宽"),
                         "",
                         true,
                         MenuAction::AutoFitColumns,
@@ -9986,7 +9989,7 @@ impl FileExplorerApp {
                     ))
                     .child(self.context_menu_item(
                         "menu-reset-columns",
-                        "重置列宽",
+                        win_locale::tr("重置列宽"),
                         "",
                         true,
                         MenuAction::ResetColumns,
@@ -9995,7 +9998,7 @@ impl FileExplorerApp {
                     .child(separator())
                     .child(self.context_menu_item(
                         "menu-header-sort-name",
-                        "名称",
+                        win_locale::tr("名称"),
                         "",
                         true,
                         MenuAction::SortBy(SortKey::Name),
@@ -10011,7 +10014,7 @@ impl FileExplorerApp {
                     ))
                     .child(self.context_menu_item(
                         "menu-header-sort-type",
-                        "类型",
+                        win_locale::tr("类型"),
                         "",
                         true,
                         MenuAction::SortBy(SortKey::Type),
@@ -10028,7 +10031,7 @@ impl FileExplorerApp {
                     .child(separator())
                     .child(self.context_menu_item(
                         "menu-header-sort-asc",
-                        "递增",
+                        win_locale::tr("递增"),
                         "",
                         self.sort_ascending,
                         MenuAction::SortDirection(true),
@@ -10036,7 +10039,7 @@ impl FileExplorerApp {
                     ))
                     .child(self.context_menu_item(
                         "menu-header-sort-desc",
-                        "递减",
+                        win_locale::tr("递减"),
                         "",
                         !self.sort_ascending,
                         MenuAction::SortDirection(false),
@@ -10047,7 +10050,7 @@ impl FileExplorerApp {
                 panel = panel
                     .child(self.context_menu_item(
                         "menu-restore-recycle",
-                        "还原",
+                        win_locale::tr("还原"),
                         "",
                         has_selection,
                         MenuAction::RestoreRecycle,
@@ -10056,7 +10059,7 @@ impl FileExplorerApp {
                     .child(separator())
                     .child(self.context_menu_item(
                         "menu-delete-recycle",
-                        "删除",
+                        win_locale::tr("删除"),
                         "Delete",
                         has_selection,
                         MenuAction::Delete,
@@ -10067,7 +10070,7 @@ impl FileExplorerApp {
                 panel = panel
                     .child(self.context_menu_item(
                         "menu-empty-recycle",
-                        "清空回收站",
+                        win_locale::tr("清空回收站"),
                         "",
                         has_entries,
                         MenuAction::EmptyRecycleBin,
@@ -10076,7 +10079,7 @@ impl FileExplorerApp {
                     .child(separator())
                     .child(self.context_menu_item(
                         "menu-refresh-recycle",
-                        "刷新",
+                        win_locale::tr("刷新"),
                         "F5",
                         true,
                         MenuAction::Refresh,
@@ -10087,7 +10090,7 @@ impl FileExplorerApp {
                 panel = panel
                     .child(self.context_menu_item(
                         "menu-open",
-                        "打开",
+                        win_locale::tr("打开"),
                         "",
                         has_selection,
                         MenuAction::Open,
@@ -10096,7 +10099,7 @@ impl FileExplorerApp {
                     .child(separator())
                     .child(self.context_menu_item(
                         "menu-cut",
-                        "剪切",
+                        win_locale::tr("剪切"),
                         "Ctrl+X",
                         editable_selection,
                         MenuAction::Cut,
@@ -10104,7 +10107,7 @@ impl FileExplorerApp {
                     ))
                     .child(self.context_menu_item(
                         "menu-copy",
-                        "复制",
+                        win_locale::tr("复制"),
                         "Ctrl+C",
                         editable_selection,
                         MenuAction::Copy,
@@ -10112,7 +10115,7 @@ impl FileExplorerApp {
                     ))
                     .child(self.context_menu_item(
                         "menu-paste",
-                        "粘贴",
+                        win_locale::tr("粘贴"),
                         "Ctrl+V",
                         has_clipboard,
                         MenuAction::Paste,
@@ -10121,7 +10124,7 @@ impl FileExplorerApp {
                     .child(separator())
                     .child(self.context_menu_item(
                         "menu-rename",
-                        "重命名",
+                        win_locale::tr("重命名"),
                         "F2",
                         editable_selection,
                         MenuAction::Rename,
@@ -10129,7 +10132,7 @@ impl FileExplorerApp {
                     ))
                     .child(self.context_menu_item(
                         "menu-delete",
-                        "删除",
+                        win_locale::tr("删除"),
                         "Delete",
                         editable_selection,
                         MenuAction::Delete,
@@ -10138,7 +10141,7 @@ impl FileExplorerApp {
                     .child(separator())
                     .child(self.context_menu_item(
                         "menu-properties",
-                        "属性",
+                        win_locale::tr("属性"),
                         "Alt+Enter",
                         has_selection,
                         MenuAction::Properties,
@@ -10147,7 +10150,7 @@ impl FileExplorerApp {
                     .child(separator())
                     .child(self.context_menu_item(
                         "menu-shell-more",
-                        "显示更多选项",
+                        win_locale::tr("显示更多选项"),
                         "",
                         has_selection,
                         MenuAction::ShellMore,
@@ -10158,7 +10161,7 @@ impl FileExplorerApp {
                 panel = panel
                     .child(self.context_menu_item(
                         "menu-new-folder",
-                        "新建文件夹",
+                        win_locale::tr("新建文件夹"),
                         "",
                         can_edit,
                         MenuAction::NewFolder,
@@ -10166,7 +10169,7 @@ impl FileExplorerApp {
                     ))
                     .child(self.context_menu_item(
                         "menu-new-text",
-                        "新建文本文档",
+                        win_locale::tr("新建文本文档"),
                         "",
                         can_edit,
                         MenuAction::NewTextDocument,
@@ -10174,7 +10177,7 @@ impl FileExplorerApp {
                     ))
                     .child(self.context_menu_item(
                         "menu-empty-paste",
-                        "粘贴",
+                        win_locale::tr("粘贴"),
                         "Ctrl+V",
                         has_clipboard,
                         MenuAction::Paste,
@@ -10182,7 +10185,7 @@ impl FileExplorerApp {
                     ))
                     .child(self.context_menu_item(
                         "menu-refresh",
-                        "刷新",
+                        win_locale::tr("刷新"),
                         "F5",
                         true,
                         MenuAction::Refresh,
@@ -10192,9 +10195,9 @@ impl FileExplorerApp {
                     .child(self.context_menu_item(
                         "menu-toggle-hidden",
                         if self.show_hidden {
-                            "隐藏隐藏项目"
+                            win_locale::tr("隐藏隐藏项目")
                         } else {
-                            "显示隐藏项目"
+                            win_locale::tr("显示隐藏项目")
                         },
                         "",
                         can_edit,
@@ -10204,7 +10207,7 @@ impl FileExplorerApp {
                     .child(separator())
                     .child(self.context_menu_item(
                         "menu-shell-more-empty",
-                        "显示更多选项",
+                        win_locale::tr("显示更多选项"),
                         "",
                         true,
                         MenuAction::ShellMore,
@@ -10223,8 +10226,8 @@ impl FileExplorerApp {
             SurfaceMode::Translucent => themed_rgba(0x262b30f8),
         };
         let message = match request {
-            Some(_) => "文件操作仍在进行中。关闭这个标签页将取消当前的复制/移动操作，确定继续吗？",
-            None => "文件操作仍在进行中。现在关闭窗口将取消当前的复制/移动操作，确定继续吗？",
+            Some(_) => win_locale::tr("文件操作仍在进行中。关闭这个标签页将取消当前的复制/移动操作，确定继续吗？"),
+            None => win_locale::tr("文件操作仍在进行中。现在关闭窗口将取消当前的复制/移动操作，确定继续吗？"),
         };
         Some(
             div()
@@ -10253,7 +10256,7 @@ impl FileExplorerApp {
                                 .text_lg()
                                 .font_bold()
                                 .text_color(rgb(p.text))
-                                .child("文件操作仍在进行中"),
+                                .child(win_locale::tr("文件操作仍在进行中")),
                         )
                         .child(div().text_sm().text_color(rgb(p.text_muted)).child(message))
                         .child(
@@ -10264,7 +10267,7 @@ impl FileExplorerApp {
                                 .child(
                                     Button::new("close-confirm-cancel")
                                         .ghost()
-                                        .label("返回")
+                                        .label(win_locale::tr("返回"))
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.close_confirm = None;
                                             cx.notify();
@@ -10273,7 +10276,7 @@ impl FileExplorerApp {
                                 .child(
                                     Button::new("close-confirm-ok")
                                         .primary()
-                                        .label("仍要关闭")
+                                        .label(win_locale::tr("仍要关闭"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             cx.stop_propagation();
                                             this.confirm_close_force(window, cx);
@@ -10318,7 +10321,7 @@ impl FileExplorerApp {
                     // Never surface the internal $R... payload name for a
                     // Recycle Bin entry that vanished from the snapshot.
                     if raw.starts_with("$R") || raw.starts_with("$r") {
-                        "所选项目".to_string()
+                        win_locale::tr("所选项目").to_string()
                     } else if raw.is_empty() {
                         path.display().to_string()
                     } else {
@@ -10331,44 +10334,44 @@ impl FileExplorerApp {
                 let name = display_name(&paths[0]);
                 if entry_is_dir(&paths[0]) {
                     (
-                        "删除文件夹",
-                        format!("确定要将文件夹“{}”移到回收站吗？", name),
+                        win_locale::tr("删除文件夹"),
+                        win_locale::tr_format!("确定要将文件夹“{}”移到回收站吗？", name),
                     )
                 } else {
-                    ("删除文件", format!("确定要将“{}”移到回收站吗？", name))
+                    (win_locale::tr("删除文件"), win_locale::tr_format!("确定要将“{}”移到回收站吗？", name))
                 }
             }
             DeletePrompt::Recycle(paths) => (
-                "删除多个项目",
-                format!("确定要将这 {} 个项目移到回收站吗？", paths.len()),
+                win_locale::tr("删除多个项目"),
+                win_locale::tr_format!("确定要将这 {} 个项目移到回收站吗？", paths.len()),
             ),
             DeletePrompt::PermanentFiles(paths) if paths.len() == 1 => {
                 let name = display_name(&paths[0]);
                 if entry_is_dir(&paths[0]) {
-                    ("删除文件夹", format!("确定要永久删除文件夹“{}”吗？", name))
+                    (win_locale::tr("删除文件夹"), win_locale::tr_format!("确定要永久删除文件夹“{}”吗？", name))
                 } else {
-                    ("删除文件", format!("确定要永久删除“{}”吗？", name))
+                    (win_locale::tr("删除文件"), win_locale::tr_format!("确定要永久删除“{}”吗？", name))
                 }
             }
             DeletePrompt::PermanentFiles(paths) => (
-                "删除多个项目",
-                format!("确定要永久删除这 {} 个项目吗？", paths.len()),
+                win_locale::tr("删除多个项目"),
+                win_locale::tr_format!("确定要永久删除这 {} 个项目吗？", paths.len()),
             ),
             DeletePrompt::PermanentRecycle(paths) if paths.len() == 1 => {
                 let name = display_name(&paths[0]);
                 if entry_is_dir(&paths[0]) {
-                    ("删除文件夹", format!("确定要永久删除文件夹“{}”吗？", name))
+                    (win_locale::tr("删除文件夹"), win_locale::tr_format!("确定要永久删除文件夹“{}”吗？", name))
                 } else {
-                    ("删除文件", format!("确定要永久删除“{}”吗？", name))
+                    (win_locale::tr("删除文件"), win_locale::tr_format!("确定要永久删除“{}”吗？", name))
                 }
             }
             DeletePrompt::PermanentRecycle(paths) => (
-                "删除多个项目",
-                format!("确定要永久删除这 {} 个项目吗？", paths.len()),
+                win_locale::tr("删除多个项目"),
+                win_locale::tr_format!("确定要永久删除这 {} 个项目吗？", paths.len()),
             ),
             DeletePrompt::EmptyRecycleBin => (
-                "清空回收站",
-                "确定要永久删除回收站中的所有项目吗？".to_string(),
+                win_locale::tr("清空回收站"),
+                win_locale::tr("确定要永久删除回收站中的所有项目吗？").to_string(),
             ),
         };
         Some(
@@ -10409,7 +10412,7 @@ impl FileExplorerApp {
                                 .child(
                                     Button::new("delete-dialog-yes")
                                         .primary()
-                                        .label("是(Y)")
+                                        .label(win_locale::tr("是(Y)"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.resolve_delete_prompt(true, window, cx);
                                         })),
@@ -10417,7 +10420,7 @@ impl FileExplorerApp {
                                 .child(
                                     Button::new("delete-dialog-no")
                                         .ghost()
-                                        .label("否(N)")
+                                        .label(win_locale::tr("否(N)"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.resolve_delete_prompt(false, window, cx);
                                         })),
@@ -10491,11 +10494,11 @@ impl FileExplorerApp {
             op.kind.working_label().to_string()
         };
         let count_text = if scanning {
-            "正在统计项目数量…".to_string()
+            win_locale::tr("正在统计项目数量…").to_string()
         } else {
             let done_clamped = done.min(total);
             let pct = (done_clamped as f64 / total as f64 * 100.0).round() as u32;
-            format!("已处理：{} / {} 个项目（{}%）", done_clamped, total, pct)
+            win_locale::tr_format!("已处理：{} / {} 个项目（{}%）", done_clamped, total, pct)
         };
         Some(
             div()
@@ -10546,7 +10549,7 @@ impl FileExplorerApp {
                                         .flex_shrink_0()
                                         .text_sm()
                                         .text_color(rgb(p.text_muted))
-                                        .child(format!("已运行：{} 秒", elapsed)),
+                                        .child(win_locale::tr_format!("已运行：{} 秒", elapsed)),
                                 ),
                         ),
                 )
@@ -10587,7 +10590,7 @@ impl FileExplorerApp {
                 div()
                     .text_xs()
                     .text_color(rgb(p.text_muted))
-                    .child(format!("……以及其他 {} 个项目", count - 5)),
+                    .child(win_locale::tr_format!("……以及其他 {} 个项目", count - 5)),
             );
         }
         let menu_bg = match p.mode {
@@ -10621,9 +10624,9 @@ impl FileExplorerApp {
                                 .text_lg()
                                 .font_bold()
                                 .text_color(rgb(p.text))
-                                .child("替换或跳过文件"),
+                                .child(win_locale::tr("替换或跳过文件")),
                         )
-                        .child(div().text_sm().text_color(rgb(p.text_muted)).child(format!(
+                        .child(div().text_sm().text_color(rgb(p.text_muted)).child(win_locale::tr_format!(
                                     "目标文件夹“{}”已包含 {} 个同名项目。要{}这些项目吗？",
                                     dialog
                                         .dest
@@ -10642,7 +10645,7 @@ impl FileExplorerApp {
                                 .child(
                                     Button::new("conflict-replace")
                                         .primary()
-                                        .label("替换目标中的文件")
+                                        .label(win_locale::tr("替换目标中的文件"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.resolve_conflict(Some(true), window, cx)
                                         })),
@@ -10650,7 +10653,7 @@ impl FileExplorerApp {
                                 .child(
                                     Button::new("conflict-skip")
                                         .ghost()
-                                        .label("跳过这些文件")
+                                        .label(win_locale::tr("跳过这些文件"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.resolve_conflict(Some(false), window, cx)
                                         })),
@@ -10658,7 +10661,7 @@ impl FileExplorerApp {
                                 .child(
                                     Button::new("conflict-cancel")
                                         .ghost()
-                                        .label("取消")
+                                        .label(win_locale::tr("取消"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.resolve_conflict(None, window, cx)
                                         })),
@@ -10671,10 +10674,10 @@ impl FileExplorerApp {
 
     fn search_placeholder_text(&self) -> String {
         let Some(tab) = self.tabs.get(self.active) else {
-            return "在当前文件夹中搜索".to_string();
+            return win_locale::t("在当前文件夹中搜索", "Search in current folder").to_string();
         };
         if let Some(view) = tab.special {
-            return format!("在 {} 中搜索", view.title());
+            return win_locale::tf("在 {} 中搜索", "Search in {}", &[view.title()]);
         }
         let name = tab
             .path
@@ -10688,7 +10691,7 @@ impl FileExplorerApp {
                     .map(|drive| drive.display_name.clone())
             })
             .unwrap_or_else(|| tab.title());
-        format!("在 {} 中搜索", name)
+        win_locale::tf("在 {} 中搜索", "Search in {}", &[&name])
     }
 
     fn render_status_bar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -10715,11 +10718,11 @@ impl FileExplorerApp {
                         .map(|name| name.to_string_lossy().to_string())
                 });
             match display {
-                Some(name) => format!("已选择：{}", name),
-                None => "已选择 1 个项目".to_string(),
+                Some(name) => win_locale::tr_format!("已选择：{}", name),
+                None => win_locale::tr("已选择 1 个项目").to_string(),
             }
         } else {
-            format!("已选择 {} 个项目", tab.selected.len())
+            win_locale::tr_format!("已选择 {} 个项目", tab.selected.len())
         };
         let left: AnyElement = if let Some((message, success)) = &self.action_message {
             div()
@@ -10743,7 +10746,7 @@ impl FileExplorerApp {
                                 p.text
                             },
                         ))
-                        .child(format!("{} 个项目", item_count)),
+                        .child(win_locale::tr_format!("{} 个项目", item_count)),
                 )
                 .when(!selected_text.is_empty(), |d| {
                     d.child(
@@ -10889,6 +10892,7 @@ impl Render for FileExplorerApp {
         v_flex()
             .id("explorer-root")
             .relative()
+            .font(winui_core::native_ui_font())
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                 this.handle_key_down(event, window, cx);
@@ -11177,10 +11181,10 @@ pub fn run() {
     let initial_cwd = std::env::current_dir().ok();
     absolutize_path_args(&mut startup_args, initial_cwd.as_deref());
     if startup_args.iter().skip(1).any(|arg| arg == "--help" || arg == "-h") {
-        println!("win-shell.exe files — 文件资源管理器");
-        println!(
+        println!("{}", win_locale::tr_format!("win-shell.exe files — 文件资源管理器"));
+        println!("{}", win_locale::tr_format!(
             "用法: win-shell.exe files [--path <目录>]... [--this-pc] [--recycle-bin] [--open-with <文件>]"
-        );
+        ));
         return;
     }
     if let Some(target) = open_with_picker::parse_open_with_arg(&startup_args) {
@@ -11259,7 +11263,7 @@ pub fn run() {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     window_background,
                     titlebar: Some(TitlebarOptions {
-                        title: Some("文件资源管理器".into()),
+                        title: Some(win_locale::t("文件资源管理器", "File Explorer").into()),
                         appears_transparent: true,
                         ..Default::default()
                     }),

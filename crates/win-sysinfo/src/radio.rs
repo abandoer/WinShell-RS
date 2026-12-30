@@ -18,9 +18,9 @@ impl RadioKindId {
     pub fn label(self) -> &'static str {
         match self {
             RadioKindId::Wifi => "Wi-Fi",
-            RadioKindId::Bluetooth => "蓝牙",
-            RadioKindId::MobileBroadband => "移动宽带",
-            RadioKindId::Other => "无线设备",
+            RadioKindId::Bluetooth => win_locale::tr("蓝牙"),
+            RadioKindId::MobileBroadband => win_locale::tr("移动宽带"),
+            RadioKindId::Other => win_locale::tr("无线设备"),
         }
     }
 }
@@ -47,10 +47,10 @@ fn map_kind(kind: RadioKind) -> RadioKindId {
 
 fn map_state(state: RadioState) -> (bool, &'static str) {
     match state {
-        RadioState::On => (true, "已开启"),
-        RadioState::Off => (false, "已关闭"),
-        RadioState::Disabled => (false, "已禁用"),
-        _ => (false, "未知"),
+        RadioState::On => (true, win_locale::tr("已开启")),
+        RadioState::Off => (false, win_locale::tr("已关闭")),
+        RadioState::Disabled => (false, win_locale::tr("已禁用")),
+        _ => (false, win_locale::tr("未知")),
     }
 }
 
@@ -73,7 +73,7 @@ pub fn radios() -> Result<Vec<RadioInfo>, String> {
         let name = radio
             .Name()
             .map(|value| value.to_string_lossy())
-            .unwrap_or_else(|_| String::from("无线设备"));
+            .unwrap_or_else(|_| String::from(win_locale::tr("无线设备")));
         let kind = map_kind(radio.Kind().unwrap_or(RadioKind::Other));
         let (on, state_label) = map_state(radio.State().unwrap_or(RadioState::Unknown));
         out.push(RadioInfo {
@@ -107,11 +107,11 @@ pub fn set_radio_enabled(kind: RadioKindId, enabled: bool) -> Result<bool, Strin
         let change = radio.SetStateAsync(target).map_err(|err| err.to_string())?;
         let access = change.join().map_err(|err| err.to_string())?;
         if access != windows::Devices::Radios::RadioAccessStatus::Allowed {
-            return Err(format!("系统拒绝切换无线设备状态：{access:?}"));
+            return Err(win_locale::tr_format!("系统拒绝切换无线设备状态：{access:?}"));
         }
     }
     if !found {
-        return Err("未找到对应无线设备".to_string());
+        return Err(win_locale::tr("未找到对应无线设备").to_string());
     }
     Ok(enabled)
 }

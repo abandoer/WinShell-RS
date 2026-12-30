@@ -61,11 +61,11 @@ impl PowerAction {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Lock => "锁定",
-            Self::SignOut => "注销",
-            Self::Sleep => "睡眠",
-            Self::ShutDown => "关机",
-            Self::Restart => "重启",
+            Self::Lock => win_locale::tr("锁定"),
+            Self::SignOut => win_locale::tr("注销"),
+            Self::Sleep => win_locale::tr("睡眠"),
+            Self::ShutDown => win_locale::tr("关机"),
+            Self::Restart => win_locale::tr("重启"),
         }
     }
 
@@ -73,7 +73,7 @@ impl PowerAction {
     pub fn execute(self) -> Result<(), String> {
         match self {
             Self::Lock => unsafe { LockWorkStation() }
-                .map_err(|error| format!("LockWorkStation 失败：{}", error.code().0)),
+                .map_err(|error| win_locale::tr_format!("LockWorkStation 失败：{}", error.code().0)),
             Self::SignOut => {
                 enable_shutdown_privilege()?;
                 shdn_flags(EWX_LOGOFF)
@@ -85,7 +85,7 @@ impl PowerAction {
                     Ok(())
                 } else {
                     let code = unsafe { windows::Win32::Foundation::GetLastError().0 };
-                    Err(format!("SetSuspendState 失败（Win32 错误 {code}）"))
+                    Err(win_locale::tr_format!("SetSuspendState 失败（Win32 错误 {code}）"))
                 }
             }
             Self::ShutDown => {
@@ -107,7 +107,7 @@ fn shdn_flags(flags: windows::Win32::System::Shutdown::EXIT_WINDOWS_FLAGS) -> Re
             SHUTDOWN_REASON(SHTDN_REASON_MAJOR_OPERATINGSYSTEM.0 & 0xFFFF_0000),
         )
     }
-    .map_err(|error| format!("ExitWindowsEx 失败：{}", error.code().0))
+    .map_err(|error| win_locale::tr_format!("ExitWindowsEx 失败：{}", error.code().0))
 }
 
 fn enable_shutdown_privilege() -> Result<(), String> {
@@ -118,11 +118,11 @@ fn enable_shutdown_privilege() -> Result<(), String> {
             TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
             &mut token,
         )
-        .map_err(|error| format!("OpenProcessToken 失败：{}", error.code().0))?;
+        .map_err(|error| win_locale::tr_format!("OpenProcessToken 失败：{}", error.code().0))?;
         let result = (|| -> Result<(), String> {
             let mut luid = LUID::default();
             LookupPrivilegeValueW(PCWSTR::null(), SE_SHUTDOWN_NAME, &mut luid)
-                .map_err(|error| format!("LookupPrivilegeValueW 失败：{}", error.code().0))?;
+                .map_err(|error| win_locale::tr_format!("LookupPrivilegeValueW 失败：{}", error.code().0))?;
             let privileges = TOKEN_PRIVILEGES {
                 PrivilegeCount: 1,
                 Privileges: [LUID_AND_ATTRIBUTES {
@@ -131,10 +131,10 @@ fn enable_shutdown_privilege() -> Result<(), String> {
                 }],
             };
             AdjustTokenPrivileges(token, false, Some(&privileges), 0, None, None)
-                .map_err(|error| format!("AdjustTokenPrivileges 失败：{}", error.code().0))?;
+                .map_err(|error| win_locale::tr_format!("AdjustTokenPrivileges 失败：{}", error.code().0))?;
             let code = windows::Win32::Foundation::GetLastError().0;
             if code != 0 {
-                return Err(format!("SE_SHUTDOWN_NAME 未授予（Win32 错误 {code}）"));
+                return Err(win_locale::tr_format!("SE_SHUTDOWN_NAME 未授予（Win32 错误 {code}）"));
             }
             Ok(())
         })();

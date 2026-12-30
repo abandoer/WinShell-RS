@@ -101,12 +101,34 @@ pub const FOCUS_ORDER: [i32; 18] = [
 const BM_GETCHECK_MSG: u32 = 0x00F0;
 const BST_CHECKED: isize = 1;
 
-pub const INITIAL_STATUS: &str =
-    "勾选组件后点击“开始安装”；下方系统接管项默认全选，可逐项调整，卸载时自动恢复。";
 
 pub const APP_TITLE_DISPLAY: &str = concat!("WinShell-RS 安装器 v", env!("CARGO_PKG_VERSION"));
-pub const APP_SUBTITLE_DISPLAY: &str = "选择组件 · 安装后立即接管系统 · 安装前自动创建还原点";
 
+fn component_title_en(tag: &str) -> &'static str {
+    match tag {
+        "files" => "File Explorer",
+        "taskmgr" => "Task Manager",
+        "start" => "Start menu",
+        "host" => "Desktop & taskbar shell",
+        _ => "Advanced takeover & recovery tools",
+    }
+}
+fn component_desc_en(tag: &str) -> &'static str {
+    match tag {
+        "files" => "This PC, Recycle Bin, tabs, details pane and full file operations",
+        "taskmgr" => "8 pages including processes, performance, startup apps, users and services",
+        "start" => "Search, pinned tiles, recommended, all apps and Win key launch",
+        "host" => "Includes File Explorer, Start menu and shell helper/recovery tools",
+        _ => "Task Manager takeover, shell routing and one-click recovery scripts (does not change the system automatically)",
+    }
+}
+
+pub fn initial_status() -> &'static str {
+    win_locale::t(
+        "勾选组件后点击“开始安装”；下方系统接管项默认全选，可逐项调整，卸载时自动恢复。",
+        "Select components and click Install now; takeover items below are all selected by default and can be toggled individually, and are restored on uninstall.",
+    )
+}
 pub struct ComponentCopy {
     pub title: &'static str,
     pub desc: &'static str,
@@ -148,20 +170,9 @@ pub enum StatusKind {
     Error,
 }
 
-impl StatusKind {
-    pub fn from_text(text: &str) -> Self {
-        if text.contains("失败") || text.contains("请至少") || text.contains("未完成") {
-            Self::Error
-        } else if text.starts_with("安装完成") || text.starts_with("卸载完成") {
-            Self::Success
-        } else {
-            Self::Info
-        }
-    }
-}
-
 pub struct UiState {
     pub status: String,
+    pub status_kind: StatusKind,
     pub progress: f32,
     pub hover: Option<i32>,
     pub pressed: Option<i32>,
@@ -372,7 +383,7 @@ pub fn layout_for_window(hwnd: HWND, scale: f32) -> (Layout, f32, f32) {
 }
 
 pub fn make_edit_font(scale: f32) -> HFONT {
-    let face: Vec<u16> = "Segoe UI Variable Text"
+    let face: Vec<u16> = win_locale::ui_font_family()
         .encode_utf16()
         .chain(Some(0))
         .collect();
@@ -1020,12 +1031,11 @@ pub struct Fonts {
 impl Fonts {
     fn create(scale: f32) -> Self {
         let make = |px: f32, weight: i32, display: bool| -> HFONT {
-            let face = if display {
-                "Segoe UI Variable Display"
-            } else {
-                "Segoe UI Variable Text"
-            };
-            let face: Vec<u16> = face.encode_utf16().chain(Some(0)).collect();
+            let _ = display;
+            let face: Vec<u16> = win_locale::ui_font_family()
+                .encode_utf16()
+                .chain(Some(0))
+                .collect();
             unsafe {
                 CreateFontW(
                     -((px * scale).round() as i32),
@@ -1221,7 +1231,7 @@ pub fn paint(hwnd: HWND, state: &mut UiState) {
         let edit_hwnd = GetDlgItem(Some(hwnd), ID_DIR_EDIT).unwrap_or_default();
         let edit_focused = !edit_hwnd.0.is_null() && focused_window == edit_hwnd;
         let edit_enabled = !edit_hwnd.0.is_null() && IsWindowEnabled(edit_hwnd).as_bool();
-        let kind = StatusKind::from_text(&state.status);
+        let kind = state.status_kind;
 
         // Compose the whole frame off-screen and present it in one BitBlt.
         // Drawing the many GDI+ shapes directly to the window DC meant even a
@@ -1536,7 +1546,7 @@ fn paint_dynamic_shapes(
     edit_enabled: bool,
     enabled: &dyn Fn(i32) -> bool,
 ) {
-    let kind = StatusKind::from_text(&state.status);
+    let kind = state.status_kind;
 
     // Directory field + Browse button.
     let field_border = if !edit_enabled {
@@ -2159,7 +2169,7 @@ fn paint_text(
     let subtitle_w = (l.lw - 86.0 - 154.0 - 12.0).max(220.0);
     t(
         fonts.subtitle,
-        APP_SUBTITLE_DISPLAY,
+        win_locale::t("选择组件 · 安装后立即接管系统 · 安装前自动创建还原点", "Choose components · Take over the system after install · Restore point created first"),
         86.0,
         43.0,
         subtitle_w,
@@ -2171,7 +2181,7 @@ fn paint_text(
     let pill_x = l.lw - 24.0 - pill_w;
     t(
         fonts.small_bold,
-        "离线安装包",
+        win_locale::t("离线安装包", "Offline installer"),
         pill_x + 22.0,
         28.0,
         pill_w - 26.0,
@@ -2183,7 +2193,7 @@ fn paint_text(
     // Directory card labels (edit control is a real child window on top).
     t(
         fonts.section,
-        "安装位置",
+        win_locale::t("安装位置", "Install location"),
         l.dir_label.x,
         l.dir_label.y,
         l.dir_label.w,
@@ -2193,7 +2203,7 @@ fn paint_text(
     );
     t(
         fonts.small,
-        "组件将复制到此文件夹，可自定义路径",
+        win_locale::t("组件将复制到此文件夹，可自定义路径", "Components are copied into this folder; the path can be customized"),
         l.dir_hint.x,
         l.dir_hint.y,
         l.dir_hint.w,
@@ -2204,7 +2214,7 @@ fn paint_text(
     let browse_on = enabled(ID_BROWSE);
     t(
         fonts.button,
-        "浏览…",
+        win_locale::t("浏览…", "Browse…"),
         l.browse_btn.x,
         l.browse_btn.y,
         l.browse_btn.w,
@@ -2220,7 +2230,7 @@ fn paint_text(
     // Components header.
     t(
         fonts.section,
-        "选择要安装的组件",
+        win_locale::t("选择要安装的组件", "Choose components to install"),
         l.comp_card.x + 18.0,
         l.comp_card.y + 11.0,
         220.0,
@@ -2231,7 +2241,7 @@ fn paint_text(
     let selected_count = checked.iter().filter(|c| **c).count();
     t(
         fonts.small_bold,
-        &format!("已选 {selected_count} / 5"),
+        &win_locale::tf("已选 {} / 5", "{} selected / 5", &[&selected_count.to_string()]),
         l.comp_card.right() - 130.0,
         l.comp_card.y + 11.0,
         112.0,
@@ -2255,7 +2265,7 @@ fn paint_text(
         let tag_w = 58.0;
         t(
             fonts.row_title,
-            copy.title,
+            win_locale::t(copy.title, component_title_en(copy.tag)),
             row.x + 44.0,
             row.y + 6.0,
             row.w - 44.0 - tag_w - 20.0,
@@ -2265,7 +2275,7 @@ fn paint_text(
         );
         t(
             fonts.row_desc,
-            copy.desc,
+            win_locale::t(copy.desc, component_desc_en(copy.tag)),
             row.x + 44.0,
             row.y + 25.0,
             row.w - 44.0 - tag_w - 20.0,
@@ -2293,7 +2303,7 @@ fn paint_text(
     // Integration policy card (informational, not a user toggle).
     t(
         fonts.section,
-        "集成方式",
+        win_locale::t("集成方式", "Integration"),
         l.shortcut_card.x + 18.0,
         l.shortcut_card.y + 11.0,
         160.0,
@@ -2304,13 +2314,13 @@ fn paint_text(
     for (row, title, sub) in [
         (
             l.desktop_row,
-            "不创建桌面快捷方式",
-            "安装后直接接管系统，不生成额外图标",
+            win_locale::t("不创建桌面快捷方式", "No desktop shortcuts"),
+            win_locale::t("安装后直接接管系统，不生成额外图标", "Takes over the shell directly after install; no extra icons"),
         ),
         (
             l.start_row,
-            "不添加额外应用入口",
-            "不列入开始菜单/任务管理器应用列表",
+            win_locale::t("不添加额外应用入口", "No extra app entries"),
+            win_locale::t("不列入开始菜单/任务管理器应用列表", "Not listed in Start or Task Manager app lists"),
         ),
     ] {
         t(
@@ -2338,7 +2348,7 @@ fn paint_text(
     // Restore point info card.
     t(
         fonts.info_title,
-        "安装前自动创建还原点",
+        win_locale::t("安装前自动创建还原点", "System restore point is created automatically before install"),
         l.info_card.x + 54.0,
         l.info_card.y + 14.0,
         l.info_card.w - 66.0,
@@ -2348,7 +2358,7 @@ fn paint_text(
     );
     t(
         fonts.small,
-        "需要管理员授权（UAC）",
+        win_locale::t("需要管理员授权（UAC）", "Administrator authorization (UAC) required"),
         l.info_card.x + 54.0,
         l.info_card.y + 33.0,
         l.info_card.w - 66.0,
@@ -2358,7 +2368,7 @@ fn paint_text(
     );
     t(
         fonts.info_body,
-        "还原点失败即中止安装。接管需 UAC 授权，失败自动回滚；卸载自动恢复原系统设置。",
+        win_locale::t("还原点失败即中止安装。接管需 UAC 授权，失败自动回滚；卸载自动恢复原系统设置。", "Install aborts if restore-point creation fails. Takeover requires UAC and rolls back on failure; uninstall restores the original system settings."),
         l.info_card.x + 18.0,
         l.info_card.y + 58.0,
         l.info_card.w - 36.0,
@@ -2374,7 +2384,7 @@ fn paint_text(
     );
     t(
         fonts.small_bold,
-        "卸载自动恢复接管项",
+        win_locale::t("卸载自动恢复接管项", "Uninstall restores takeover entries"),
         badge.x,
         badge.y,
         badge.w,
@@ -2386,7 +2396,7 @@ fn paint_text(
     // System takeover card.
     t(
         fonts.section,
-        "安装后立即接管 Windows 功能",
+        win_locale::t("安装后立即接管 Windows 功能", "Take over Windows features immediately after install"),
         l.takeover_card.x + 18.0,
         l.takeover_card.y + 7.0,
         280.0,
@@ -2396,7 +2406,7 @@ fn paint_text(
     );
     t(
         fonts.small,
-        "默认全选 · 可逐项关闭 · UAC 授权失败自动回滚",
+        win_locale::t("默认全选 · 可逐项关闭 · UAC 授权失败自动回滚", "All selected by default · Toggle individually · Rolls back on UAC failure"),
         l.takeover_card.right() - 360.0,
         l.takeover_card.y + 7.0,
         342.0,
@@ -2415,7 +2425,7 @@ fn paint_text(
                 crate::takeover::TakeoverFeature::FileManager,
                 crate::takeover::TakeoverFeature::TaskManager,
             ][i];
-            (feature.title(), feature.description(), "接管")
+            (feature.title(), feature.description(), win_locale::t("接管", "Takeover"))
         } else {
             let service = [
                 crate::takeover::OptionalService::WSearch,
@@ -2423,7 +2433,7 @@ fn paint_text(
                 crate::takeover::OptionalService::DiagTrack,
                 crate::takeover::OptionalService::WerSvc,
             ][i - 3];
-            (service.title(), service.description(), "停用")
+            (service.title(), service.description(), win_locale::t("停用", "Disable"))
         };
         let title_color = if on { (27, 37, 50) } else { (152, 163, 177) };
         let desc_color = if on { (98, 112, 130) } else { (171, 180, 191) };
@@ -2510,7 +2520,7 @@ fn paint_text(
     draw_btn_text(
         ID_BTN_ALL,
         l.all_btn,
-        "全选",
+        win_locale::t("全选", "Select all"),
         fonts.button,
         (15, 108, 189),
         (158, 169, 183),
@@ -2518,7 +2528,7 @@ fn paint_text(
     draw_btn_text(
         ID_BTN_CLEAR,
         l.clear_btn,
-        "清空选择",
+        win_locale::t("清空选择", "Clear selection"),
         fonts.button,
         (15, 108, 189),
         (158, 169, 183),
@@ -2526,15 +2536,15 @@ fn paint_text(
     draw_btn_text(
         ID_BTN_UNINSTALL,
         l.uninstall_btn,
-        "卸载所选组件",
+        win_locale::t("卸载所选组件", "Uninstall selected"),
         fonts.button,
         (172, 38, 28),
         (158, 169, 183),
     );
     let install_label = if state.busy {
-        "正在处理…"
+        win_locale::t("正在处理…", "Working…")
     } else {
-        "开始安装"
+        win_locale::t("开始安装", "Install now")
     };
     draw_btn_text(
         ID_BTN_INSTALL,
@@ -2547,7 +2557,7 @@ fn paint_text(
     draw_btn_text(
         ID_BTN_CLOSE,
         l.close_btn,
-        "关闭",
+        win_locale::t("关闭", "Close"),
         fonts.button,
         (34, 48, 66),
         (158, 169, 183),

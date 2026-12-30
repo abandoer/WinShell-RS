@@ -2,6 +2,8 @@
 resolver = "3"
 members = [
     "crates/win-sysinfo",
+    "crates/win-locale",
+    "crates/win-locale-macros",
     "crates/win-fs",
     "crates/winui-core",
     "crates/win-shell-setup",
@@ -22,7 +24,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.12"
+version = "0.3.13"
 edition = "2024"
 license = "MIT"
 rust-version = "1.88"

@@ -222,9 +222,9 @@ where
         }
         let parsing = virtual_desktop_parsing_name(item.clsid);
         let fallback = if item.clsid == CLSID_USER_FILES {
-            std::env::var("USERNAME").unwrap_or_else(|_| item.fallback_name.to_string())
+            std::env::var("USERNAME").unwrap_or_else(|_| win_locale::tr(item.fallback_name).to_string())
         } else {
-            item.fallback_name.to_string()
+            win_locale::tr(item.fallback_name).to_string()
         };
         let name = win_fs::shell_item_display_name(&parsing).unwrap_or(fallback);
         entries.push(win_fs::FsEntry {
@@ -236,7 +236,7 @@ where
             is_system: false,
             size: 0,
             modified: None,
-            type_label: "系统文件夹".to_string(),
+            type_label: win_locale::tr("系统文件夹").to_string(),
             origin: None,
         });
     }
@@ -533,16 +533,17 @@ pub fn new_folder_name(existing: &[String]) -> String {
         .iter()
         .map(|name| name.to_ascii_lowercase())
         .collect();
-    if !lower.contains("新建文件夹") {
-        return "新建文件夹".to_string();
+    let first = win_locale::tr("新建文件夹");
+    if !lower.contains(&first.to_ascii_lowercase()) {
+        return first.to_string();
     }
     for index in 2..=9999 {
-        let candidate = format!("新建文件夹 ({index})");
+        let candidate = win_locale::tr_format!("新建文件夹 ({index})");
         if !lower.contains(&candidate.to_ascii_lowercase()) {
             return candidate;
         }
     }
-    format!("新建文件夹 ({})", std::process::id())
+    win_locale::tr_format!("新建文件夹 ({})", std::process::id())
 }
 
 pub fn load_desktop_entries() -> Vec<win_fs::FsEntry> {
@@ -1051,7 +1052,9 @@ pub fn is_internal_shell_tray_entry(entry: &win_sysinfo::tray_icons::TrayIconEnt
     }
     // Fallback for entries captured before the owning process exited and its
     // `owner_exe` could not be resolved: the standalone Start host's icon tip.
-    exe.is_empty() && entry.tip.trim().starts_with("win-start 开始菜单")
+    exe.is_empty()
+        && (entry.tip.trim().starts_with("win-start 开始菜单")
+            || entry.tip.trim().starts_with(win_locale::tr("win-start 开始菜单")))
 }
 
 /// Filters and stably sorts tray icons for either the taskbar area

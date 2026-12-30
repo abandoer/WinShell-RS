@@ -89,7 +89,7 @@ fn hex_encode(bytes: &[u8]) -> String {
 
 fn hex_decode(text: &str) -> Result<Vec<u8>, String> {
     if !text.len().is_multiple_of(2) {
-        return Err("十六进制长度为奇数".to_string());
+        return Err(win_locale::tr("十六进制长度为奇数").to_string());
     }
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len() / 2);
@@ -98,7 +98,7 @@ fn hex_decode(text: &str) -> Result<Vec<u8>, String> {
             b'0'..=b'9' => Ok(b - b'0'),
             b'a'..=b'f' => Ok(b - b'a' + 10),
             b'A'..=b'F' => Ok(b - b'A' + 10),
-            _ => Err("包含非法十六进制字符".to_string()),
+            _ => Err(win_locale::tr("包含非法十六进制字符").to_string()),
         }
     };
     for pair in bytes.as_chunks::<2>().0 {
@@ -120,13 +120,13 @@ fn decode_data(kind: &str, bytes: &[u8]) -> Result<RegValueData, String> {
     match kind {
         "sz" => String::from_utf8(bytes.to_vec())
             .map(RegValueData::Sz)
-            .map_err(|_| "REG_SZ 数据不是合法 UTF-8".to_string()),
+            .map_err(|_| win_locale::tr("REG_SZ 数据不是合法 UTF-8").to_string()),
         "expand_sz" => String::from_utf8(bytes.to_vec())
             .map(RegValueData::ExpandSz)
-            .map_err(|_| "REG_EXPAND_SZ 数据不是合法 UTF-8".to_string()),
+            .map_err(|_| win_locale::tr("REG_EXPAND_SZ 数据不是合法 UTF-8").to_string()),
         "dword" => {
             if bytes.len() != 4 {
-                return Err("REG_DWORD 数据长度不是 4 字节".to_string());
+                return Err(win_locale::tr("REG_DWORD 数据长度不是 4 字节").to_string());
             }
             Ok(RegValueData::Dword(u32::from_le_bytes([
                 bytes[0], bytes[1], bytes[2], bytes[3],
@@ -135,9 +135,9 @@ fn decode_data(kind: &str, bytes: &[u8]) -> Result<RegValueData, String> {
         other => {
             let kind = other
                 .strip_prefix("binary:")
-                .ok_or_else(|| format!("未知的数据类型描述: {other}"))?
+                .ok_or_else(|| win_locale::tr_format!("未知的数据类型描述: {other}"))?
                 .parse::<u32>()
-                .map_err(|_| format!("非法二进制类型号: {other}"))?;
+                .map_err(|_| win_locale::tr_format!("非法二进制类型号: {other}"))?;
             Ok(RegValueData::Binary {
                 kind,
                 bytes: bytes.to_vec(),
@@ -183,8 +183,8 @@ pub fn decode_snapshot(text: &str) -> Result<BackupSnapshot, String> {
     let mut lines = text.lines();
     match lines.next() {
         Some(line) if line == HEADER => {}
-        Some(_) => return Err("备份文件头不匹配".to_string()),
-        None => return Err("备份文件为空".to_string()),
+        Some(_) => return Err(win_locale::tr("备份文件头不匹配").to_string()),
+        None => return Err(win_locale::tr("备份文件为空").to_string()),
     }
     let mut entries = Vec::new();
     let mut seen: HashSet<(Hive, String, String)> = HashSet::new();
@@ -194,41 +194,41 @@ pub fn decode_snapshot(text: &str) -> Result<BackupSnapshot, String> {
         }
         let parts: Vec<&str> = line.split('\t').collect();
         if parts.len() != 8 || parts[0] != "entry" {
-            return Err(format!("第 {} 行格式错误", index + 2));
+            return Err(win_locale::tr_format!("第 {} 行格式错误", index + 2));
         }
         let hive =
-            Hive::from_label(parts[1]).ok_or_else(|| format!("第 {} 行 hive 非法", index + 2))?;
+            Hive::from_label(parts[1]).ok_or_else(|| win_locale::tr_format!("第 {} 行 hive 非法", index + 2))?;
         let existed = match parts[2] {
             "1" => true,
             "0" => false,
-            _ => return Err(format!("第 {} 行 existed 标志非法", index + 2)),
+            _ => return Err(win_locale::tr_format!("第 {} 行 existed 标志非法", index + 2)),
         };
         let subkey = String::from_utf8(hex_decode(parts[4])?)
-            .map_err(|_| format!("第 {} 行 subkey 不是合法 UTF-8", index + 2))?;
+            .map_err(|_| win_locale::tr_format!("第 {} 行 subkey 不是合法 UTF-8", index + 2))?;
         if subkey.trim().is_empty() {
-            return Err(format!("第 {} 行 subkey 为空", index + 2));
+            return Err(win_locale::tr_format!("第 {} 行 subkey 为空", index + 2));
         }
         let name = String::from_utf8(hex_decode(parts[5])?)
-            .map_err(|_| format!("第 {} 行 name 不是合法 UTF-8", index + 2))?;
+            .map_err(|_| win_locale::tr_format!("第 {} 行 name 不是合法 UTF-8", index + 2))?;
         let data = hex_decode(parts[6])?;
         let value = if existed {
             if parts[3] == "none" {
-                return Err(format!("第 {} 行缺少数据类型", index + 2));
+                return Err(win_locale::tr_format!("第 {} 行缺少数据类型", index + 2));
             }
             Some(decode_data(parts[3], &data)?)
         } else {
             if parts[3] != "none" || !data.is_empty() {
-                return Err(format!("第 {} 行未存在值却携带数据", index + 2));
+                return Err(win_locale::tr_format!("第 {} 行未存在值却携带数据", index + 2));
             }
             None
         };
         let key_existed = match parts[7] {
             "1" => true,
             "0" => false,
-            _ => return Err(format!("第 {} 行 key_existed 标志非法", index + 2)),
+            _ => return Err(win_locale::tr_format!("第 {} 行 key_existed 标志非法", index + 2)),
         };
         if !seen.insert((hive, subkey.clone(), name.clone())) {
-            return Err(format!("第 {} 行是重复目标", index + 2));
+            return Err(win_locale::tr_format!("第 {} 行是重复目标", index + 2));
         }
         entries.push(SavedValue {
             hive,
@@ -240,7 +240,7 @@ pub fn decode_snapshot(text: &str) -> Result<BackupSnapshot, String> {
         });
     }
     if entries.is_empty() {
-        return Err("备份文件没有任何条目".to_string());
+        return Err(win_locale::tr("备份文件没有任何条目").to_string());
     }
     Ok(BackupSnapshot { entries })
 }
@@ -255,9 +255,9 @@ pub enum LoadBackupError {
 impl fmt::Display for LoadBackupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            LoadBackupError::NotFound => write!(f, "未找到备份文件"),
-            LoadBackupError::Io(message) => write!(f, "读取备份文件失败：{message}"),
-            LoadBackupError::Corrupt(message) => write!(f, "备份文件损坏：{message}"),
+            LoadBackupError::NotFound => write!(f, "{}", win_locale::tr_format!("未找到备份文件")),
+            LoadBackupError::Io(message) => write!(f, "{}", win_locale::tr_format!("读取备份文件失败：{message}")),
+            LoadBackupError::Corrupt(message) => write!(f, "{}", win_locale::tr_format!("备份文件损坏：{message}")),
         }
     }
 }

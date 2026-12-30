@@ -16,7 +16,7 @@ use std::mem::size_of;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::{
@@ -224,7 +224,7 @@ pub enum SortKey {
 /// Explorer-style type label derived from the file extension.
 pub fn type_label(path: &Path, is_dir: bool) -> String {
     if is_dir {
-        return "文件夹".to_string();
+        return win_locale::tr("文件夹").to_string();
     }
     let ext = path
         .extension()
@@ -232,28 +232,28 @@ pub fn type_label(path: &Path, is_dir: bool) -> String {
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
     let label = match ext.as_str() {
-        "exe" | "com" => "应用程序",
-        "dll" | "ocx" | "drv" => "应用程序扩展",
-        "sys" => "系统文件",
-        "msi" => "Windows Installer 包",
-        "bat" | "cmd" => "Windows 批处理文件",
-        "ps1" => "PowerShell 脚本",
-        "lnk" => "快捷方式",
-        "txt" | "ini" | "log" | "cfg" | "conf" => "文本文档",
-        "md" => "MD 文件",
-        "json" => "JSON 文件",
-        "doc" | "docx" | "rtf" => "Word 文档",
-        "csv" => "CSV 文件",
-        "xls" | "xlsx" => "Excel 工作表",
-        "ppt" | "pptx" => "PowerPoint 演示文稿",
-        "pdf" => "PDF 文档",
-        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "ico" => "图片",
-        "mp3" | "wav" | "flac" | "aac" | "m4a" | "ogg" => "音频",
-        "mp4" | "mkv" | "avi" | "mov" | "wmv" | "webm" => "视频",
-        "zip" | "7z" | "rar" | "tar" | "gz" => "压缩文件夹",
-        "iso" => "光盘映像文件",
-        "xml" | "yaml" | "yml" | "toml" => "配置文件",
-        _ => "文件",
+        "exe" | "com" => win_locale::tr("应用程序"),
+        "dll" | "ocx" | "drv" => win_locale::tr("应用程序扩展"),
+        "sys" => win_locale::tr("系统文件"),
+        "msi" => win_locale::tr("Windows Installer 包"),
+        "bat" | "cmd" => win_locale::tr("Windows 批处理文件"),
+        "ps1" => win_locale::tr("PowerShell 脚本"),
+        "lnk" => win_locale::tr("快捷方式"),
+        "txt" | "ini" | "log" | "cfg" | "conf" => win_locale::tr("文本文档"),
+        "md" => win_locale::tr("MD 文件"),
+        "json" => win_locale::tr("JSON 文件"),
+        "doc" | "docx" | "rtf" => win_locale::tr("Word 文档"),
+        "csv" => win_locale::tr("CSV 文件"),
+        "xls" | "xlsx" => win_locale::tr("Excel 工作表"),
+        "ppt" | "pptx" => win_locale::tr("PowerPoint 演示文稿"),
+        "pdf" => win_locale::tr("PDF 文档"),
+        "png" | "jpg" | "jpeg" | "gif" | "bmp" | "webp" | "svg" | "ico" => win_locale::tr("图片"),
+        "mp3" | "wav" | "flac" | "aac" | "m4a" | "ogg" => win_locale::tr("音频"),
+        "mp4" | "mkv" | "avi" | "mov" | "wmv" | "webm" => win_locale::tr("视频"),
+        "zip" | "7z" | "rar" | "tar" | "gz" => win_locale::tr("压缩文件夹"),
+        "iso" => win_locale::tr("光盘映像文件"),
+        "xml" | "yaml" | "yml" | "toml" => win_locale::tr("配置文件"),
+        _ => win_locale::tr("文件"),
     };
     label.to_string()
 }
@@ -459,11 +459,11 @@ pub fn logical_drives() -> Vec<DriveInfo> {
         let wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
         let drive_type = unsafe { GetDriveTypeW(windows::core::PCWSTR(wide.as_ptr())) };
         let kind = if drive_type == DRIVE_FIXED {
-            "本地磁盘"
+            win_locale::tr("本地磁盘")
         } else if drive_type == DRIVE_REMOVABLE {
-            "可移动磁盘"
+            win_locale::tr("可移动磁盘")
         } else if drive_type == DRIVE_CDROM {
-            "CD 驱动器"
+            win_locale::tr("CD 驱动器")
         } else {
             continue;
         };
@@ -489,12 +489,12 @@ pub fn quick_access() -> Vec<(&'static str, PathBuf)> {
     };
     let profile = PathBuf::from(profile);
     [
-        ("桌面", "Desktop"),
-        ("下载", "Downloads"),
-        ("文档", "Documents"),
-        ("图片", "Pictures"),
-        ("音乐", "Music"),
-        ("视频", "Videos"),
+        (win_locale::tr("桌面"), "Desktop"),
+        (win_locale::tr("下载"), "Downloads"),
+        (win_locale::tr("文档"), "Documents"),
+        (win_locale::tr("图片"), "Pictures"),
+        (win_locale::tr("音乐"), "Music"),
+        (win_locale::tr("视频"), "Videos"),
     ]
     .into_iter()
     .map(|(label, folder)| (label, profile.join(folder)))
@@ -525,7 +525,7 @@ pub fn network_locations() -> Vec<DriveInfo> {
         if drive_type != DRIVE_REMOTE {
             continue;
         }
-        let label = format!("共享 ({}:)", letter);
+        let label = win_locale::tr_format!("共享 ({}:)", letter);
         let wide_label: Vec<u16> = label.encode_utf16().chain(std::iter::once(0)).collect();
         let mut buffer = [0u16; 512];
         let mut length = buffer.len() as u32;
@@ -539,9 +539,9 @@ pub fn network_locations() -> Vec<DriveInfo> {
         .is_ok();
         let kind = if ok {
             let len = buffer.iter().position(|&c| c == 0).unwrap_or(0);
-            format!("网络位置 ({})", String::from_utf16_lossy(&buffer[..len]))
+            win_locale::tr_format!("网络位置 ({})", String::from_utf16_lossy(&buffer[..len]))
         } else {
-            "网络驱动器".to_string()
+            win_locale::tr("网络驱动器").to_string()
         };
         let kind: &'static str = Box::leak(kind.into_boxed_str());
         let display_name = format!("{} ({}:)", kind, letter);
@@ -565,10 +565,10 @@ pub fn libraries() -> Vec<(&'static str, PathBuf)> {
     };
     let profile = PathBuf::from(profile);
     [
-        ("文档", "Documents"),
-        ("图片", "Pictures"),
-        ("音乐", "Music"),
-        ("视频", "Videos"),
+        (win_locale::tr("文档"), "Documents"),
+        (win_locale::tr("图片"), "Pictures"),
+        (win_locale::tr("音乐"), "Music"),
+        (win_locale::tr("视频"), "Videos"),
     ]
     .into_iter()
     .map(|(label, folder)| (label, profile.join(folder)))
@@ -2062,6 +2062,16 @@ fn path_is_within_source_dir(src_dir: &Path, candidate: &Path) -> bool {
     path_starts_with_ci(&candidate_norm, &src_norm)
 }
 
+const ERR_NOT_SUPPORTED_REPARSE: u32 = 50; // ERROR_NOT_SUPPORTED
+
+fn is_reparse_point(meta: &std::fs::Metadata) -> bool {
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+}
+
+fn path_exists_no_follow(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok()
+}
+
 /// Removes a file or directory tree without ever recursing into reparse
 /// points (junctions/symlinks). Junctions deleted into the Recycle Bin can
 /// point back at an ancestor of themselves; the old recursive
@@ -2160,6 +2170,9 @@ fn remove_path_tree(path: &Path) -> Result<(), u32> {
 
 fn copy_path_recursive(src: &Path, dst: &Path) -> Result<(), u32> {
     let meta = std::fs::symlink_metadata(src).map_err(io_code)?;
+    if is_reparse_point(&meta) {
+        return Err(ERR_NOT_SUPPORTED_REPARSE);
+    }
     if meta.is_dir() {
         std::fs::create_dir_all(dst).map_err(io_code)?;
         let entries = std::fs::read_dir(src).map_err(io_code)?;
@@ -2171,16 +2184,26 @@ fn copy_path_recursive(src: &Path, dst: &Path) -> Result<(), u32> {
         if let Some(parent) = dst.parent() {
             std::fs::create_dir_all(parent).map_err(io_code)?;
         }
-        std::fs::copy(src, dst).map_err(io_code)?;
+        let cancel = AtomicBool::new(false);
+        let mut bytes_done = 0u64;
+        copy_file_with_progress(src, dst, &mut bytes_done, &cancel, &mut |_, _| {})?;
     }
     Ok(())
 }
 
 fn move_item_to(src: &Path, dst: &Path) -> Result<(), u32> {
-    if std::fs::rename(src, dst).is_ok() {
-        return Ok(());
+    match std::fs::rename(src, dst) {
+        Ok(()) => return Ok(()),
+        Err(err) if err.raw_os_error() == Some(17) => {}
+        Err(err) => return Err(err.raw_os_error().unwrap_or(1) as u32),
     }
-    copy_path_recursive(src, dst)?;
+    if path_exists_no_follow(dst) {
+        return Err(183);
+    }
+    if let Err(code) = copy_path_recursive(src, dst) {
+        let _ = remove_path_tree(dst);
+        return Err(code);
+    }
     remove_path_tree(src)?;
     Ok(())
 }
@@ -2189,7 +2212,7 @@ fn move_item_to(src: &Path, dst: &Path) -> Result<(), u32> {
 /// in its paired `$I` metadata file. Fails with 183 if the original path exists.
 pub fn restore_recycle_entry(payload: &Path) -> Result<PathBuf, u32> {
     let info = recycle_info_path_for(payload).ok_or(87u32)?;
-    if !payload.exists() {
+    if !path_exists_no_follow(payload) {
         return Err(2);
     }
     let bytes = std::fs::read(&info).map_err(io_code)?;
@@ -2198,7 +2221,10 @@ pub fn restore_recycle_entry(payload: &Path) -> Result<PathBuf, u32> {
         return Err(87);
     }
     let dest = PathBuf::from(original);
-    if dest.exists() {
+    if !dest.is_absolute() {
+        return Err(87);
+    }
+    if path_exists_no_follow(&dest) {
         return Err(183);
     }
     if let Some(parent) = dest.parent() {
@@ -2539,7 +2565,7 @@ pub fn format_size(bytes: u64) -> String {
     } else if value >= KB {
         format!("{:.1} KB", value / KB)
     } else {
-        format!("{} 字节", bytes)
+        win_locale::tr_format!("{} 字节", bytes)
     }
 }
 
@@ -2608,7 +2634,7 @@ pub fn create_folder(parent: &Path, name: &str) -> Result<PathBuf, u32> {
 /// Creates a new empty text document with a Windows-style unique name
 /// (`新建文本文档.txt`, `新建文本文档 (2).txt`, ...) inside `parent`.
 pub fn create_text_document(parent: &Path) -> Result<PathBuf, u32> {
-    let mut name = "新建文本文档.txt".to_string();
+    let mut name = win_locale::tr("新建文本文档.txt").to_string();
     let mut suffix = 2u32;
     loop {
         let target = parent.join(&name);
@@ -2619,7 +2645,7 @@ pub fn create_text_document(parent: &Path) -> Result<PathBuf, u32> {
         {
             Ok(_) => return Ok(target),
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && suffix <= 999 => {
-                name = format!("新建文本文档 ({}).txt", suffix);
+                name = win_locale::tr_format!("新建文本文档 ({}).txt", suffix);
                 suffix += 1;
             }
             Err(err) => return Err(err.raw_os_error().unwrap_or(1) as u32),
@@ -2633,7 +2659,7 @@ pub fn create_zip_folder(parent: &Path) -> Result<PathBuf, u32> {
     const EMPTY_ZIP: [u8; 22] = [
         b'P', b'K', 5, 6, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     ];
-    let mut name = "新建压缩(zipped)文件夹.zip".to_string();
+    let mut name = win_locale::tr("新建压缩(zipped)文件夹.zip").to_string();
     let mut suffix = 2u32;
     loop {
         let target = parent.join(&name);
@@ -2652,7 +2678,7 @@ pub fn create_zip_folder(parent: &Path) -> Result<PathBuf, u32> {
                 return Ok(target);
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && suffix <= 999 => {
-                name = format!("新建压缩(zipped)文件夹 ({}).zip", suffix);
+                name = win_locale::tr_format!("新建压缩(zipped)文件夹 ({}).zip", suffix);
                 suffix += 1;
             }
             Err(err) => return Err(err.raw_os_error().unwrap_or(1) as u32),
@@ -2683,7 +2709,7 @@ pub fn create_bitmap_image(parent: &Path) -> Result<PathBuf, u32> {
     bytes.extend_from_slice(&0u32.to_le_bytes());
     bytes.extend_from_slice(&0u32.to_le_bytes());
     bytes.resize(54 + PIXEL_BYTES, 0xFF);
-    let mut name = "新建位图图像.bmp".to_string();
+    let mut name = win_locale::tr("新建位图图像.bmp").to_string();
     let mut suffix = 2u32;
     loop {
         let target = parent.join(&name);
@@ -2702,7 +2728,7 @@ pub fn create_bitmap_image(parent: &Path) -> Result<PathBuf, u32> {
                 return Ok(target);
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists && suffix <= 999 => {
-                name = format!("新建位图图像 ({}).bmp", suffix);
+                name = win_locale::tr_format!("新建位图图像 ({}).bmp", suffix);
                 suffix += 1;
             }
             Err(err) => return Err(err.raw_os_error().unwrap_or(1) as u32),
@@ -2732,7 +2758,7 @@ pub fn create_shortcut(
     };
     let base = preferred
         .map(|name| name.to_string())
-        .unwrap_or_else(|| "新建快捷方式".to_string());
+        .unwrap_or_else(|| win_locale::tr("新建快捷方式").to_string());
     let init_hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
     let result = (|| -> windows::core::Result<PathBuf> {
         let link: IShellLinkW =
@@ -2793,7 +2819,7 @@ pub fn rename_entry(path: &Path, new_name: &str) -> Result<PathBuf, u32> {
     if path == target {
         return Ok(target);
     }
-    if target.exists() {
+    if path_exists_no_follow(&target) {
         return Err(183);
     }
     std::fs::rename(path, &target).map_err(|err| err.raw_os_error().unwrap_or(1) as u32)?;
@@ -2809,7 +2835,7 @@ pub fn existing_conflicts(sources: &[PathBuf], dest_dir: &Path) -> Vec<PathBuf> 
     for src in sources {
         if let Some(name) = src.file_name() {
             let target = dest_dir.join(name);
-            if src == &target || target.exists() {
+            if src == &target || path_exists_no_follow(&target) {
                 conflicts.push(target);
             }
         }
@@ -2824,7 +2850,7 @@ pub fn measure_paths(sources: &[PathBuf]) -> (u64, u64) {
         let Ok(meta) = std::fs::symlink_metadata(path) else {
             return;
         };
-        if meta.is_dir() {
+        if meta.is_dir() && !is_reparse_point(&meta) {
             if let Ok(entries) = std::fs::read_dir(path) {
                 for entry in entries.flatten() {
                     walk(&entry.path(), bytes, files);
@@ -2854,27 +2880,73 @@ fn copy_file_with_progress(
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .unwrap_or_default();
-    let mut reader = std::fs::File::open(src).map_err(|e| e.raw_os_error().unwrap_or(1) as u32)?;
-    let mut writer =
-        std::fs::File::create(dst).map_err(|e| e.raw_os_error().unwrap_or(1) as u32)?;
+    let mut reader = std::fs::File::open(src).map_err(io_code)?;
+    let mut writer = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dst)
+        .map_err(io_code)?;
     let mut buf = vec![0u8; 256 * 1024];
-    loop {
-        if cancel.load(Ordering::Relaxed) {
-            drop(writer);
-            let _ = std::fs::remove_file(dst);
-            return Err(ERR_CANCELLED);
+    let result = (|| -> Result<(), u32> {
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(ERR_CANCELLED);
+            }
+            let read = reader.read(&mut buf).map_err(io_code)?;
+            if read == 0 {
+                break;
+            }
+            writer.write_all(&buf[..read]).map_err(io_code)?;
+            *bytes_done = bytes_done.saturating_add(read as u64);
+            progress(*bytes_done, &name);
         }
-        let read = reader
-            .read(&mut buf)
-            .map_err(|e| e.raw_os_error().unwrap_or(1) as u32)?;
-        if read == 0 {
-            break;
-        }
-        writer
-            .write_all(&buf[..read])
-            .map_err(|e| e.raw_os_error().unwrap_or(1) as u32)?;
-        *bytes_done = bytes_done.saturating_add(read as u64);
-        progress(*bytes_done, &name);
+        writer.flush().map_err(io_code)
+    })();
+    if let Err(code) = result {
+        drop(writer);
+        let _ = std::fs::remove_file(dst);
+        return Err(code);
+    }
+    Ok(())
+}
+
+static TEMP_COPY_SEQ: AtomicU64 = AtomicU64::new(1);
+
+fn sibling_temp_path(dst: &Path) -> Result<PathBuf, u32> {
+    let parent = dst.parent().ok_or(3u32)?;
+    let seq = TEMP_COPY_SEQ.fetch_add(1, Ordering::Relaxed);
+    Ok(parent.join(format!(".winshell-tmp-{}-{seq}", std::process::id())))
+}
+
+/// Copies one file through a sibling temp file and renames it over `dst`, so
+/// cancellation or a write failure never truncates a pre-existing destination.
+fn copy_file_atomic(
+    src: &Path,
+    dst: &Path,
+    overwrite: bool,
+    bytes_done: &mut u64,
+    cancel: &AtomicBool,
+    progress: &mut dyn FnMut(u64, &str),
+) -> Result<(), u32> {
+    if !overwrite && path_exists_no_follow(dst) {
+        return Err(183);
+    }
+    let tmp = sibling_temp_path(dst)?;
+    if let Err(code) = copy_file_with_progress(src, &tmp, bytes_done, cancel, progress) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(code);
+    }
+    if cancel.load(Ordering::Relaxed) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(ERR_CANCELLED);
+    }
+    if !overwrite && path_exists_no_follow(dst) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(183);
+    }
+    if let Err(err) = std::fs::rename(&tmp, dst) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(err.raw_os_error().unwrap_or(1) as u32);
     }
     Ok(())
 }
@@ -2890,39 +2962,58 @@ fn copy_dir_recursive_progress(
     if cancel.load(Ordering::Relaxed) {
         return Err(ERR_CANCELLED);
     }
-    if dst.exists() {
-        if !overwrite {
-            return Err(183);
-        }
-        if !dst.is_dir() {
-            return Err(183);
-        }
-    } else {
-        std::fs::create_dir(dst).map_err(|e| e.raw_os_error().unwrap_or(1) as u32)?;
+    let src_meta = std::fs::symlink_metadata(src).map_err(io_code)?;
+    if is_reparse_point(&src_meta) || !src_meta.is_dir() {
+        return Err(ERR_NOT_SUPPORTED_REPARSE);
     }
-    let entries = std::fs::read_dir(src).map_err(|e| e.raw_os_error().unwrap_or(1) as u32)?;
+    match std::fs::symlink_metadata(dst) {
+        Ok(meta) => {
+            if is_reparse_point(&meta) {
+                return Err(ERR_NOT_SUPPORTED_REPARSE);
+            }
+            if !meta.is_dir() || !overwrite {
+                return Err(183);
+            }
+        }
+        Err(err) if is_not_found(&err) => {
+            std::fs::create_dir(dst).map_err(io_code)?;
+        }
+        Err(err) => return Err(io_code(err)),
+    }
+    let entries = std::fs::read_dir(src).map_err(io_code)?;
     for entry in entries {
-        let entry = entry.map_err(|e| e.raw_os_error().unwrap_or(1) as u32)?;
+        let entry = entry.map_err(io_code)?;
         let child_src = entry.path();
         let child_dst = dst.join(entry.file_name());
-        let meta = entry
-            .metadata()
-            .map_err(|e| e.raw_os_error().unwrap_or(1) as u32)?;
+        let meta = std::fs::symlink_metadata(&child_src).map_err(io_code)?;
+        if is_reparse_point(&meta) {
+            return Err(ERR_NOT_SUPPORTED_REPARSE);
+        }
         if meta.is_dir() {
             copy_dir_recursive_progress(
                 &child_src, &child_dst, overwrite, bytes_done, cancel, progress,
             )?;
         } else {
-            if child_dst.exists() {
-                if !overwrite {
-                    return Err(183);
+            match std::fs::symlink_metadata(&child_dst) {
+                Ok(dst_meta) => {
+                    if is_reparse_point(&dst_meta) {
+                        return Err(ERR_NOT_SUPPORTED_REPARSE);
+                    }
+                    if dst_meta.is_dir() || !overwrite {
+                        return Err(183);
+                    }
                 }
-                if child_dst.is_dir() {
-                    return Err(183);
-                }
-                let _ = std::fs::remove_file(&child_dst);
+                Err(err) if is_not_found(&err) => {}
+                Err(err) => return Err(io_code(err)),
             }
-            copy_file_with_progress(&child_src, &child_dst, bytes_done, cancel, progress)?;
+            copy_file_atomic(
+                &child_src,
+                &child_dst,
+                overwrite,
+                bytes_done,
+                cancel,
+                progress,
+            )?;
         }
     }
     Ok(())
@@ -2939,16 +3030,16 @@ fn unique_copy_target(src: &Path) -> Result<PathBuf, u32> {
     let ext = src.extension().and_then(|ext| ext.to_str());
     for index in 1..=9999u32 {
         let base = if index == 1 {
-            format!("{} - 副本", stem)
+            win_locale::tr_format!("{} - 副本", stem)
         } else {
-            format!("{} - 副本 ({})", stem, index)
+            win_locale::tr_format!("{} - 副本 ({})", stem, index)
         };
         let name = match ext {
             Some(ext) if !ext.is_empty() => format!("{}.{}", base, ext),
             _ => base,
         };
         let candidate = parent.join(name);
-        if !candidate.exists() {
+        if !path_exists_no_follow(&candidate) {
             return Ok(candidate);
         }
     }
@@ -2957,7 +3048,8 @@ fn unique_copy_target(src: &Path) -> Result<PathBuf, u32> {
 
 /// Copies a file or directory into `dest_dir` with byte progress and cancellation.
 /// When `overwrite` is false an existing destination yields error 183; when true,
-/// files are replaced and same-named directories are merged recursively.
+/// files are replaced atomically and same-named directories are merged recursively.
+/// Reparse points (junctions/symlinks) are refused with error 50, never followed.
 pub fn copy_entry_with_progress(
     src: &Path,
     dest_dir: &Path,
@@ -2968,8 +3060,9 @@ pub fn copy_entry_with_progress(
     let Some(name) = src.file_name() else {
         return Err(123);
     };
-    if !src.exists() {
-        return Err(2);
+    let src_meta = std::fs::symlink_metadata(src).map_err(io_code)?;
+    if is_reparse_point(&src_meta) {
+        return Err(ERR_NOT_SUPPORTED_REPARSE);
     }
     if !dest_dir.is_dir() {
         return Err(3);
@@ -2989,48 +3082,32 @@ pub fn copy_entry_with_progress(
     if path_is_within_source_dir(src, dest_dir) {
         return Err(87);
     }
-    let src_is_dir = std::fs::symlink_metadata(src)
-        .map(|m| m.is_dir())
-        .unwrap_or(false);
-    if target.exists() {
-        if !overwrite {
-            return Err(183);
+    let src_is_dir = src_meta.is_dir();
+    let target_meta = match std::fs::symlink_metadata(&target) {
+        Ok(meta) => Some(meta),
+        Err(err) if is_not_found(&err) => None,
+        Err(err) => return Err(io_code(err)),
+    };
+    let target_existed = target_meta.is_some();
+    if let Some(meta) = &target_meta {
+        if is_reparse_point(meta) {
+            return Err(ERR_NOT_SUPPORTED_REPARSE);
         }
-        if src_is_dir != target.is_dir() {
+        if !overwrite || src_is_dir != meta.is_dir() {
             return Err(183);
         }
     }
     let mut bytes_done = 0u64;
-    if src_is_dir {
-        copy_dir_recursive_progress(src, &target, overwrite, &mut bytes_done, cancel, progress)?;
-    } else if target.exists() {
-        // Copy to a sibling temp file first so cancelling/failing an overwrite
-        // never destroys the pre-existing destination file.
-        let tmp_name = format!(
-            ".{}.win-shell-tmp-{}",
-            name.to_string_lossy(),
-            std::process::id()
-        );
-        let tmp_target = dest_dir.join(tmp_name);
-        if let Err(code) =
-            copy_file_with_progress(src, &tmp_target, &mut bytes_done, cancel, progress)
-        {
-            let _ = std::fs::remove_file(&tmp_target);
-            return Err(code);
-        }
-        if cancel.load(Ordering::Relaxed) {
-            let _ = std::fs::remove_file(&tmp_target);
-            return Err(ERR_CANCELLED);
-        }
-        // `std::fs::rename` maps to MoveFileExW(MOVEFILE_REPLACE_EXISTING) on
-        // Windows, so replacing the destination is atomic: if it fails, the
-        // pre-existing destination file is left untouched.
-        if let Err(err) = std::fs::rename(&tmp_target, &target) {
-            let _ = std::fs::remove_file(&tmp_target);
-            return Err(err.raw_os_error().unwrap_or(1) as u32);
-        }
+    let result = if src_is_dir {
+        copy_dir_recursive_progress(src, &target, overwrite, &mut bytes_done, cancel, progress)
     } else {
-        copy_file_with_progress(src, &target, &mut bytes_done, cancel, progress)?;
+        copy_file_atomic(src, &target, overwrite, &mut bytes_done, cancel, progress)
+    };
+    if let Err(code) = result {
+        if src_is_dir && !target_existed {
+            let _ = remove_path_tree(&target);
+        }
+        return Err(code);
     }
     Ok(target)
 }
@@ -3039,10 +3116,11 @@ pub fn copy_entry_with_progress(
 /// the destination already exists). Used by redo to recreate a copy under its
 /// original " - 副本" name.
 pub fn copy_entry_to(src: &Path, target: &Path) -> Result<(), u32> {
-    if !src.exists() {
-        return Err(2);
+    let src_meta = std::fs::symlink_metadata(src).map_err(io_code)?;
+    if is_reparse_point(&src_meta) {
+        return Err(ERR_NOT_SUPPORTED_REPARSE);
     }
-    if target.exists() {
+    if path_exists_no_follow(target) {
         return Err(183);
     }
     if let Some(parent) = target.parent() {
@@ -3053,7 +3131,11 @@ pub fn copy_entry_to(src: &Path, target: &Path) -> Result<(), u32> {
             return Err(87);
         }
     }
-    copy_path_recursive(src, target)
+    if let Err(code) = copy_path_recursive(src, target) {
+        let _ = remove_path_tree(target);
+        return Err(code);
+    }
+    Ok(())
 }
 
 /// Copies a file or directory (recursively) into `dest_dir`, keeping its name.
@@ -3078,8 +3160,9 @@ pub fn move_entry_with_progress(
     let Some(name) = src.file_name() else {
         return Err(123);
     };
-    if !src.exists() {
-        return Err(2);
+    let src_meta = std::fs::symlink_metadata(src).map_err(io_code)?;
+    if is_reparse_point(&src_meta) {
+        return Err(ERR_NOT_SUPPORTED_REPARSE);
     }
     if !dest_dir.is_dir() {
         return Err(3);
@@ -3091,15 +3174,20 @@ pub fn move_entry_with_progress(
     if path_is_within_source_dir(src, dest_dir) {
         return Err(87);
     }
-    let target_exists = target.exists();
-    if target_exists && !overwrite {
-        return Err(183);
-    }
-    let src_is_dir = std::fs::symlink_metadata(src)
-        .map(|m| m.is_dir())
-        .unwrap_or(false);
-    if target_exists && src_is_dir != target.is_dir() {
-        return Err(183);
+    let target_meta = match std::fs::symlink_metadata(&target) {
+        Ok(meta) => Some(meta),
+        Err(err) if is_not_found(&err) => None,
+        Err(err) => return Err(io_code(err)),
+    };
+    let target_exists = target_meta.is_some();
+    let src_is_dir = src_meta.is_dir();
+    if let Some(meta) = &target_meta {
+        if is_reparse_point(meta) {
+            return Err(ERR_NOT_SUPPORTED_REPARSE);
+        }
+        if !overwrite || src_is_dir != meta.is_dir() {
+            return Err(183);
+        }
     }
     if !target_exists {
         match std::fs::rename(src, &target) {
@@ -3137,7 +3225,7 @@ pub fn delete_to_recycle_bin(path: &Path) -> Result<(), u32> {
     if path_str.trim().is_empty() {
         return Err(87);
     }
-    if !path.exists() {
+    if !path_exists_no_follow(path) {
         return Err(2); // ERROR_FILE_NOT_FOUND
     }
     if let Some(root) = std::env::var_os("WIN_SHELL_RECYCLE_ROOT") {
@@ -3428,13 +3516,13 @@ pub fn clear_file_clipboard() -> Result<(), u32> {
 /// Format a Win32 error code into a short zh-CN hint for UI messages.
 pub fn describe_error(code: u32) -> String {
     match code {
-        2 | 3 => "找不到指定的文件或文件夹".to_string(),
-        5 => "拒绝访问（权限不足或文件正在使用）".to_string(),
-        32 => "文件正被另一个程序使用".to_string(),
-        80 | 183 => "同名项目已存在".to_string(),
-        123 => "名称无效（包含非法字符或为保留名称）".to_string(),
-        145 => "目录不是空的".to_string(),
-        other => format!("Win32 错误 {}", other),
+        2 | 3 => win_locale::tr("找不到指定的文件或文件夹").to_string(),
+        5 => win_locale::tr("拒绝访问（权限不足或文件正在使用）").to_string(),
+        32 => win_locale::tr("文件正被另一个程序使用").to_string(),
+        80 | 183 => win_locale::tr("同名项目已存在").to_string(),
+        123 => win_locale::tr("名称无效（包含非法字符或为保留名称）").to_string(),
+        145 => win_locale::tr("目录不是空的").to_string(),
+        other => win_locale::tr_format!("Win32 错误 {}", other),
     }
 }
 
@@ -3831,9 +3919,9 @@ unsafe fn rewrite_undo_delete_item(
             return false;
         }
         let text = if let Some(verb) = undo_label {
-            format!("撤消 {verb}(&U)\tCtrl+Z")
+            win_locale::tr_format!("撤消 {verb}(&U)\tCtrl+Z")
         } else if can_undo_delete {
-            "撤消(&U)\tCtrl+Z".to_string()
+            win_locale::tr("撤消(&U)\tCtrl+Z").to_string()
         } else {
             // Keep the raw verb wording when nothing can be undone, just
             // disable it so it cannot act as a dead clickable entry.
@@ -4017,16 +4105,16 @@ unsafe fn build_view_submenu(
             add(
                 BG_CMD_VIEW_EXTRA_LARGE,
                 ShellViewStyle::ExtraLarge,
-                "超大图标(&X)",
+                win_locale::tr("超大图标(&X)"),
             );
         }
-        add(BG_CMD_VIEW_LARGE, ShellViewStyle::Large, "大图标(&R)");
-        add(BG_CMD_VIEW_MEDIUM, ShellViewStyle::Medium, "中等图标(&M)");
-        add(BG_CMD_VIEW_SMALL, ShellViewStyle::Small, "小图标(&N)");
+        add(BG_CMD_VIEW_LARGE, ShellViewStyle::Large, win_locale::tr("大图标(&R)"));
+        add(BG_CMD_VIEW_MEDIUM, ShellViewStyle::Medium, win_locale::tr("中等图标(&M)"));
+        add(BG_CMD_VIEW_SMALL, ShellViewStyle::Small, win_locale::tr("小图标(&N)"));
         if !desktop {
-            add(BG_CMD_VIEW_LIST, ShellViewStyle::List, "列表(&L)");
-            add(BG_CMD_VIEW_DETAILS, ShellViewStyle::Details, "详细信息(&D)");
-            add(BG_CMD_VIEW_TILES, ShellViewStyle::Tiles, "平铺(&S)");
+            add(BG_CMD_VIEW_LIST, ShellViewStyle::List, win_locale::tr("列表(&L)"));
+            add(BG_CMD_VIEW_DETAILS, ShellViewStyle::Details, win_locale::tr("详细信息(&D)"));
+            add(BG_CMD_VIEW_TILES, ShellViewStyle::Tiles, win_locale::tr("平铺(&S)"));
         }
         append_labeled_item(menu, MF_SEPARATOR, 0, "");
         append_labeled_item(
@@ -4037,7 +4125,7 @@ unsafe fn build_view_submenu(
                 MF_STRING
             },
             BG_CMD_AUTO_ARRANGE,
-            "自动排列图标(&A)",
+            win_locale::tr("自动排列图标(&A)"),
         );
         append_labeled_item(
             menu,
@@ -4047,7 +4135,7 @@ unsafe fn build_view_submenu(
                 MF_STRING
             },
             BG_CMD_ALIGN_TO_GRID,
-            "将图标与网格对齐(&I)",
+            win_locale::tr("将图标与网格对齐(&I)"),
         );
         Some(menu)
     }
@@ -4058,17 +4146,17 @@ unsafe fn build_sort_submenu(desktop: bool, state: ShellBackgroundMenuState) -> 
         let menu = CreatePopupMenu().ok()?;
         let entries: [(u32, ShellSortKey, &str); 4] = if desktop {
             [
-                (BG_CMD_SORT_NAME, ShellSortKey::Name, "名称(&N)"),
-                (BG_CMD_SORT_SECOND, ShellSortKey::Size, "大小"),
-                (BG_CMD_SORT_TYPE, ShellSortKey::Type, "项目类型"),
-                (BG_CMD_SORT_FOURTH, ShellSortKey::Modified, "修改日期"),
+                (BG_CMD_SORT_NAME, ShellSortKey::Name, win_locale::tr("名称(&N)")),
+                (BG_CMD_SORT_SECOND, ShellSortKey::Size, win_locale::tr("大小")),
+                (BG_CMD_SORT_TYPE, ShellSortKey::Type, win_locale::tr("项目类型")),
+                (BG_CMD_SORT_FOURTH, ShellSortKey::Modified, win_locale::tr("修改日期")),
             ]
         } else {
             [
-                (BG_CMD_SORT_NAME, ShellSortKey::Name, "名称(&N)"),
-                (BG_CMD_SORT_SECOND, ShellSortKey::Modified, "修改日期"),
-                (BG_CMD_SORT_TYPE, ShellSortKey::Type, "类型"),
-                (BG_CMD_SORT_FOURTH, ShellSortKey::Size, "大小"),
+                (BG_CMD_SORT_NAME, ShellSortKey::Name, win_locale::tr("名称(&N)")),
+                (BG_CMD_SORT_SECOND, ShellSortKey::Modified, win_locale::tr("修改日期")),
+                (BG_CMD_SORT_TYPE, ShellSortKey::Type, win_locale::tr("类型")),
+                (BG_CMD_SORT_FOURTH, ShellSortKey::Size, win_locale::tr("大小")),
             ]
         };
         for (id, key, label) in entries {
@@ -4089,7 +4177,7 @@ unsafe fn build_sort_submenu(desktop: bool, state: ShellBackgroundMenuState) -> 
                     MF_STRING
                 },
             BG_CMD_SORT_ASCENDING,
-            "递增(&A)",
+            win_locale::tr("递增(&A)"),
         );
         append_labeled_item(
             menu,
@@ -4100,7 +4188,7 @@ unsafe fn build_sort_submenu(desktop: bool, state: ShellBackgroundMenuState) -> 
                     MF_STRING
                 },
             BG_CMD_SORT_DESCENDING,
-            "递减(&D)",
+            win_locale::tr("递减(&D)"),
         );
         Some(menu)
     }
@@ -4112,8 +4200,8 @@ unsafe fn build_sort_submenu(desktop: bool, state: ShellBackgroundMenuState) -> 
 /// enabled state follows the clipboard.
 unsafe fn prepare_background_menu(menu: HMENU, desktop: bool, state: ShellBackgroundMenuState) {
     unsafe {
-        let view_label = wide_menu_text("查看(&V)");
-        let sort_label = wide_menu_text("排序方式(&O)");
+        let view_label = wide_menu_text(win_locale::tr("查看(&V)"));
+        let sort_label = wide_menu_text(win_locale::tr("排序方式(&O)"));
 
         // Detect whether Explorer's raw View submenu offers "超大图标":
         // Windows 10 desktop omits it while Win11 26H2/folder views include
@@ -4185,8 +4273,8 @@ unsafe fn prepare_background_menu(menu: HMENU, desktop: bool, state: ShellBackgr
             );
         }
 
-        let refresh_label = wide_menu_text("刷新(&E)");
-        let paste_label = wide_menu_text("粘贴(&P)");
+        let refresh_label = wide_menu_text(win_locale::tr("刷新(&E)"));
+        let paste_label = wide_menu_text(win_locale::tr("粘贴(&P)"));
         let mut index = 0i32;
         while index < GetMenuItemCount(Some(menu)) {
             let label = normalized_menu_label(&menu_label(menu, index));
@@ -4230,7 +4318,7 @@ unsafe fn prepare_background_menu(menu: HMENU, desktop: bool, state: ShellBackgr
         // titled 桌面 and Customize does nothing). Reroute them to host
         // actions that open the real folder's property sheet / sharing page.
         if !desktop {
-            let share_sub_label = wide_menu_text("共享给特定用户(&S)...");
+            let share_sub_label = wide_menu_text(win_locale::tr("共享给特定用户(&S)..."));
             for index in 0..GetMenuItemCount(Some(menu)) {
                 let label = normalized_menu_label(&menu_label(menu, index));
                 let sub = GetSubMenu(menu, index);
@@ -4294,8 +4382,8 @@ unsafe fn prepare_background_menu(menu: HMENU, desktop: bool, state: ShellBackgr
         }
         if !saw_undo_delete && state.can_undo_delete {
             let text = match state.undo_label {
-                Some(verb) => format!("撤消 {verb}(&U)\tCtrl+Z"),
-                None => "撤消(&U)\tCtrl+Z".to_string(),
+                Some(verb) => win_locale::tr_format!("撤消 {verb}(&U)\tCtrl+Z"),
+                None => win_locale::tr("撤消(&U)\tCtrl+Z").to_string(),
             };
             let undo_label = wide_menu_text(&text);
             let _ = AppendMenuW(
@@ -4672,12 +4760,12 @@ pub fn open_folder_properties(folder: &Path) -> Result<(), u32> {
 
 /// Opens the real folder's Properties dialog on the Customize page.
 pub fn open_folder_customize(folder: &Path) -> Result<(), u32> {
-    open_folder_property_page(folder, Some("自定义"))
+    open_folder_property_page(folder, Some(win_locale::tr("自定义")))
 }
 
 /// Opens the real folder's Properties dialog on the Sharing page.
 pub fn open_folder_sharing(folder: &Path) -> Result<(), u32> {
-    open_folder_property_page(folder, Some("共享"))
+    open_folder_property_page(folder, Some(win_locale::tr("共享")))
 }
 
 /// Shows the native Explorer folder-background menu for `folder` and returns
@@ -7185,5 +7273,108 @@ mod tests {
             assert_eq!(GetMenuItemID(rewritten_sub, 1), ITEM_CMD_OPEN_WITH);
             let _ = DestroyMenu(top);
         }
+    }
+
+    #[test]
+    fn copy_and_measure_refuse_junctions_without_touching_targets() {
+        let dir = temp_dir("copy-junction");
+        let outside = dir.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.txt"), b"secret").unwrap();
+        let tree = dir.join("tree");
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(tree.join("inner.txt"), b"inner").unwrap();
+        let link = tree.join("link");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&link)
+            .arg(&outside)
+            .status();
+        if status.is_ok_and(|s| s.success()) && link.exists() {
+            let (bytes, files) = measure_paths(std::slice::from_ref(&tree));
+            assert_eq!(bytes, 5, "junction target contents must not be counted");
+            assert_eq!(files, 2);
+
+            let dest = dir.join("dest");
+            std::fs::create_dir_all(&dest).unwrap();
+            assert_eq!(copy_entry(&tree, &dest), Err(ERR_NOT_SUPPORTED_REPARSE));
+            assert!(
+                !dest.join("tree").exists(),
+                "failed new directory copy must not leave a partial tree"
+            );
+            let exact = dir.join("exact");
+            assert_eq!(copy_entry_to(&tree, &exact), Err(ERR_NOT_SUPPORTED_REPARSE));
+            assert!(!exact.exists());
+
+            // Merging into an existing destination must refuse a junction there
+            // too instead of writing through it into the link target.
+            let src2 = dir.join("src2");
+            std::fs::create_dir_all(src2.join("sub")).unwrap();
+            std::fs::write(src2.join("sub").join("new.txt"), b"new").unwrap();
+            let dest2 = dir.join("dest2");
+            std::fs::create_dir_all(dest2.join("src2")).unwrap();
+            let dest_link = dest2.join("src2").join("sub");
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(&dest_link)
+                .arg(&outside)
+                .status();
+            assert!(status.is_ok_and(|s| s.success()) && dest_link.exists());
+            let cancel = AtomicBool::new(false);
+            assert_eq!(
+                copy_entry_with_progress(&src2, &dest2, true, &cancel, &mut |_, _| {}),
+                Err(ERR_NOT_SUPPORTED_REPARSE)
+            );
+            assert_eq!(std::fs::read(outside.join("secret.txt")).unwrap(), b"secret");
+            assert!(!outside.join("new.txt").exists());
+        } else {
+            eprintln!("junction fixture unavailable; skipping reparse assertions");
+        }
+        remove_path_tree(&dir).unwrap();
+    }
+
+    #[test]
+    fn cancelled_copies_preserve_existing_files_and_clean_partial_outputs() {
+        let dir = temp_dir("cancel-cleanup");
+        let src = dir.join("src");
+        let dest = dir.join("dest");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        let big = vec![9u8; 1024 * 1024];
+        std::fs::write(src.join("big.bin"), &big).unwrap();
+        std::fs::write(dest.join("big.bin"), b"old").unwrap();
+        let cancel = AtomicBool::new(false);
+        let result = copy_entry_with_progress(&src, &dest, true, &cancel, &mut |done, _| {
+            if done > 0 {
+                cancel.store(true, Ordering::Relaxed);
+            }
+        });
+        assert_eq!(result, Err(ERR_CANCELLED));
+        assert_eq!(
+            std::fs::read(dest.join("big.bin")).unwrap(),
+            b"old",
+            "cancelling an overwrite must leave the pre-existing file intact"
+        );
+        for entry in std::fs::read_dir(&dest).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            assert!(!name.starts_with(".winshell-tmp-"), "temp file leaked: {name}");
+        }
+
+        let fresh = dir.join("fresh");
+        std::fs::create_dir_all(&fresh).unwrap();
+        let cancel2 = AtomicBool::new(false);
+        let result =
+            copy_entry_with_progress(&src.join("big.bin"), &fresh, false, &cancel2, &mut |done, _| {
+                if done > 0 {
+                    cancel2.store(true, Ordering::Relaxed);
+                }
+            });
+        assert_eq!(result, Err(ERR_CANCELLED));
+        assert!(!fresh.join("big.bin").exists());
+        for entry in std::fs::read_dir(&fresh).unwrap().flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            assert!(!name.starts_with(".winshell-tmp-"), "temp file leaked: {name}");
+        }
+        remove_path_tree(&dir).unwrap();
     }
 }

@@ -28,9 +28,9 @@ pub fn format_bytes(bytes: u64) -> String {
 
 pub fn format_rate(bytes_per_sec: u64) -> String {
     if bytes_per_sec == 0 {
-        "0 MB/秒".to_string()
+        win_locale::tr("0 MB/秒").to_string()
     } else {
-        format!("{:.1} MB/秒", bytes_per_sec as f64 / (1024.0 * 1024.0))
+        win_locale::tr_format!("{:.1} MB/秒", bytes_per_sec as f64 / (1024.0 * 1024.0))
     }
 }
 

@@ -187,18 +187,15 @@ impl std::fmt::Display for TrayError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             TrayError::AlreadyExists => {
-                write!(
-                    f,
-                    "当前桌面已存在 Shell_TrayWnd（Explorer 正在运行），已跳过托盘协议监听"
-                )
+                write!(f, "{}", win_locale::tr_format!("当前桌面已存在 Shell_TrayWnd（Explorer 正在运行），已跳过托盘协议监听"))
             }
             TrayError::RegisterClassFailed(code) => {
-                write!(f, "注册 Shell_TrayWnd 窗口类失败（错误 {code}）")
+                write!(f, "{}", win_locale::tr_format!("注册 Shell_TrayWnd 窗口类失败（错误 {code}）"))
             }
             TrayError::CreateWindowFailed(code) => {
-                write!(f, "创建 Shell_TrayWnd 消息窗口失败（错误 {code}）")
+                write!(f, "{}", win_locale::tr_format!("创建 Shell_TrayWnd 消息窗口失败（错误 {code}）"))
             }
-            TrayError::Timeout => write!(f, "托盘协议监听线程启动超时"),
+            TrayError::Timeout => write!(f, "{}", win_locale::tr_format!("托盘协议监听线程启动超时")),
         }
     }
 }
@@ -471,13 +468,13 @@ pub fn notification_from_event(
             TRAY_NOTIFICATION_SEQ.fetch_add(1, Ordering::Relaxed)
         ),
         title: if title.is_empty() {
-            "通知".to_string()
+            win_locale::tr("通知").to_string()
         } else {
             title.to_string()
         },
         body: body.to_string(),
         source: if source.is_empty() {
-            "托盘图标".to_string()
+            win_locale::tr("托盘图标").to_string()
         } else {
             source.to_string()
         },
@@ -1960,7 +1957,7 @@ pub fn tray_display_title(entry: &TrayIconEntry) -> String {
     if !resolved.is_empty() {
         resolved
     } else {
-        "托盘图标".to_string()
+        win_locale::tr("托盘图标").to_string()
     }
 }
 

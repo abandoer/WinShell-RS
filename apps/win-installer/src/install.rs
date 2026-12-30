@@ -80,13 +80,13 @@ pub fn expand_env_placeholders(raw: &str) -> String {
 pub fn resolve_install_dir(raw: &str) -> Result<PathBuf, String> {
     let trimmed = raw.trim().trim_matches('"').trim();
     if trimmed.is_empty() {
-        return Err("安装目录不能为空".to_string());
+        return Err(win_locale::tr("安装目录不能为空").to_string());
     }
     let expanded = expand_env_placeholders(trimmed);
     let path = PathBuf::from(expanded);
     if !path.is_absolute() {
         return Err(
-            "安装目录必须是绝对路径（例如 C:\\Users\\name\\AppData\\Local\\Programs\\WinShell-RS）"
+            win_locale::tr("安装目录必须是绝对路径（例如 C:\\Users\\name\\AppData\\Local\\Programs\\WinShell-RS）")
                 .to_string(),
         );
     }
@@ -94,7 +94,7 @@ pub fn resolve_install_dir(raw: &str) -> Result<PathBuf, String> {
         .components()
         .any(|component| component.as_os_str() == "..")
     {
-        return Err("安装目录不能包含 ..".to_string());
+        return Err(win_locale::tr("安装目录不能包含 ..").to_string());
     }
     Ok(path)
 }
@@ -201,7 +201,7 @@ pub(crate) fn find_running_processes(install_dir: &Path, file_names: &[&str]) ->
 fn write_atomic(dest: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = dest
         .parent()
-        .ok_or_else(|| format!("无法确定目标目录：{}", dest.display()))?;
+        .ok_or_else(|| win_locale::tr_format!("无法确定目标目录：{}", dest.display()))?;
     let file_name = dest
         .file_name()
         .and_then(OsStr::to_str)
@@ -214,7 +214,7 @@ fn write_atomic(dest: &Path, bytes: &[u8]) -> Result<(), String> {
     })();
     if let Err(err) = write_result {
         let _ = fs::remove_file(&tmp);
-        return Err(format!("写入 {} 失败：{err}", dest.display()));
+        return Err(win_locale::tr_format!("写入 {} 失败：{err}", dest.display()));
     }
     // `std::fs::rename` uses MoveFileExW(MOVEFILE_REPLACE_EXISTING) on Windows:
     // the old file stays untouched if replacement fails. The previous WinShell
@@ -233,7 +233,7 @@ fn write_atomic(dest: &Path, bytes: &[u8]) -> Result<(), String> {
                     continue;
                 }
                 let _ = fs::remove_file(&tmp);
-                return Err(format!("保存 {} 失败：{err}", dest.display()));
+                return Err(win_locale::tr_format!("保存 {} 失败：{err}", dest.display()));
             }
         }
     }
@@ -243,10 +243,10 @@ fn write_atomic(dest: &Path, bytes: &[u8]) -> Result<(), String> {
 pub(crate) fn known_folder(csidl: u32) -> Result<PathBuf, String> {
     let mut path = [0u16; 260];
     unsafe { SHGetFolderPathW(None, csidl as i32, None, 0, &mut path) }
-        .map_err(|err| format!("读取系统特殊文件夹失败（CSIDL {csidl}）：{err}"))?;
+        .map_err(|err| win_locale::tr_format!("读取系统特殊文件夹失败（CSIDL {csidl}）：{err}"))?;
     let len = path.iter().position(|&ch| ch == 0).unwrap_or(path.len());
     if len == 0 {
-        return Err(format!("系统特殊文件夹路径为空（CSIDL {csidl}）"));
+        return Err(win_locale::tr_format!("系统特殊文件夹路径为空（CSIDL {csidl}）"));
     }
     Ok(PathBuf::from(String::from_utf16_lossy(&path[..len])))
 }
@@ -330,8 +330,8 @@ struct LegacyShortcutCleanup {
 
 fn legacy_shortcut_candidates(install_dir: &Path) -> Result<Vec<LegacyShortcutCleanup>, String> {
     let roots = [
-        ("桌面", known_folder(CSIDL_DESKTOPDIRECTORY)?),
-        ("开始菜单", known_folder(CSIDL_PROGRAMS)?),
+        (win_locale::tr("桌面"), known_folder(CSIDL_DESKTOPDIRECTORY)?),
+        (win_locale::tr("开始菜单"), known_folder(CSIDL_PROGRAMS)?),
     ];
     let mut pending = Vec::new();
     for (root_label, root_dir) in roots {
@@ -357,7 +357,7 @@ fn remove_pending_legacy_shortcuts(
     let mut removed = 0usize;
     for item in pending {
         progress(
-            &format!("正在清理旧版{}快捷方式：{}", item.label, item.lnk.display()),
+            &win_locale::tr_format!("正在清理旧版{}快捷方式：{}", item.label, item.lnk.display()),
             *step,
             total,
         );
@@ -368,7 +368,7 @@ fn remove_pending_legacy_shortcuts(
             }
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
             Err(err) => {
-                return Err(format!(
+                return Err(win_locale::tr_format!(
                     "无法清理旧版快捷方式 {}：{err}；请关闭占用该文件的程序后重试",
                     item.lnk.display()
                 ));
@@ -409,12 +409,12 @@ where
     F: FnMut(&str, usize, usize),
 {
     if selected.is_empty() {
-        return Err("请至少选择一个要安装的组件".to_string());
+        return Err(win_locale::tr("请至少选择一个要安装的组件").to_string());
     }
     let install_dir = resolve_install_dir(install_dir_raw)?;
     let files = needed_files(selected);
     if files.is_empty() {
-        return Err("所选组件没有可安装文件".to_string());
+        return Err(win_locale::tr("所选组件没有可安装文件").to_string());
     }
 
     let missing: Vec<&str> = files
@@ -423,7 +423,7 @@ where
         .filter(|name| !payload::has_payload(name))
         .collect();
     if !missing.is_empty() {
-        return Err(format!(
+        return Err(win_locale::tr_format!(
             "安装包缺少嵌入文件：{}；请运行 scripts/build-installer.ps1 重新构建安装器",
             missing.join("、")
         ));
@@ -435,7 +435,7 @@ where
         Vec::new()
     };
     if !running.is_empty() {
-        return Err(format!(
+        return Err(win_locale::tr_format!(
             "以下程序正在运行，请先关闭后重试：{}",
             running.join("、")
         ));
@@ -445,7 +445,7 @@ where
     let total = files.len() + legacy_shortcuts.len();
 
     fs::create_dir_all(&install_dir)
-        .map_err(|err| format!("创建安装目录 {} 失败：{err}", install_dir.display()))?;
+        .map_err(|err| win_locale::tr_format!("创建安装目录 {} 失败：{err}", install_dir.display()))?;
 
     let mut step = 0usize;
     let removed_legacy_shortcuts =
@@ -453,14 +453,14 @@ where
 
     let mut installed_files = Vec::new();
     for file_name in &files {
-        progress(&format!("正在安装：{file_name}"), step, total);
+        progress(&win_locale::tr_format!("正在安装：{file_name}"), step, total);
         let bytes = payload::decode(file_name)?;
         write_atomic(&install_dir.join(file_name), &bytes)?;
         installed_files.push((*file_name).to_string());
         step += 1;
     }
 
-    progress("文件处理完成（不创建桌面或开始菜单快捷方式）", total, total);
+    progress(win_locale::tr("文件处理完成（不创建桌面或开始菜单快捷方式）"), total, total);
     Ok(InstallSummary {
         install_dir,
         components: selected.to_vec(),
@@ -471,7 +471,7 @@ where
 
 /// Opens the native folder picker. Returns `None` if the user cancels.
 pub fn browse_for_folder(owner: HWND, initial: &str) -> Option<String> {
-    let title = wide_str("选择 WinShell-RS 安装目录");
+    let title = wide_str(win_locale::tr("选择 WinShell-RS 安装目录"));
     let mut display = [0u16; 260];
     let browse = BROWSEINFOW {
         hwndOwner: owner,

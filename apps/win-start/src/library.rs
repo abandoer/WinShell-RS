@@ -31,7 +31,7 @@ impl StartApp {
         // Windows' own Start menu localizes Explorer's display name; shortcut
         // file stems stay English on disk ("File Explorer.lnk").
         if name.eq_ignore_ascii_case("file explorer") {
-            name = "文件资源管理器".to_string();
+            name = win_locale::tr("文件资源管理器").to_string();
         }
         Self {
             name,
@@ -1244,7 +1244,7 @@ pub fn current_user_name() -> String {
             }
         }
     }
-    "本地用户".to_string()
+    win_locale::tr("本地用户").to_string()
 }
 
 /// Reads the signed-in Microsoft account email from the current user's
@@ -1437,12 +1437,13 @@ pub fn next_folder_id(folders: &[AppFolder]) -> String {
 /// Native-style default folder name, disambiguated when one already exists.
 pub fn next_folder_name(folders: &[AppFolder]) -> String {
     let used: HashSet<&str> = folders.iter().map(|folder| folder.name.as_str()).collect();
-    if !used.contains("新建文件夹") {
-        return "新建文件夹".to_string();
+    let first = win_locale::tr("新建文件夹");
+    if !used.contains(first) {
+        return first.to_string();
     }
     let mut index = 2u32;
     loop {
-        let candidate = format!("新建文件夹 ({index})");
+        let candidate = win_locale::tr_format!("新建文件夹 ({index})");
         if !used.contains(candidate.as_str()) {
             return candidate;
         }

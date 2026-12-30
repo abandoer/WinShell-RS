@@ -203,7 +203,7 @@ pub fn show_win_x_menu(screen_x: i32, screen_y: i32) -> Option<WinXAction> {
     let power_menu = unsafe { CreatePopupMenu() }.ok()?;
     unsafe {
         for entry in WIN_X_POWER_ENTRIES {
-            let label = wide(entry.label);
+            let label = wide(win_locale::tr(entry.label));
             let _ = AppendMenuW(
                 power_menu,
                 MF_STRING,
@@ -217,7 +217,7 @@ pub fn show_win_x_menu(screen_x: i32, screen_y: i32) -> Option<WinXAction> {
                     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
                 }
                 WinXEntryKind::PowerSubmenu => {
-                    let label = wide(entry.label);
+                    let label = wide(win_locale::tr(entry.label));
                     let _ = AppendMenuW(
                         menu,
                         MF_POPUP,
@@ -226,7 +226,7 @@ pub fn show_win_x_menu(screen_x: i32, screen_y: i32) -> Option<WinXAction> {
                     );
                 }
                 WinXEntryKind::Item(_) => {
-                    let label = wide(entry.label);
+                    let label = wide(win_locale::tr(entry.label));
                     let _ = AppendMenuW(menu, MF_STRING, entry.id as usize, PCWSTR(label.as_ptr()));
                 }
             }

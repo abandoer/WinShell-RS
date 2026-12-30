@@ -48,7 +48,7 @@ const USAGE: &str = "\
   生产 install 前会检查 win-shell.exe / win-shell-launcher.exe 均存在，并先写完整备份。";
 
 fn usage_error(message: &str) -> i32 {
-    eprintln!("错误：{message}");
+    eprintln!("{}", win_locale::tr_format!("错误：{message}"));
     eprintln!("{USAGE}");
     2
 }
@@ -75,10 +75,10 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
             }
             "--exe-dir" | "--drill-root" | "--backup" => {
                 let Some(value) = args.get(index + 1) else {
-                    return Err(format!("{arg} 缺少参数值"));
+                    return Err(win_locale::tr_format!("{arg} 缺少参数值"));
                 };
                 if value.is_empty() {
-                    return Err(format!("{arg} 参数值不能为空"));
+                    return Err(win_locale::tr_format!("{arg} 参数值不能为空"));
                 }
                 match arg.as_str() {
                     "--exe-dir" => parsed.exe_dir = Some(PathBuf::from(value)),
@@ -89,11 +89,11 @@ fn parse_args(args: &[String]) -> Result<CliArgs, String> {
                 index += 1;
             }
             other if other.starts_with('-') => {
-                return Err(format!("未知参数：{other}"));
+                return Err(win_locale::tr_format!("未知参数：{other}"));
             }
             other => {
                 if command.is_some() {
-                    return Err(format!("多余的参数：{other}"));
+                    return Err(win_locale::tr_format!("多余的参数：{other}"));
                 }
                 command = Some(other.to_string());
             }
@@ -135,7 +135,7 @@ fn run(parsed: &CliArgs) -> Result<i32, String> {
             || !matches!(parsed.command.as_str(), "install" | "uninstall"))
     {
         return Err(
-            "--confirm-production 仅可用于不带 --drill-root/--dry-run 的 install 或 uninstall"
+            win_locale::tr("--confirm-production 仅可用于不带 --drill-root/--dry-run 的 install 或 uninstall")
                 .to_string(),
         );
     }
@@ -192,12 +192,12 @@ fn run(parsed: &CliArgs) -> Result<i32, String> {
         "cleanup-drill" => {
             if parsed.dry_run {
                 let Some(base) = routing.drill_base() else {
-                    return Err("仅演练模式允许清理演练注册表容器".to_string());
+                    return Err(win_locale::tr("仅演练模式允许清理演练注册表容器").to_string());
                 };
-                println!(
+                println!("{}", win_locale::tr_format!(
                     "[计划] 将清理演练容器 HKCU\\{} 及其全部子键（未执行，--dry-run）",
                     base.prefix
-                );
+                ));
                 Ok(0)
             } else {
                 let lines = cleanup_drill(&routing).map_err(|error| error.to_string())?;
@@ -205,7 +205,7 @@ fn run(parsed: &CliArgs) -> Result<i32, String> {
                 Ok(0)
             }
         }
-        other => Err(format!("未知子命令：{other}")),
+        other => Err(win_locale::tr_format!("未知子命令：{other}")),
     }
 }
 
@@ -219,11 +219,15 @@ fn main() {
         println!("{USAGE}");
         std::process::exit(0);
     }
+    let unknown_command = !matches!(
+        parsed.command.as_str(),
+        "help" | "status" | "plan" | "install" | "uninstall" | "cleanup-drill"
+    );
     match run(&parsed) {
         Ok(code) => std::process::exit(code),
         Err(message) => {
-            eprintln!("错误：{message}");
-            if message.starts_with("未知子命令") {
+            eprintln!("{}", win_locale::tr_format!("错误：{message}"));
+            if unknown_command {
                 eprintln!("{USAGE}");
                 std::process::exit(2);
             }

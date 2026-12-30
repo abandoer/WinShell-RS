@@ -28,10 +28,10 @@ pub enum DesktopSortChoice {
 impl DesktopSortChoice {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Name => "名称",
-            Self::Size => "大小",
-            Self::Type => "项目类型",
-            Self::Date => "修改日期",
+            Self::Name => win_locale::tr("名称"),
+            Self::Size => win_locale::tr("大小"),
+            Self::Type => win_locale::tr("项目类型"),
+            Self::Date => win_locale::tr("修改日期"),
         }
     }
 
@@ -239,7 +239,7 @@ unsafe fn append_sort_submenu(menu: HMENU, current: DesktopSortChoice) {
         };
         unsafe { append_item(submenu, flags, choice.command(), choice.label()) };
     }
-    let label = wide("排序方式");
+    let label = wide(win_locale::tr("排序方式"));
     let _ = unsafe { AppendMenuW(menu, MF_POPUP, submenu.0 as usize, PCWSTR(label.as_ptr())) };
 }
 
@@ -248,51 +248,51 @@ unsafe fn append_new_submenu(menu: HMENU) {
         return;
     };
     unsafe {
-        append_item(submenu, MF_STRING, MENU_NEW_FOLDER, "文件夹");
-        append_item(submenu, MF_STRING, MENU_NEW_TEXT, "文本文档");
-        append_item(submenu, MF_STRING, MENU_NEW_SHORTCUT, "快捷方式");
+        append_item(submenu, MF_STRING, MENU_NEW_FOLDER, win_locale::tr("文件夹"));
+        append_item(submenu, MF_STRING, MENU_NEW_TEXT, win_locale::tr("文本文档"));
+        append_item(submenu, MF_STRING, MENU_NEW_SHORTCUT, win_locale::tr("快捷方式"));
     }
-    let label = wide("新建");
+    let label = wide(win_locale::tr("新建"));
     let _ = unsafe { AppendMenuW(menu, MF_POPUP, submenu.0 as usize, PCWSTR(label.as_ptr())) };
 }
 
 unsafe fn append_background_items(menu: HMENU, classic: bool, sort_choice: DesktopSortChoice) {
     unsafe {
         append_sort_submenu(menu, sort_choice);
-        append_item(menu, MF_STRING, MENU_REFRESH, "刷新");
+        append_item(menu, MF_STRING, MENU_REFRESH, win_locale::tr("刷新"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         append_new_submenu(menu);
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        append_item(menu, MF_STRING, MENU_DISPLAY_SETTINGS, "显示设置");
-        append_item(menu, MF_STRING, MENU_PERSONALIZE, "个性化");
+        append_item(menu, MF_STRING, MENU_DISPLAY_SETTINGS, win_locale::tr("显示设置"));
+        append_item(menu, MF_STRING, MENU_PERSONALIZE, win_locale::tr("个性化"));
         if !classic {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            append_item(menu, MF_STRING, MENU_BACKGROUND_MORE, "显示更多选项");
+            append_item(menu, MF_STRING, MENU_BACKGROUND_MORE, win_locale::tr("显示更多选项"));
         }
     }
 }
 
 unsafe fn append_entry_items(menu: HMENU, classic: bool, pinned_quick: bool) {
     unsafe {
-        append_item(menu, MF_STRING, MENU_ENTRY_OPEN, "打开");
+        append_item(menu, MF_STRING, MENU_ENTRY_OPEN, win_locale::tr("打开"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        append_item(menu, MF_STRING, MENU_ENTRY_RENAME, "重命名");
-        append_item(menu, MF_STRING, MENU_ENTRY_DELETE, "删除");
+        append_item(menu, MF_STRING, MENU_ENTRY_RENAME, win_locale::tr("重命名"));
+        append_item(menu, MF_STRING, MENU_ENTRY_DELETE, win_locale::tr("删除"));
         append_item(
             menu,
             MF_STRING,
             MENU_ENTRY_PIN,
             if pinned_quick {
-                "从快速访问取消固定"
+                win_locale::tr("从快速访问取消固定")
             } else {
-                "固定到快速访问"
+                win_locale::tr("固定到快速访问")
             },
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        append_item(menu, MF_STRING, MENU_ENTRY_PROPERTIES, "属性");
+        append_item(menu, MF_STRING, MENU_ENTRY_PROPERTIES, win_locale::tr("属性"));
         if !classic {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            append_item(menu, MF_STRING, MENU_ENTRY_MORE, "显示更多选项");
+            append_item(menu, MF_STRING, MENU_ENTRY_MORE, win_locale::tr("显示更多选项"));
         }
     }
 }
@@ -307,70 +307,70 @@ fn recycle_empty_item_flags(empty: bool) -> MENU_ITEM_FLAGS {
 
 unsafe fn append_recycle_items(menu: HMENU, classic: bool, empty: bool) {
     unsafe {
-        append_item(menu, MF_STRING, MENU_RECYCLE_OPEN, "打开");
+        append_item(menu, MF_STRING, MENU_RECYCLE_OPEN, win_locale::tr("打开"));
         append_item(
             menu,
             recycle_empty_item_flags(empty),
             MENU_RECYCLE_EMPTY,
-            "清空回收站",
+            win_locale::tr("清空回收站"),
         );
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        append_item(menu, MF_STRING, MENU_RECYCLE_PROPERTIES, "属性");
+        append_item(menu, MF_STRING, MENU_RECYCLE_PROPERTIES, win_locale::tr("属性"));
         if !classic {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            append_item(menu, MF_STRING, MENU_RECYCLE_MORE, "显示更多选项");
+            append_item(menu, MF_STRING, MENU_RECYCLE_MORE, win_locale::tr("显示更多选项"));
         }
     }
 }
 
 unsafe fn append_this_pc_items(menu: HMENU, classic: bool) {
     unsafe {
-        append_item(menu, MF_STRING, MENU_THIS_PC_OPEN, "打开");
-        append_item(menu, MF_STRING, MENU_THIS_PC_MANAGE, "管理");
+        append_item(menu, MF_STRING, MENU_THIS_PC_OPEN, win_locale::tr("打开"));
+        append_item(menu, MF_STRING, MENU_THIS_PC_MANAGE, win_locale::tr("管理"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        append_item(menu, MF_STRING, MENU_THIS_PC_PROPERTIES, "属性");
+        append_item(menu, MF_STRING, MENU_THIS_PC_PROPERTIES, win_locale::tr("属性"));
         if !classic {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            append_item(menu, MF_STRING, MENU_THIS_PC_MORE, "显示更多选项");
+            append_item(menu, MF_STRING, MENU_THIS_PC_MORE, win_locale::tr("显示更多选项"));
         }
     }
 }
 
 unsafe fn append_other_items(menu: HMENU, classic: bool) {
     unsafe {
-        append_item(menu, MF_STRING, MENU_OTHER_OPEN, "打开");
+        append_item(menu, MF_STRING, MENU_OTHER_OPEN, win_locale::tr("打开"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-        append_item(menu, MF_STRING, MENU_OTHER_PROPERTIES, "属性");
+        append_item(menu, MF_STRING, MENU_OTHER_PROPERTIES, win_locale::tr("属性"));
         if !classic {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            append_item(menu, MF_STRING, MENU_OTHER_MORE, "显示更多选项");
+            append_item(menu, MF_STRING, MENU_OTHER_MORE, win_locale::tr("显示更多选项"));
         }
     }
 }
 
 unsafe fn append_multi_items(menu: HMENU, classic: bool, all_dirs: bool, count: usize) {
     unsafe {
-        append_item(menu, MF_STRING, MENU_MULTI_OPEN, "打开");
+        append_item(menu, MF_STRING, MENU_MULTI_OPEN, win_locale::tr("打开"));
         let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
         append_item(
             menu,
             MF_STRING,
             MENU_MULTI_DELETE,
             if all_dirs {
-                "删除文件夹"
+                win_locale::tr("删除文件夹")
             } else {
-                "删除"
+                win_locale::tr("删除")
             },
         );
         append_item(
             menu,
             MF_STRING,
             MENU_MULTI_PROPERTIES,
-            &format!("属性（{count} 个项目）"),
+            &win_locale::tr_format!("属性（{count} 个项目）"),
         );
         if !classic {
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            append_item(menu, MF_STRING, MENU_MULTI_MORE, "显示更多选项");
+            append_item(menu, MF_STRING, MENU_MULTI_MORE, win_locale::tr("显示更多选项"));
         }
     }
 }

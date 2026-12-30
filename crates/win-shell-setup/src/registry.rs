@@ -379,13 +379,13 @@ impl RegistryBase {
     /// alphanumerics, `_` and `-` so it cannot escape the drill container.
     pub fn hkcu_drill(id: &str) -> Result<Self, String> {
         if id.is_empty() || id.len() > 64 {
-            return Err("演练标识必须为 1..=64 个字符".to_string());
+            return Err(win_locale::tr("演练标识必须为 1..=64 个字符").to_string());
         }
         if !id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
         {
-            return Err("演练标识只能包含 ASCII 字母、数字、下划线和连字符".to_string());
+            return Err(win_locale::tr("演练标识只能包含 ASCII 字母、数字、下划线和连字符").to_string());
         }
         Ok(Self {
             hive: Hive::Hkcu,

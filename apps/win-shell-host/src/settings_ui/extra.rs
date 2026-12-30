@@ -257,20 +257,20 @@ pub(super) struct UpdateInfo {
 impl UpdateInfo {
     pub fn service_state(&self) -> &'static str {
         if self.service_running {
-            "正在运行"
+            win_locale::tr("正在运行")
         } else {
-            "已停止"
+            win_locale::tr("已停止")
         }
     }
 
     pub fn start_type_label(&self) -> &'static str {
         match self.service_start_type {
-            0 => "引导启动",
-            1 => "系统启动",
-            2 => "自动",
-            3 => "手动",
-            4 => "已禁用",
-            _ => "未知",
+            0 => win_locale::tr("引导启动"),
+            1 => win_locale::tr("系统启动"),
+            2 => win_locale::tr("自动"),
+            3 => win_locale::tr("手动"),
+            4 => win_locale::tr("已禁用"),
+            _ => win_locale::tr("未知"),
         }
     }
 }
@@ -587,18 +587,18 @@ pub(super) fn read_hotfixes() -> Vec<HotfixEntry> {
             let date = unsafe { entry.Date().unwrap_or(0.0) };
             let operation = unsafe { entry.Operation().map(|op| op.0) }.unwrap_or(0);
             let id = parse_kb_id(&title).unwrap_or_else(|| match operation {
-                1 => "安装更新".to_string(),
-                2 => "卸载更新".to_string(),
-                _ => "更新记录".to_string(),
+                1 => win_locale::tr("安装更新").to_string(),
+                2 => win_locale::tr("卸载更新").to_string(),
+                _ => win_locale::tr("更新记录").to_string(),
             });
             let desc = if operation == 2 && !title.contains("卸载") {
-                format!("卸载：{title}")
+                win_locale::tr_format!("卸载：{title}")
             } else if title.is_empty() {
                 let result = unsafe { entry.ResultCode().map(|code| code.0) }.unwrap_or(0);
                 if result == 2 {
-                    "已安装".to_string()
+                    win_locale::tr("已安装").to_string()
                 } else {
-                    "系统更新记录".to_string()
+                    win_locale::tr("系统更新记录").to_string()
                 }
             } else {
                 title
@@ -635,17 +635,17 @@ pub(super) fn read_firewall_profiles() -> Vec<FirewallProfile> {
     vec![
         FirewallProfile {
             key: "Domain",
-            title: "域网络",
+            title: win_locale::tr("域网络"),
             enabled: read("DomainProfile"),
         },
         FirewallProfile {
             key: "Private",
-            title: "专用网络",
+            title: win_locale::tr("专用网络"),
             enabled: read("StandardProfile"),
         },
         FirewallProfile {
             key: "Public",
-            title: "公用网络",
+            title: win_locale::tr("公用网络"),
             enabled: read("PublicProfile"),
         },
     ]
@@ -739,9 +739,9 @@ pub(super) fn read_sharing_state() -> SharingState {
     let server = win_sysinfo::query_service_config("LanmanServer")
         .map(|config| config.running)
         .unwrap_or(false);
-    state.detail = format!(
+    state.detail = win_locale::tr_format!(
         "服务器服务 (LanmanServer)：{}",
-        if server { "正在运行" } else { "已停止" }
+        if server { win_locale::tr("正在运行") } else { win_locale::tr("已停止") }
     );
     state
 }
@@ -839,7 +839,7 @@ fn friendly_power_name(fallback: &str) -> Option<String> {
     } else if lower.contains("power saver") {
         "节能"
     } else if lower.contains("balanced") {
-        "平衡"
+        win_locale::tr("平衡")
     } else {
         return Some(fallback.to_string());
     };
@@ -902,9 +902,9 @@ pub(super) fn read_power_info() -> PowerInfo {
         info.plans.push((
             String::new(),
             if info.on_ac {
-                "当前电源方案（无法枚举）".to_string()
+                win_locale::tr("当前电源方案（无法枚举）").to_string()
             } else {
-                "节能（电池供电）".to_string()
+                win_locale::tr("节能（电池供电）").to_string()
             },
         ));
     }
@@ -1033,7 +1033,7 @@ pub(super) fn read_default_apps() -> Vec<DefaultAppEntry> {
             prog.clone()
         };
         if app_name.eq_ignore_ascii_case("Windows.System.Launcher") {
-            app_name = "选取应用".to_string();
+            app_name = win_locale::tr("选取应用").to_string();
         }
         // Only show a meaningful secondary line; raw AppX package ids and
         // registry paths are internal details that native Settings never shows.
@@ -1082,12 +1082,12 @@ fn query_assoc_string(ext: &str, what: ASSOCSTR) -> String {
 
 fn friendly_locale(tag: &str) -> String {
     match tag {
-        "zh-CN" | "zh-Hans-CN" | "zh-Hans" => "中文（简体）".to_string(),
-        "zh-TW" | "zh-Hant-TW" | "zh-Hant" | "zh-HK" => "中文（繁体）".to_string(),
-        "en-US" => "英语（美国）".to_string(),
-        "en-GB" => "英语（英国）".to_string(),
-        "ja-JP" => "日语".to_string(),
-        "ko-KR" => "韩语".to_string(),
+        "zh-CN" | "zh-Hans-CN" | "zh-Hans" => win_locale::tr("中文（简体）").to_string(),
+        "zh-TW" | "zh-Hant-TW" | "zh-Hant" | "zh-HK" => win_locale::tr("中文（繁体）").to_string(),
+        "en-US" => win_locale::tr("英语（美国）").to_string(),
+        "en-GB" => win_locale::tr("英语（英国）").to_string(),
+        "ja-JP" => win_locale::tr("日语").to_string(),
+        "ko-KR" => win_locale::tr("韩语").to_string(),
         other => other.to_string(),
     }
 }
@@ -1130,12 +1130,12 @@ pub(super) fn read_language_info() -> LanguageInfo {
         entries.sort_by_key(|(index, _)| *index);
         for (_, code) in entries {
             let label = match code.as_str() {
-                "00000804" => "中文（简体）美式键盘",
-                "00000409" => "英语（美国）美式键盘",
-                "00000404" => "中文（繁体）美式键盘",
-                "00000411" => "日语键盘",
-                "00000412" => "韩语键盘",
-                "d0010804" => "微软拼音",
+                "00000804" => win_locale::tr("中文（简体）美式键盘"),
+                "00000409" => win_locale::tr("英语（美国）美式键盘"),
+                "00000404" => win_locale::tr("中文（繁体）美式键盘"),
+                "00000411" => win_locale::tr("日语键盘"),
+                "00000412" => win_locale::tr("韩语键盘"),
+                "d0010804" => win_locale::tr("微软拼音"),
                 other => other,
             };
             info.keyboards.push(label.to_string());
@@ -1172,7 +1172,7 @@ pub(super) fn collect_background_options() -> Vec<BackgroundOption> {
             let name = path
                 .file_stem()
                 .and_then(|name| name.to_str())
-                .unwrap_or("壁纸")
+                .unwrap_or(win_locale::tr("壁纸"))
                 .to_string();
             out.push(BackgroundOption { name, path });
         }
@@ -1190,7 +1190,7 @@ pub(super) fn collect_background_options() -> Vec<BackgroundOption> {
         let name = current
             .file_stem()
             .and_then(|name| name.to_str())
-            .unwrap_or("当前背景")
+            .unwrap_or(win_locale::tr("当前背景"))
             .to_string();
         options.insert(
             0,

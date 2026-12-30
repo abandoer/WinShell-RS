@@ -61,6 +61,19 @@ pub fn truncate_chars(text: &str, max_chars: usize) -> String {
     }
 }
 
+/// GPUI font that follows Windows' active UI font plus installed language
+/// fonts (Microsoft YaHei UI, Yu Gothic UI, Malgun Gothic, ...), never bundling
+/// fonts of its own.
+pub fn native_ui_font() -> gpui_kit::Font {
+    gpui_kit::Font {
+        family: ".SystemUIFont".into(),
+        fallbacks: Some(gpui_kit::FontFallbacks::from_fonts(
+            win_locale::ui_font_fallbacks(),
+        )),
+        ..Default::default()
+    }
+}
+
 /// Re-applies the non-client frame (native title bar / caption buttons) dark or
 /// light mode for every top-level GPUI window owned by this process.
 ///
@@ -175,22 +188,22 @@ impl MaterialCaps {
     pub fn fallback_reasons(&self) -> Vec<&'static str> {
         let mut reasons = Vec::new();
         if self.windows_build < 22000 {
-            reasons.push("系统版本低于 Windows 11，不支持 Mica");
+            reasons.push(win_locale::tr("系统版本低于 Windows 11，不支持 Mica"));
         }
         if !self.composition_enabled {
-            reasons.push("DWM 桌面合成未启用");
+            reasons.push(win_locale::tr("DWM 桌面合成未启用"));
         }
         if !self.transparency_enabled {
-            reasons.push("系统“透明效果”已关闭");
+            reasons.push(win_locale::tr("系统“透明效果”已关闭"));
         }
         if self.high_contrast {
-            reasons.push("高对比度模式已开启");
+            reasons.push(win_locale::tr("高对比度模式已开启"));
         }
         if self.remote_session {
-            reasons.push("当前为远程桌面会话");
+            reasons.push(win_locale::tr("当前为远程桌面会话"));
         }
         if self.virtual_display {
-            reasons.push("当前显示器为虚拟/镜像/间接显示适配器，DWM 将 Mica 降级为纯色");
+            reasons.push(win_locale::tr("当前显示器为虚拟/镜像/间接显示适配器，DWM 将 Mica 降级为纯色"));
         }
         reasons
     }

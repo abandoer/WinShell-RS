@@ -110,7 +110,7 @@ impl PlannedValue {
     /// `HKCU\Software\... -> (默认)` style location for log output.
     pub fn location(&self) -> String {
         let name = if self.name.is_empty() {
-            "(默认)".to_string()
+            win_locale::tr("(默认)").to_string()
         } else {
             self.name.clone()
         };
@@ -177,22 +177,22 @@ pub fn build_plan_for(options: &PlanOptions, features: PlanFeatures) -> Vec<Plan
                 subkey: shell_key.clone(),
                 name: String::new(),
                 data: RegValueData::Sz(FOLDER_VERB_KEY.to_string()),
-                description: format!("{class} 文件夹默认打开动词切换为 {FOLDER_VERB_KEY}"),
+                description: win_locale::tr_format!("{class} 文件夹默认打开动词切换为 {FOLDER_VERB_KEY}"),
             });
             let verb_key = format!(r"{shell_key}\{FOLDER_VERB_KEY}");
             plan.push(PlannedValue {
                 hive: Hive::Hkcu,
                 subkey: verb_key.clone(),
                 name: String::new(),
-                data: RegValueData::Sz(FOLDER_VERB_LABEL.to_string()),
-                description: format!("{class} 右键菜单显示“{FOLDER_VERB_LABEL}”"),
+                data: RegValueData::Sz(win_locale::tr(FOLDER_VERB_LABEL).to_string()),
+                description: win_locale::tr_format!("{class} 右键菜单显示“{FOLDER_VERB_LABEL}”"),
             });
             plan.push(PlannedValue {
                 hive: Hive::Hkcu,
                 subkey: format!(r"{verb_key}\command"),
                 name: String::new(),
                 data: RegValueData::Sz(format!("{files} files --path \"%1\"")),
-                description: format!("{class} 文件夹打开路由到 win-shell files --path"),
+                description: win_locale::tr_format!("{class} 文件夹打开路由到 win-shell files --path"),
             });
         }
 
@@ -202,15 +202,15 @@ pub fn build_plan_for(options: &PlanOptions, features: PlanFeatures) -> Vec<Plan
             hive: Hive::Hkcu,
             subkey: background_verb.clone(),
             name: String::new(),
-            data: RegValueData::Sz(FOLDER_VERB_LABEL.to_string()),
-            description: "文件夹空白处右键菜单显示“在 WinShell 中打开”".to_string(),
+            data: RegValueData::Sz(win_locale::tr(FOLDER_VERB_LABEL).to_string()),
+            description: win_locale::tr("文件夹空白处右键菜单显示“在 WinShell 中打开”").to_string(),
         });
         plan.push(PlannedValue {
             hive: Hive::Hkcu,
             subkey: format!(r"{background_verb}\command"),
             name: String::new(),
             data: RegValueData::Sz(format!("{files} files --path \"%V\"")),
-            description: "文件夹空白处右键打开路由到 win-shell files --path".to_string(),
+            description: win_locale::tr("文件夹空白处右键打开路由到 win-shell files --path").to_string(),
         });
     }
 
@@ -222,7 +222,7 @@ pub fn build_plan_for(options: &PlanOptions, features: PlanFeatures) -> Vec<Plan
             subkey: r"Software\Microsoft\Windows\CurrentVersion\Policies\System".to_string(),
             name: "Shell".to_string(),
             data: RegValueData::Sz(host.clone()),
-            description: "当前用户登录 Shell 切换为 win-shell.exe（默认 host 模式）".to_string(),
+            description: win_locale::tr("当前用户登录 Shell 切换为 win-shell.exe（默认 host 模式）").to_string(),
         });
 
         if features.explorer_routing {
@@ -232,7 +232,7 @@ pub fn build_plan_for(options: &PlanOptions, features: PlanFeatures) -> Vec<Plan
                 name: String::new(),
                 data: RegValueData::Sz(launcher.clone()),
                 description:
-                    "当前用户的 explorer.exe 命令行（ShellExecute/运行）重定向到 win-shell-launcher.exe"
+                    win_locale::tr("当前用户的 explorer.exe 命令行（ShellExecute/运行）重定向到 win-shell-launcher.exe")
                         .to_string(),
             });
             plan.push(PlannedValue {
@@ -241,7 +241,7 @@ pub fn build_plan_for(options: &PlanOptions, features: PlanFeatures) -> Vec<Plan
                 name: String::new(),
                 data: RegValueData::Sz(format!("{files} files --this-pc")),
                 description:
-                    "当前用户 ShellExecute 打开“此电脑”（::{20D04FE0-…}）路由到 win-shell files --this-pc"
+                    win_locale::tr("当前用户 ShellExecute 打开“此电脑”（::{20D04FE0-…}）路由到 win-shell files --this-pc")
                         .to_string(),
             });
             plan.push(PlannedValue {
@@ -250,7 +250,7 @@ pub fn build_plan_for(options: &PlanOptions, features: PlanFeatures) -> Vec<Plan
                 name: String::new(),
                 data: RegValueData::Sz(format!("{files} files --recycle-bin")),
                 description:
-                    "当前用户 ShellExecute 打开回收站（::{645FF040-…}）路由到 win-shell files --recycle-bin"
+                    win_locale::tr("当前用户 ShellExecute 打开回收站（::{645FF040-…}）路由到 win-shell files --recycle-bin")
                         .to_string(),
             });
         }
@@ -311,7 +311,7 @@ pub fn plan_warnings_for(options: &PlanOptions, features: PlanFeatures) -> Vec<S
     for name in names {
         let path = options.exe_dir.join(name);
         if !path.is_file() {
-            warnings.push(format!("缺少目标可执行文件：{}", path.display()));
+            warnings.push(win_locale::tr_format!("缺少目标可执行文件：{}", path.display()));
         }
     }
     warnings

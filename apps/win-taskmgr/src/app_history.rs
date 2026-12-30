@@ -321,15 +321,15 @@ pub fn format_last_seen(unix_secs: u64) -> String {
     let now = now_unix();
     let delta = now.saturating_sub(unix_secs);
     if delta < 5 {
-        "刚刚".to_string()
+        win_locale::tr("刚刚").to_string()
     } else if delta < 60 {
-        format!("{} 秒前", delta)
+        win_locale::tr_format!("{} 秒前", delta)
     } else if delta < 3600 {
-        format!("{} 分钟前", delta / 60)
+        win_locale::tr_format!("{} 分钟前", delta / 60)
     } else if delta < 86_400 {
-        format!("{} 小时前", delta / 3600)
+        win_locale::tr_format!("{} 小时前", delta / 3600)
     } else {
-        format!("{} 天前", delta / 86_400)
+        win_locale::tr_format!("{} 天前", delta / 86_400)
     }
 }
 
@@ -473,31 +473,31 @@ impl TableDelegate for AppHistoryTable {
 
     fn column(&self, col: usize, _: &App) -> Column {
         match col {
-            0 => Column::new("name", "名称")
+            0 => Column::new("name", win_locale::tr("名称"))
                 .width(px(260.))
                 .resizable(true)
                 .movable(false),
-            1 => Column::new("cpu_time", "CPU 时间")
+            1 => Column::new("cpu_time", win_locale::tr("CPU 时间"))
                 .width(px(110.))
                 .text_right()
                 .resizable(true)
                 .movable(false),
-            2 => Column::new("network", "网络")
+            2 => Column::new("network", win_locale::tr("网络"))
                 .width(px(96.))
                 .text_right()
                 .resizable(true)
                 .movable(false),
-            3 => Column::new("read", "磁盘读取")
+            3 => Column::new("read", win_locale::tr("磁盘读取"))
                 .width(px(110.))
                 .text_right()
                 .resizable(true)
                 .movable(false),
-            4 => Column::new("write", "磁盘写入")
+            4 => Column::new("write", win_locale::tr("磁盘写入"))
                 .width(px(110.))
                 .text_right()
                 .resizable(true)
                 .movable(false),
-            _ => Column::new("last_seen", "最近活动")
+            _ => Column::new("last_seen", win_locale::tr("最近活动"))
                 .width(px(120.))
                 .resizable(true)
                 .movable(false),

@@ -602,10 +602,16 @@ pub fn pick_executable_choice(owner: isize) -> Option<AppChoice> {
         OPENFILENAMEW,
     };
     let mut buffer = vec![0u16; 32768];
-    let filter: Vec<u16> = "应用程序 (*.exe)\0*.exe\0所有文件 (*.*)\0*.*\0\0"
+    let filter_text = format!(
+        "{}\0*.exe\0{}\0*.*\0\0",
+        win_locale::tr("应用程序 (*.exe)"),
+        win_locale::tr("所有文件 (*.*)")
+    );
+    let filter: Vec<u16> = filter_text.encode_utf16().collect();
+    let title: Vec<u16> = win_locale::tr("选择其他应用")
         .encode_utf16()
+        .chain(std::iter::once(0))
         .collect();
-    let title: Vec<u16> = "选择其他应用\0".encode_utf16().collect();
     let mut ofn = OPENFILENAMEW {
         lStructSize: size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: HWND(owner as *mut c_void),
@@ -649,7 +655,7 @@ fn friendly_fallback_name(handler_id: &str) -> String {
     let mut chars = stem.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-        None => "应用".to_string(),
+        None => win_locale::tr("应用").to_string(),
     }
 }
 

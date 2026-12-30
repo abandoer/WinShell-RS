@@ -10,6 +10,9 @@ rust-version.workspace = true
 [dependencies]
 gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 win-sysinfo = { path = "../../crates/win-sysinfo" }
+win-fs = { path = "../../crates/win-fs" }
+winui-core = { path = "../../crates/winui-core" }
+win-locale = { path = "../../crates/win-locale" }
 windows = { workspace = true, features = [
     "std",
     "Win32_Foundation",

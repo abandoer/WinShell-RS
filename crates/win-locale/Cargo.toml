@@ -1,0 +1,18 @@
+[package]
+name = "win-locale"
+description = "Windows display-language detection, per-user language preference and installed UI font selection."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+win-locale-macros = { path = "../win-locale-macros" }
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Registry",
+    "Win32_Security",
+    "Win32_UI_WindowsAndMessaging",
+] }

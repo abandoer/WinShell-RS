@@ -255,7 +255,7 @@ fn find_window_for_current_exe() -> HWND {
         class: "Zed::Window",
         pid: 0,
         exe_name: Some(exe),
-        title_contains: Some("任务管理器"),
+        title_contains: Some(win_locale::tr("任务管理器")),
         found: HWND::default(),
     };
     unsafe {

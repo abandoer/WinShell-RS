@@ -839,10 +839,10 @@ pub fn taskbar_position_registry_value(edge: DockEdge) -> &'static str {
 
 pub fn taskbar_position_label(edge: DockEdge) -> &'static str {
     match edge {
-        DockEdge::Bottom => "底部",
-        DockEdge::Top => "顶部",
-        DockEdge::Left => "左侧",
-        DockEdge::Right => "右侧",
+        DockEdge::Bottom => win_locale::tr("底部"),
+        DockEdge::Top => win_locale::tr("顶部"),
+        DockEdge::Left => win_locale::tr("左侧"),
+        DockEdge::Right => win_locale::tr("右侧"),
     }
 }
 
@@ -878,7 +878,7 @@ pub fn taskbar_size_registry_value(small: bool) -> u32 {
 }
 
 pub fn taskbar_size_label(small: bool) -> &'static str {
-    if small { "小" } else { "默认" }
+    if small { win_locale::tr("小") } else { win_locale::tr("默认") }
 }
 
 /// WinShell taskbar bar thickness in logical pixels for the current
@@ -900,9 +900,9 @@ pub enum TaskbarIconSizePreference {
 impl TaskbarIconSizePreference {
     pub fn label(self) -> &'static str {
         match self {
-            Self::AlwaysSmall => "始终",
-            Self::Never => "从不",
-            Self::WhenFull => "任务栏已满时",
+            Self::AlwaysSmall => win_locale::tr("始终"),
+            Self::Never => win_locale::tr("从不"),
+            Self::WhenFull => win_locale::tr("任务栏已满时"),
         }
     }
 
@@ -995,19 +995,19 @@ pub enum MultiMonitorTaskbarAppMode {
 impl MultiMonitorTaskbarAppMode {
     pub fn label(self) -> &'static str {
         match self {
-            Self::AllTaskbars => "所有任务栏",
-            Self::MainAndWindowTaskbar => "主任务栏和窗口所在的任务栏",
-            Self::WindowTaskbarOnly => "仅窗口所在的任务栏",
+            Self::AllTaskbars => win_locale::tr("所有任务栏"),
+            Self::MainAndWindowTaskbar => win_locale::tr("主任务栏和窗口所在的任务栏"),
+            Self::WindowTaskbarOnly => win_locale::tr("仅窗口所在的任务栏"),
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::AllTaskbars => "每个任务栏都显示全部固定应用和已打开窗口",
+            Self::AllTaskbars => win_locale::tr("每个任务栏都显示全部固定应用和已打开窗口"),
             Self::MainAndWindowTaskbar => {
-                "主任务栏显示全部应用，其他任务栏仅显示该屏幕已打开的窗口"
+                win_locale::tr("主任务栏显示全部应用，其他任务栏仅显示该屏幕已打开的窗口")
             }
-            Self::WindowTaskbarOnly => "所有任务栏都只显示在该屏幕打开的窗口",
+            Self::WindowTaskbarOnly => win_locale::tr("所有任务栏都只显示在该屏幕打开的窗口"),
         }
     }
 
@@ -1102,17 +1102,17 @@ pub enum TaskbarButtonCombineMode {
 impl TaskbarButtonCombineMode {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Always => "始终",
-            Self::WhenFull => "任务栏已满时",
-            Self::Never => "从不",
+            Self::Always => win_locale::tr("始终"),
+            Self::WhenFull => win_locale::tr("任务栏已满时"),
+            Self::Never => win_locale::tr("从不"),
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Always => "始终合并同一应用的窗口并隐藏标签",
-            Self::WhenFull => "任务栏有足够空间时显示窗口标签，已满时合并",
-            Self::Never => "每个窗口显示独立的带标签按钮",
+            Self::Always => win_locale::tr("始终合并同一应用的窗口并隐藏标签"),
+            Self::WhenFull => win_locale::tr("任务栏有足够空间时显示窗口标签，已满时合并"),
+            Self::Never => win_locale::tr("每个窗口显示独立的带标签按钮"),
         }
     }
 
@@ -1559,7 +1559,7 @@ fn sanitize_shortcut_stem(raw: &str) -> String {
         .collect();
     let trimmed = cleaned.trim().trim_end_matches('.').trim();
     if trimmed.is_empty() {
-        "应用".to_string()
+        win_locale::tr("应用").to_string()
     } else {
         trimmed.to_string()
     }
@@ -1657,7 +1657,7 @@ pub fn pin_taskbar_shortcut_in(
         .unwrap_or_else(|| {
             exe.file_stem()
                 .and_then(|stem| stem.to_str())
-                .unwrap_or("应用")
+                .unwrap_or(win_locale::tr("应用"))
                 .to_string()
         });
     let stem = sanitize_shortcut_stem(&raw_stem);

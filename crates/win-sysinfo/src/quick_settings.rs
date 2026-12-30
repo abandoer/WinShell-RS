@@ -79,22 +79,22 @@ impl QuickAction {
     pub fn label(self) -> &'static str {
         match self {
             QuickAction::Wifi => "WLAN",
-            QuickAction::Bluetooth => "蓝牙",
-            QuickAction::Airplane => "飞行模式",
-            QuickAction::Sound => "音量",
-            QuickAction::Display => "显示",
-            QuickAction::Accessibility => "辅助功能",
+            QuickAction::Bluetooth => win_locale::t("蓝牙", "Bluetooth"),
+            QuickAction::Airplane => win_locale::t("飞行模式", "Airplane mode"),
+            QuickAction::Sound => win_locale::t("音量", "Volume"),
+            QuickAction::Display => win_locale::t("显示", "Display"),
+            QuickAction::Accessibility => win_locale::t("辅助功能", "Accessibility"),
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            QuickAction::Wifi => "网络设置",
-            QuickAction::Bluetooth => "设备设置",
-            QuickAction::Airplane => "无线设置",
-            QuickAction::Sound => "声音设置",
-            QuickAction::Display => "屏幕设置",
-            QuickAction::Accessibility => "无障碍设置",
+            QuickAction::Wifi => win_locale::t("网络设置", "Network settings"),
+            QuickAction::Bluetooth => win_locale::t("设备设置", "Device settings"),
+            QuickAction::Airplane => win_locale::t("无线设置", "Wireless settings"),
+            QuickAction::Sound => win_locale::t("声音设置", "Sound settings"),
+            QuickAction::Display => win_locale::t("屏幕设置", "Display settings"),
+            QuickAction::Accessibility => win_locale::t("无障碍设置", "Accessibility settings"),
         }
     }
 
@@ -115,20 +115,20 @@ impl QuickAction {
 pub fn state_summary(state: &QuickSettingsState) -> String {
     let mut parts = Vec::new();
     parts.push(if state.internet_connected {
-        "网络已连接".to_string()
+        win_locale::t("网络已连接", "Network connected").to_string()
     } else {
-        "网络未连接".to_string()
+        win_locale::t("网络未连接", "Network disconnected").to_string()
     });
     if let Some(percent) = state.battery_percent {
         if state.battery_charging {
-            parts.push(format!("电池 {percent}% · 充电中"));
+            parts.push(win_locale::tr_format!("电池 {percent}% · 充电中"));
         } else {
-            parts.push(format!("电池 {percent}%"));
+            parts.push(win_locale::tr_format!("电池 {percent}%"));
         }
     } else if state.on_ac_power {
-        parts.push("交流电源".to_string());
+        parts.push(win_locale::t("交流电源", "AC power").to_string());
     } else {
-        parts.push("电源状态未知".to_string());
+        parts.push(win_locale::t("电源状态未知", "Power status unknown").to_string());
     }
     parts.join(" · ")
 }

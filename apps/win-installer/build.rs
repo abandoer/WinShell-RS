@@ -53,10 +53,12 @@ fn main() {
     generated.push_str("pub const PAYLOAD: &[EmbeddedFile] = &[\n");
 
     let mut embedded = 0usize;
+    let mut missing = Vec::new();
     for name in PAYLOAD_FILES {
         let src = payload_dir.join(name);
         println!("cargo:rerun-if-changed={}", src.display());
         if !src.is_file() {
+            missing.push(*name);
             println!(
                 "cargo:warning=installer payload missing {}; run scripts/build-installer.ps1 for a complete installer",
                 src.display()
@@ -82,6 +84,12 @@ fn main() {
         "cargo:warning=installer embedded payload files: {embedded}/{}",
         PAYLOAD_FILES.len()
     );
+    if env::var("PROFILE").as_deref() == Ok("release") && !missing.is_empty() {
+        panic!(
+            "release installer payload is incomplete (missing: {}); build the release installer via scripts/build-installer.ps1",
+            missing.join(", ")
+        );
+    }
 
     // Embed the original multi-resolution application icon and the PerMonitorV2
     // manifest into the executable (required for crisp high-DPI text, modern

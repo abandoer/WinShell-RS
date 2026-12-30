@@ -1,0 +1,15 @@
+[package]
+name = "win-locale-macros"
+description = "Compile-time format-string localization for win-locale."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lib]
+proc-macro = true
+
+[dependencies]
+proc-macro2 = "1"
+quote = "1"
+syn = "2"

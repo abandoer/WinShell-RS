@@ -408,7 +408,10 @@ fn is_shell_owned_process(name: &str) -> bool {
 }
 
 fn is_internal_shell_title(title: &str) -> bool {
-    matches!(title, "开始" | "WinShellIsland")
+    title == "开始"
+        || title == "Start"
+        || title == win_locale::tr("开始")
+        || title == "WinShellIsland"
         || title.starts_with("WinShellDesktop:")
         || title.starts_with("WinShellTaskbar:")
 }
@@ -1243,8 +1246,8 @@ unsafe extern "system" fn tray_wndproc(
             }
             if event == WM_RBUTTONUP {
                 if let Ok(menu) = unsafe { CreatePopupMenu() } {
-                    let open_label = wide("打开开始菜单");
-                    let quit_label = wide("退出 win-start");
+                    let open_label = wide(win_locale::tr("打开开始菜单"));
+                    let quit_label = wide(win_locale::tr("退出 win-start"));
                     let _ = unsafe { AppendMenuW(menu, MF_STRING, 1, PCWSTR(open_label.as_ptr())) };
                     let _ = unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()) };
                     let _ = unsafe { AppendMenuW(menu, MF_STRING, 2, PCWSTR(quit_label.as_ptr())) };
@@ -1335,7 +1338,7 @@ unsafe fn create_tray_window(register_icon: bool) -> Option<HWND> {
         hIcon: icon,
         ..Default::default()
     };
-    let tip: Vec<u16> = "win-start 开始菜单".encode_utf16().collect();
+    let tip: Vec<u16> = win_locale::tr("win-start 开始菜单").encode_utf16().collect();
     let count = tip.len().min(nid.szTip.len() - 1);
     nid.szTip[..count].copy_from_slice(&tip[..count]);
     let added = unsafe { Shell_NotifyIconW(NIM_ADD, &nid) }.as_bool();

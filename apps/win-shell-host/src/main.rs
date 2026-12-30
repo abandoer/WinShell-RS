@@ -805,7 +805,7 @@ fn desktop_label(name: &str, color: Rgba) -> AnyElement {
     div()
         .w_full()
         .text_center()
-        .font_family("Microsoft YaHei UI")
+        .font(winui_core::native_ui_font())
         .text_size(px(12.))
         .line_height(px(14.))
         .font_weight(FontWeight::MEDIUM)
@@ -816,7 +816,7 @@ fn desktop_label(name: &str, color: Rgba) -> AnyElement {
 }
 
 fn spawn_win_files_flag(flag: &str) -> Result<(), String> {
-    let current = std::env::current_exe().map_err(|err| format!("无法定位当前程序：{err}"))?;
+    let current = std::env::current_exe().map_err(|err| win_locale::tr_format!("无法定位当前程序：{err}"))?;
     hidden_command(&current)
         .arg("files")
         .arg(flag)
@@ -829,7 +829,7 @@ fn spawn_win_files_flag(flag: &str) -> Result<(), String> {
 }
 
 fn spawn_mode(mode: &str) -> Result<(), String> {
-    let current = std::env::current_exe().map_err(|err| format!("无法定位当前程序：{err}"))?;
+    let current = std::env::current_exe().map_err(|err| win_locale::tr_format!("无法定位当前程序：{err}"))?;
     hidden_command(&current)
         .arg(mode)
         .stdin(Stdio::null())
@@ -1403,7 +1403,7 @@ fn normalized_tooltip_snapshot(
     extra_count: usize,
 ) -> TrayTooltipSnapshot {
     let label = if label.trim().is_empty() {
-        "托盘图标".to_string()
+        win_locale::tr("托盘图标").to_string()
     } else {
         label.trim().to_string()
     };
@@ -2761,7 +2761,7 @@ impl Render for TrayTooltipApp {
             .px(px(TRAY_TOOLTIP_PAD_X))
             .py(px(TRAY_TOOLTIP_PAD_Y))
             .gap(px(TRAY_TOOLTIP_BLOCK_GAP))
-            .font_family("Microsoft YaHei UI")
+            .font(winui_core::native_ui_font())
             .bg(themed_rgb(0x2b2b2b))
             .rounded(px(4.))
             .border_1()
@@ -2821,9 +2821,9 @@ impl Render for TrayTooltipApp {
         );
         if snapshot.clickable {
             let hint = if snapshot.extra_count > 0 {
-                format!("还有 {} 条消息 · 点击查看", snapshot.extra_count)
+                win_locale::tr_format!("还有 {} 条消息 · 点击查看", snapshot.extra_count)
             } else {
-                "点击查看".to_string()
+                win_locale::tr("点击查看").to_string()
             };
             content = content.child(
                 div()
@@ -2970,10 +2970,10 @@ impl DesktopSortMode {
     }
     fn label(self) -> &'static str {
         match self {
-            Self::Name => "名称",
-            Self::Size => "大小",
-            Self::Type => "项目类型",
-            Self::Date => "修改日期",
+            Self::Name => win_locale::tr("名称"),
+            Self::Size => win_locale::tr("大小"),
+            Self::Type => win_locale::tr("项目类型"),
+            Self::Date => win_locale::tr("修改日期"),
         }
     }
 }
@@ -3021,10 +3021,10 @@ impl DesktopIconStyle {
 
     fn label(self) -> &'static str {
         match self {
-            Self::ExtraLarge => "超大图标",
-            Self::Large => "大图标",
-            Self::Medium => "中等图标",
-            Self::Small => "小图标",
+            Self::ExtraLarge => win_locale::tr("超大图标"),
+            Self::Large => win_locale::tr("大图标"),
+            Self::Medium => win_locale::tr("中等图标"),
+            Self::Small => win_locale::tr("小图标"),
         }
     }
 }
@@ -3082,9 +3082,9 @@ fn unique_destination(dest_dir: &Path, name: &std::ffi::OsStr) -> PathBuf {
         .unwrap_or_default();
     for index in 1..=999u32 {
         let candidate = if index == 1 {
-            format!("{stem} - 副本{extension}")
+            win_locale::tr_format!("{stem} - 副本{extension}")
         } else {
-            format!("{stem} - 副本 ({index}){extension}")
+            win_locale::tr_format!("{stem} - 副本 ({index}){extension}")
         };
         let path = dest_dir.join(candidate);
         if !path.exists() {
@@ -3468,7 +3468,7 @@ impl DesktopApp {
             desktop_log(&format!(
                 "action=drop-recycle source={source} count=0 ok=true skipped=empty"
             ));
-            self.set_status("没有可移到回收站的项目");
+            self.set_status(win_locale::tr("没有可移到回收站的项目"));
             cx.notify();
             return;
         }
@@ -3506,17 +3506,17 @@ impl DesktopApp {
         let display_count = if deleted == 1 {
             names.first().cloned().unwrap_or_default()
         } else {
-            format!("{deleted} 个项目")
+            win_locale::tr_format!("{deleted} 个项目")
         };
         if deleted > 0 && failed.is_empty() {
-            self.set_status(format!("已将 {display_count} 移到回收站"));
+            self.set_status(win_locale::tr_format!("已将 {display_count} 移到回收站"));
             desktop_log(&format!(
                 "action=drop-recycle source={source} count={deleted} failed=0 ok=true names={}",
                 names.join(";")
             ));
         } else if deleted > 0 {
             let code = failed.first().map(|(_, code)| *code).unwrap_or(1);
-            self.set_status(format!(
+            self.set_status(win_locale::tr_format!(
                 "已移到回收站 {deleted} 个项目，{} 个失败：{}",
                 failed.len(),
                 win_fs::describe_error(code)
@@ -3527,7 +3527,7 @@ impl DesktopApp {
             ));
         } else {
             let code = failed.first().map(|(_, code)| *code).unwrap_or(1);
-            self.set_status(format!("移到回收站失败：{}", win_fs::describe_error(code)));
+            self.set_status(win_locale::tr_format!("移到回收站失败：{}", win_fs::describe_error(code)));
             desktop_log(&format!(
                 "action=drop-recycle source={source} count=0 failed={} ok=false err={code}",
                 failed.len()
@@ -3565,7 +3565,7 @@ impl DesktopApp {
 
     fn persist_layout(&mut self) {
         if let Err(err) = save_layout_to(&self.layout_path, &self.layout) {
-            self.set_status(format!("无法保存桌面图标位置：{err}"));
+            self.set_status(win_locale::tr_format!("无法保存桌面图标位置：{err}"));
             desktop_log(&format!("layout-save-failed error={err}"));
         }
     }
@@ -3654,10 +3654,10 @@ impl DesktopApp {
             clear_custom,
             names
         ));
-        self.set_status(format!(
+        self.set_status(win_locale::tr_format!(
             "已按{}{}排序",
             mode.label(),
-            if ascending { "递增" } else { "递减" }
+            if ascending { win_locale::tr("递增") } else { win_locale::tr("递减") }
         ));
         cx.notify();
     }
@@ -3670,7 +3670,7 @@ impl DesktopApp {
         self.icon_drag = None;
         self.marquee = None;
         desktop_log(&format!("action=view-style style={:?}", style));
-        self.set_status(format!("桌面视图：{}", style.label()));
+        self.set_status(win_locale::tr_format!("桌面视图：{}", style.label()));
         cx.notify();
     }
 
@@ -3927,7 +3927,7 @@ impl DesktopApp {
                                         .bordered(false)
                                         .focus_bordered(false)
                                         .w_full()
-                                        .aria_label("重命名"),
+                                        .aria_label(win_locale::tr("重命名")),
                                 ),
                         ),
                     )
@@ -3970,13 +3970,13 @@ impl DesktopApp {
             .map(|entry| display_name(&entry.name))
             .unwrap_or_else(|| path.to_string_lossy().to_string());
         if self.dry_run_open {
-            self.set_status(format!("已打开（演练）：{label}"));
+            self.set_status(win_locale::tr_format!("已打开（演练）：{label}"));
             desktop_log(&format!("action=open label={label} dry_run=true"));
             cx.notify();
             return;
         }
         desktop_log(&format!("action=open label={label} dry_run=false"));
-        self.set_status(format!("正在打开：{label}"));
+        self.set_status(win_locale::tr_format!("正在打开：{label}"));
         cx.notify();
         let launch_path = path.to_path_buf();
         let virtual_kind = virtual_desktop_kind(path);
@@ -4007,7 +4007,7 @@ impl DesktopApp {
             })
             .await;
             let _ = this.update(cx, |this, cx| {
-                this.set_status(format!("已发起打开：{label}"));
+                this.set_status(win_locale::tr_format!("已发起打开：{label}"));
                 cx.notify();
             });
         })
@@ -4026,7 +4026,7 @@ impl DesktopApp {
             "action=properties label={label} path={}",
             path.display()
         ));
-        self.set_status(format!("正在打开属性：{label}"));
+        self.set_status(win_locale::tr_format!("正在打开属性：{label}"));
         cx.notify();
         cx.spawn(async move |this, cx| {
             let target = path.clone();
@@ -4044,8 +4044,8 @@ impl DesktopApp {
                 })
                 .await;
             let message = match result {
-                Ok(()) => format!("已打开属性：{label}"),
-                Err(code) => format!("属性打开失败（错误 {code}）：{label}"),
+                Ok(()) => win_locale::tr_format!("已打开属性：{label}"),
+                Err(code) => win_locale::tr_format!("属性打开失败（错误 {code}）：{label}"),
             };
             desktop_log(&format!(
                 "action=properties-done label={label} ok={}",
@@ -4100,7 +4100,7 @@ impl DesktopApp {
         let empty = win_fs::recycle_bin_is_empty();
         self.recycle_icon_empty = Some(empty);
         if empty {
-            self.set_status("回收站已为空");
+            self.set_status(win_locale::tr("回收站已为空"));
             desktop_log("action=empty-recycle-bin skipped reason=empty");
             cx.notify();
             return;
@@ -4155,7 +4155,7 @@ impl DesktopApp {
             return;
         };
         if is_virtual_desktop_path(&entry.path) {
-            self.set_status("系统图标不支持重命名");
+            self.set_status(win_locale::tr("系统图标不支持重命名"));
             cx.notify();
             return;
         }
@@ -4209,13 +4209,13 @@ impl DesktopApp {
                 self.persist_layout();
                 self.desktop_entries = load_desktop_entries();
                 self.selected_desktop = vec![new_path];
-                self.set_status(format!("已重命名为：{final_name}"));
+                self.set_status(win_locale::tr_format!("已重命名为：{final_name}"));
                 desktop_log(&format!(
                     "action=rename old={old_name} new={final_name} ok=true"
                 ));
             }
             Err(code) => {
-                self.set_status(format!("重命名失败（错误 {code}）：{new_name}"));
+                self.set_status(win_locale::tr_format!("重命名失败（错误 {code}）：{new_name}"));
                 desktop_log(&format!(
                     "action=rename old={old_name} new={new_name} ok=false err={code}"
                 ));
@@ -4258,7 +4258,7 @@ impl DesktopApp {
             .filter(|path| !is_virtual_desktop_path(path))
             .collect();
         if paths.is_empty() {
-            self.set_status("系统图标不支持删除");
+            self.set_status(win_locale::tr("系统图标不支持删除"));
             cx.notify();
             return;
         }
@@ -4280,7 +4280,7 @@ impl DesktopApp {
             .filter(|path| !is_virtual_desktop_path(path))
             .collect();
         if paths.is_empty() {
-            self.set_status("系统图标不支持删除");
+            self.set_status(win_locale::tr("系统图标不支持删除"));
             cx.notify();
             return;
         }
@@ -4290,9 +4290,9 @@ impl DesktopApp {
             .unwrap_or_default();
         let count = paths.len();
         self.set_status(if count == 1 {
-            format!("正在移到回收站：{first_name}")
+            win_locale::tr_format!("正在移到回收站：{first_name}")
         } else {
-            format!("正在将 {count} 个项目移到回收站…")
+            win_locale::tr_format!("正在将 {count} 个项目移到回收站…")
         });
         cx.notify();
         let targets = paths.clone();
@@ -4322,9 +4322,9 @@ impl DesktopApp {
                     this.selected_desktop
                         .retain(|selected| !paths.iter().any(|path| path == selected));
                     this.set_status(if count == 1 {
-                        format!("已移到回收站：{display}")
+                        win_locale::tr_format!("已移到回收站：{display}")
                     } else {
-                        format!("已将 {count} 个项目移到回收站")
+                        win_locale::tr_format!("已将 {count} 个项目移到回收站")
                     });
                     desktop_log(&format!(
                         "action=delete count={count} name={log_name} ok=true"
@@ -4332,9 +4332,9 @@ impl DesktopApp {
                 } else {
                     let code = result[0].1;
                     this.set_status(if count == 1 {
-                        format!("删除失败（错误 {code}）：{display}")
+                        win_locale::tr_format!("删除失败（错误 {code}）：{display}")
                     } else {
-                        format!("有 {} 个项目删除失败（错误 {code}）", result.len())
+                        win_locale::tr_format!("有 {} 个项目删除失败（错误 {code}）", result.len())
                     });
                     this.refresh_desktop();
                     desktop_log(&format!(
@@ -4357,7 +4357,7 @@ impl DesktopApp {
             .cloned()
             .or_else(|| dirs.into_iter().next())
         else {
-            self.set_status("无法定位桌面目录");
+            self.set_status(win_locale::tr("无法定位桌面目录"));
             cx.notify();
             return;
         };
@@ -4371,11 +4371,11 @@ impl DesktopApp {
             Ok(path) => {
                 self.refresh_desktop();
                 self.selected_desktop = vec![path];
-                self.set_status(format!("已新建文件夹：{name}"));
+                self.set_status(win_locale::tr_format!("已新建文件夹：{name}"));
                 desktop_log(&format!("action=new-folder name={name} ok=true"));
             }
             Err(code) => {
-                self.set_status(format!("新建文件夹失败（错误 {code}）"));
+                self.set_status(win_locale::tr_format!("新建文件夹失败（错误 {code}）"));
                 desktop_log(&format!(
                     "action=new-folder name={name} ok=false err={code}"
                 ));
@@ -4393,7 +4393,7 @@ impl DesktopApp {
             .cloned()
             .or_else(|| dirs.into_iter().next())
         else {
-            self.set_status("无法定位桌面目录");
+            self.set_status(win_locale::tr("无法定位桌面目录"));
             cx.notify();
             return;
         };
@@ -4405,11 +4405,11 @@ impl DesktopApp {
                     .unwrap_or_default();
                 self.refresh_desktop();
                 self.selected_desktop = vec![path];
-                self.set_status(format!("已新建文本文档：{name}"));
+                self.set_status(win_locale::tr_format!("已新建文本文档：{name}"));
                 desktop_log(&format!("action=new-text-document name={name} ok=true"));
             }
             Err(code) => {
-                self.set_status(format!("新建文本文档失败（错误 {code}）"));
+                self.set_status(win_locale::tr_format!("新建文本文档失败（错误 {code}）"));
                 desktop_log(&format!("action=new-text-document ok=false err={code}"));
             }
         }
@@ -4425,12 +4425,12 @@ impl DesktopApp {
             .cloned()
             .or_else(|| dirs.into_iter().next())
         else {
-            self.set_status("无法定位桌面目录");
+            self.set_status(win_locale::tr("无法定位桌面目录"));
             cx.notify();
             return;
         };
         if self.dry_run_open {
-            self.set_status("已打开（演练）：新建快捷方式");
+            self.set_status(win_locale::tr("已打开（演练）：新建快捷方式"));
             desktop_log(&format!(
                 "action=new-shortcut dry_run=true dir={}",
                 dir.display()
@@ -4442,7 +4442,7 @@ impl DesktopApp {
             "action=new-shortcut dry_run=false dir={}",
             dir.display()
         ));
-        self.set_status("正在打开新建快捷方式向导…");
+        self.set_status(win_locale::tr("正在打开新建快捷方式向导…"));
         cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
@@ -4459,8 +4459,8 @@ impl DesktopApp {
                 })
                 .await;
             let message = match result {
-                Ok(()) => "已打开新建快捷方式向导".to_string(),
-                Err(code) => format!("新建快捷方式向导打开失败（错误 {code}）"),
+                Ok(()) => win_locale::tr("已打开新建快捷方式向导").to_string(),
+                Err(code) => win_locale::tr_format!("新建快捷方式向导打开失败（错误 {code}）"),
             };
             let _ = this.update(cx, |this, cx| {
                 this.set_status(message);
@@ -4486,13 +4486,13 @@ impl DesktopApp {
                     .map(|name| name.to_string_lossy().to_string())
                     .unwrap_or_else(|| path.to_string_lossy().to_string());
                 if already {
-                    self.set_status(format!("已从快速访问取消固定：{label}"));
+                    self.set_status(win_locale::tr_format!("已从快速访问取消固定：{label}"));
                     desktop_log(&format!(
                         "action=unpin-quick-access name={label} ok=true pins={}",
                         pins.len()
                     ));
                 } else {
-                    self.set_status(format!("已固定到快速访问：{label}"));
+                    self.set_status(win_locale::tr_format!("已固定到快速访问：{label}"));
                     desktop_log(&format!(
                         "action=pin-quick-access name={label} ok=true pins={}",
                         pins.len()
@@ -4500,7 +4500,7 @@ impl DesktopApp {
                 }
             }
             Err(code) => {
-                self.set_status(format!("更新快速访问失败（错误 {code}）"));
+                self.set_status(win_locale::tr_format!("更新快速访问失败（错误 {code}）"));
                 desktop_log(&format!("action=pin-quick-access ok=false err={code}"));
             }
         }
@@ -4510,14 +4510,14 @@ impl DesktopApp {
     fn open_uri(&mut self, uri: &'static str, label: &'static str, cx: &mut Context<Self>) {
         self.context_menu_open = false;
         if self.dry_run_open {
-            self.set_status(format!("已打开（演练）：{label}（{uri}）"));
+            self.set_status(win_locale::tr_format!("已打开（演练）：{label}（{uri}）"));
             desktop_log(&format!(
                 "action=settings label={label} dry_run=true uri={uri}"
             ));
             cx.notify();
             return;
         }
-        self.set_status(format!("正在打开：{label}"));
+        self.set_status(win_locale::tr_format!("正在打开：{label}"));
         desktop_log(&format!(
             "action=settings label={label} dry_run=false uri={uri}"
         ));
@@ -4528,8 +4528,8 @@ impl DesktopApp {
         // once, so no GPUI background executor thread is tied up.
         let result = win_sysinfo::settings_launcher::open_settings_uri(uri);
         let message = match result {
-            Ok(()) => format!("已打开：{label}"),
-            Err(code) => format!("打开失败（错误 {code}）：{label}"),
+            Ok(()) => win_locale::tr_format!("已打开：{label}"),
+            Err(code) => win_locale::tr_format!("打开失败（错误 {code}）：{label}"),
         };
         self.set_status(message);
         desktop_log(&format!(
@@ -4611,9 +4611,9 @@ impl DesktopApp {
                     let label = if moved_names.len() == 1 {
                         display_name(&moved_names[0])
                     } else {
-                        format!("{} 个项目", moved_names.len())
+                        win_locale::tr_format!("{} 个项目", moved_names.len())
                     };
-                    self.set_status(format!("已移动：{label}"));
+                    self.set_status(win_locale::tr_format!("已移动：{label}"));
                 }
                 self.suppress_click_until = Some(Instant::now() + Duration::from_millis(250));
             }
@@ -4826,23 +4826,23 @@ impl DesktopApp {
         match action {
             Action::Refresh => {
                 self.refresh_desktop();
-                self.set_status("已刷新桌面");
+                self.set_status(win_locale::tr("已刷新桌面"));
                 desktop_log("action=refresh ok=true");
             }
             Action::Paste => self.paste_into_desktop(cx),
             Action::UndoDelete => {
-                self.set_status("桌面没有可撤销的删除操作");
+                self.set_status(win_locale::tr("桌面没有可撤销的删除操作"));
             }
             Action::Properties | Action::CustomizeFolder | Action::ShareWith => {
                 // Folder-route-only host actions; the desktop background menu
                 // does not reroute these raw entries.
-                self.set_status("桌面背景不支持此操作");
+                self.set_status(win_locale::tr("桌面背景不支持此操作"));
             }
             Action::DisplaySettings => {
-                self.open_uri("ms-settings:display", "显示设置", cx);
+                self.open_uri("ms-settings:display", win_locale::tr("显示设置"), cx);
             }
             Action::Personalize => {
-                self.open_uri("ms-settings:personalization", "个性化", cx);
+                self.open_uri("ms-settings:personalization", win_locale::tr("个性化"), cx);
             }
             Action::View(style) => {
                 let style = match style {
@@ -4862,9 +4862,9 @@ impl DesktopApp {
                 let ascending = self.desktop_sort_ascending;
                 self.apply_desktop_sort_with_direction(mode, ascending, true, cx);
                 self.set_status(if align_only {
-                    "已将图标对齐到网格"
+                    win_locale::tr("已将图标对齐到网格")
                 } else {
-                    "已自动排列图标"
+                    win_locale::tr("已自动排列图标")
                 });
             }
             Action::Sort { key, ascending } => {
@@ -4891,7 +4891,7 @@ impl DesktopApp {
     /// clipboard's `CF_HDROP` entries into the user's Desktop itself.
     fn paste_into_desktop(&mut self, cx: &mut Context<Self>) {
         let Ok(Some((paths, cut))) = win_fs::read_file_clipboard() else {
-            self.set_status("剪贴板中没有可粘贴的文件");
+            self.set_status(win_locale::tr("剪贴板中没有可粘贴的文件"));
             cx.notify();
             return;
         };
@@ -4900,7 +4900,7 @@ impl DesktopApp {
             .rev()
             .find(|dir| dir.is_dir())
         else {
-            self.set_status("找不到桌面文件夹");
+            self.set_status(win_locale::tr("找不到桌面文件夹"));
             cx.notify();
             return;
         };
@@ -4919,13 +4919,7 @@ impl DesktopApp {
                         } else {
                             win_fs::copy_entry_to(src, &target)?;
                             if cut {
-                                if src.is_dir() {
-                                    std::fs::remove_dir_all(src)
-                                        .map_err(|err| err.raw_os_error().unwrap_or(1) as u32)?;
-                                } else {
-                                    std::fs::remove_file(src)
-                                        .map_err(|err| err.raw_os_error().unwrap_or(1) as u32)?;
-                                }
+                                win_fs::delete_path_permanently(src)?;
                             }
                         }
                         done += 1;
@@ -4940,11 +4934,11 @@ impl DesktopApp {
                 match result {
                     Ok(count) => {
                         this.refresh_desktop();
-                        this.set_status(format!("已粘贴 {count} 个项目"));
+                        this.set_status(win_locale::tr_format!("已粘贴 {count} 个项目"));
                     }
                     Err(code) => {
                         this.refresh_desktop();
-                        this.set_status(format!("粘贴失败：{}", win_fs::describe_error(code)));
+                        this.set_status(win_locale::tr_format!("粘贴失败：{}", win_fs::describe_error(code)));
                     }
                 }
                 cx.notify();
@@ -4999,7 +4993,7 @@ impl DesktopApp {
                         desktop_log(&format!(
                             "show-shell menu paths={path_count} ok=false err={code}"
                         ));
-                        this.set_status(format!("无法打开系统右键菜单（错误 {code}）"));
+                        this.set_status(win_locale::tr_format!("无法打开系统右键菜单（错误 {code}）"));
                     }
                 }
                 cx.notify();
@@ -5020,7 +5014,7 @@ impl DesktopApp {
         match action {
             Action::Open(path) => self.open_desktop_entry(&path, cx),
             Action::ManageThisPc => {
-                self.open_uri("compmgmt.msc", "计算机管理", cx);
+                self.open_uri("compmgmt.msc", win_locale::tr("计算机管理"), cx);
             }
             Action::EmptyRecycleBin => self.empty_recycle_bin(cx),
             Action::Rename(path) => self.begin_rename(path, window, cx),
@@ -5045,7 +5039,7 @@ impl DesktopApp {
                     }
                 }
                 self.selected_desktop = paths;
-                self.set_status(format!("已打开 {count} 个项目"));
+                self.set_status(win_locale::tr_format!("已打开 {count} 个项目"));
             }
             Action::DeleteMany(paths) => self.request_delete_many(paths, cx),
             Action::PropertiesMany(paths) => {
@@ -5059,7 +5053,7 @@ impl DesktopApp {
                             .await;
                         let _ = this.update(cx, |this, cx| {
                             if let Err(code) = result {
-                                this.set_status(format!(
+                                this.set_status(win_locale::tr_format!(
                                     "无法打开 {count} 个项目的属性（错误 {code}）"
                                 ));
                             }
@@ -5077,17 +5071,17 @@ impl DesktopApp {
             }
             Action::Refresh => {
                 self.refresh_desktop();
-                self.set_status("已刷新桌面");
+                self.set_status(win_locale::tr("已刷新桌面"));
                 desktop_log("action=refresh ok=true");
             }
             Action::NewFolder => self.create_new_folder(cx),
             Action::NewTextDocument => self.create_new_text_document(cx),
             Action::NewShortcut => self.create_new_shortcut(cx),
             Action::DisplaySettings => {
-                self.open_uri("ms-settings:display", "显示设置", cx);
+                self.open_uri("ms-settings:display", win_locale::tr("显示设置"), cx);
             }
             Action::Personalize => {
-                self.open_uri("ms-settings:personalization", "个性化", cx);
+                self.open_uri("ms-settings:personalization", win_locale::tr("个性化"), cx);
             }
             Action::Sort(choice) => {
                 let mode = match choice {
@@ -5166,7 +5160,7 @@ impl DesktopApp {
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or_default();
         let display = if count > 1 {
-            format!("{} 等 {count} 个项目", display_name(&name))
+            win_locale::tr_format!("{} 等 {count} 个项目", display_name(&name))
         } else {
             format!("“{}”", display_name(&name))
         };
@@ -5206,13 +5200,13 @@ impl DesktopApp {
                             div()
                                 .text_size(px(14.))
                                 .text_color(themed_rgb(0xffffff))
-                                .child("删除文件"),
+                                .child(win_locale::tr("删除文件")),
                         )
                         .child(
                             div()
                                 .text_size(px(12.5))
                                 .text_color(themed_rgba(0xffffffcc))
-                                .child(format!("确定要将{display}移到回收站吗？")),
+                                .child(win_locale::tr_format!("确定要将{display}移到回收站吗？")),
                         )
                         .child(
                             h_flex()
@@ -5234,7 +5228,7 @@ impl DesktopApp {
                                             div()
                                                 .text_size(px(12.))
                                                 .text_color(themed_rgb(0xffffff))
-                                                .child("取消"),
+                                                .child(win_locale::tr("取消")),
                                         ),
                                 )
                                 .child(
@@ -5252,7 +5246,7 @@ impl DesktopApp {
                                             div()
                                                 .text_size(px(12.))
                                                 .text_color(themed_rgb(0xffffff))
-                                                .child("删除"),
+                                                .child(win_locale::tr("删除")),
                                         ),
                                 ),
                         ),
@@ -5304,7 +5298,7 @@ impl RecycleConfirmApp {
         if win_fs::recycle_bin_is_empty() {
             self.empty = true;
             let _ = self.desktop.update(cx, |desktop, cx| {
-                desktop.set_status("回收站已为空");
+                desktop.set_status(win_locale::tr("回收站已为空"));
                 cx.notify();
             });
             cx.notify();
@@ -5338,8 +5332,8 @@ impl RecycleConfirmApp {
             }
             let result = worker.await;
             let message = match result {
-                Ok(()) => "已清空回收站".to_string(),
-                Err(code) => format!("清空回收站失败（错误 {code}）"),
+                Ok(()) => win_locale::tr("已清空回收站").to_string(),
+                Err(code) => win_locale::tr_format!("清空回收站失败（错误 {code}）"),
             };
             desktop_log(&format!(
                 "action=empty-recycle-bin done ok={} total={} done={} failed={}",
@@ -5399,28 +5393,28 @@ impl Render for RecycleConfirmApp {
                         .text_size(px(20.))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(text_color)
-                        .child("清空回收站"),
+                        .child(win_locale::tr("清空回收站")),
                 )
                 .child(
                     div()
                         .text_size(px(13.))
                         .text_color(text_color)
-                        .child("确定要永久删除回收站中的所有项目吗？"),
+                        .child(win_locale::tr("确定要永久删除回收站中的所有项目吗？")),
                 )
                 .child(
                     div()
                         .text_size(px(12.))
                         .text_color(muted)
-                        .child("此操作无法撤销。"),
+                        .child(win_locale::tr("此操作无法撤销。")),
                 )
                 .into_any_element(),
             RecycleDialogState::Running(ref progress) => {
                 let total = progress.total.load(Ordering::Relaxed);
                 let done = progress.done.load(Ordering::Relaxed);
                 let text = if total == 0 {
-                    "正在扫描回收站…".to_string()
+                    win_locale::tr("正在扫描回收站…").to_string()
                 } else {
-                    format!("正在清空回收站… 已完成 {done} / {total}")
+                    win_locale::tr_format!("正在清空回收站… 已完成 {done} / {total}")
                 };
                 let pct = if total == 0 {
                     0.0_f32
@@ -5435,7 +5429,7 @@ impl Render for RecycleConfirmApp {
                             .text_size(px(20.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(text_color)
-                            .child("清空回收站"),
+                            .child(win_locale::tr("清空回收站")),
                     )
                     .child(div().text_size(px(13.)).text_color(text_color).child(text))
                     .child(
@@ -5490,7 +5484,7 @@ impl Render for RecycleConfirmApp {
                                 div()
                                     .text_size(px(13.))
                                     .text_color(text_color)
-                                    .child("取消"),
+                                    .child(win_locale::tr("取消")),
                             ),
                     )
                     .child(
@@ -5507,7 +5501,7 @@ impl Render for RecycleConfirmApp {
                                     div()
                                         .text_size(px(13.))
                                         .text_color(muted)
-                                        .child("清空回收站"),
+                                        .child(win_locale::tr("清空回收站")),
                                 )
                             })
                             .when(!empty, |d| {
@@ -5519,7 +5513,7 @@ impl Render for RecycleConfirmApp {
                                         div()
                                             .text_size(px(13.))
                                             .text_color(rgb(0xffffff))
-                                            .child("清空回收站"),
+                                            .child(win_locale::tr("清空回收站")),
                                     )
                             }),
                     ),
@@ -5730,7 +5724,7 @@ impl Render for DesktopApp {
                     .top(px(20.))
                     .text_size(px(12.))
                     .text_color(themed_rgba(0xffffff88))
-                    .child("桌面上没有可见项目"),
+                    .child(win_locale::tr("桌面上没有可见项目")),
             );
         } else if !layout.is_empty() {
             for icon in icons {
@@ -5859,7 +5853,8 @@ impl PinnedTaskbarApp {
         };
         name.eq_ignore_ascii_case("win-files.exe")
             || (name.eq_ignore_ascii_case("win-shell.exe")
-                && window.title.contains("文件资源管理器"))
+                && (window.title.contains(win_locale::tr("文件资源管理器"))
+                    || window.title.contains("文件资源管理器")))
     }
 
     fn window_matches_pinned_app(&self, window: &ShellWindow) -> bool {
@@ -6173,7 +6168,7 @@ fn taskbar_window_title_label(window: &ShellWindow) -> String {
         .and_then(|path| path.file_stem())
         .and_then(|stem| stem.to_str())
         .filter(|stem| !stem.is_empty())
-        .unwrap_or("应用")
+        .unwrap_or(win_locale::tr("应用"))
         .to_string()
 }
 
@@ -7331,7 +7326,7 @@ impl TaskbarApp {
                             || find_tray_panel_window(TrayPanelMode::Calendar)
                                 .is_some_and(is_own_window_visible)
                             || find_task_view_window().is_some_and(is_own_window_visible)
-                            || win_sysinfo::shell_windows::top_level_window_visible_with_title("开始");
+                            || win_sysinfo::shell_windows::top_level_window_visible_with_title(win_locale::tr("开始"));
                         if cursor_on_edge || cursor_in_taskbar {
                             if !this.auto_hide_revealed {
                                 taskbar_log(&format!(
@@ -8143,7 +8138,7 @@ impl TaskbarApp {
                 cx.notify();
             }
             Err(code) => {
-                self.set_status(format!("无法切换窗口（错误 {code}）：{label}"));
+                self.set_status(win_locale::tr_format!("无法切换窗口（错误 {code}）：{label}"));
                 cx.notify();
             }
         }
@@ -8281,8 +8276,8 @@ impl TaskbarApp {
     fn toggle_tray_panel(&mut self, mode: TrayPanelMode, cx: &mut Context<Self>) {
         let Some(hwnd) = find_tray_panel_window(mode) else {
             self.set_status(match mode {
-                TrayPanelMode::QuickSettings => "快速设置面板尚未就绪",
-                TrayPanelMode::Calendar => "通知与日历面板尚未就绪",
+                TrayPanelMode::QuickSettings => win_locale::tr("快速设置面板尚未就绪"),
+                TrayPanelMode::Calendar => win_locale::tr("通知与日历面板尚未就绪"),
             });
             cx.notify();
             return;
@@ -8316,8 +8311,8 @@ impl TaskbarApp {
         // (GPUI centres the native frame padding around the client rect).
         let Some(metrics) = own_window_metrics(hwnd) else {
             self.set_status(match mode {
-                TrayPanelMode::QuickSettings => "无法读取快速设置窗口边框",
-                TrayPanelMode::Calendar => "无法读取通知与日历窗口边框",
+                TrayPanelMode::QuickSettings => win_locale::tr("无法读取快速设置窗口边框"),
+                TrayPanelMode::Calendar => win_locale::tr("无法读取通知与日历窗口边框"),
             });
             cx.notify();
             return;
@@ -8340,14 +8335,14 @@ impl TaskbarApp {
             match set_own_window_visible(hwnd, false) {
                 Ok(()) => {
                     self.set_status(match mode {
-                        TrayPanelMode::QuickSettings => "已关闭快速设置",
-                        TrayPanelMode::Calendar => "已关闭通知与日历",
+                        TrayPanelMode::QuickSettings => win_locale::tr("已关闭快速设置"),
+                        TrayPanelMode::Calendar => win_locale::tr("已关闭通知与日历"),
                     });
                     quick_log(&format!("{log_key}=hidden via=taskbar"));
                 }
                 Err(code) => self.set_status(match mode {
-                    TrayPanelMode::QuickSettings => format!("无法关闭快速设置面板（错误 {code}）"),
-                    TrayPanelMode::Calendar => format!("无法关闭通知与日历面板（错误 {code}）"),
+                    TrayPanelMode::QuickSettings => win_locale::tr_format!("无法关闭快速设置面板（错误 {code}）"),
+                    TrayPanelMode::Calendar => win_locale::tr_format!("无法关闭通知与日历面板（错误 {code}）"),
                 }),
             }
         } else {
@@ -8376,8 +8371,8 @@ impl TaskbarApp {
                 (Ok(()), Ok(())) => {
                     if visible {
                         self.set_status(match mode {
-                            TrayPanelMode::QuickSettings => "已移动快速设置",
-                            TrayPanelMode::Calendar => "已移动通知与日历",
+                            TrayPanelMode::QuickSettings => win_locale::tr("已移动快速设置"),
+                            TrayPanelMode::Calendar => win_locale::tr("已移动通知与日历"),
                         });
                         quick_log(&format!(
                             "{log_key}=moved via=taskbar monitor={},{},{},{}",
@@ -8388,8 +8383,8 @@ impl TaskbarApp {
                         ));
                     } else {
                         self.set_status(match mode {
-                            TrayPanelMode::QuickSettings => "已打开快速设置",
-                            TrayPanelMode::Calendar => "已打开通知与日历",
+                            TrayPanelMode::QuickSettings => win_locale::tr("已打开快速设置"),
+                            TrayPanelMode::Calendar => win_locale::tr("已打开通知与日历"),
                         });
                         quick_log(&format!(
                             "{log_key}=shown via=taskbar monitor={},{},{},{}",
@@ -8403,20 +8398,20 @@ impl TaskbarApp {
                 (Err(code), _) => {
                     self.set_status(match mode {
                         TrayPanelMode::QuickSettings => {
-                            format!("无法定位快速设置面板（错误 {code}）")
+                            win_locale::tr_format!("无法定位快速设置面板（错误 {code}）")
                         }
                         TrayPanelMode::Calendar => {
-                            format!("无法定位通知与日历面板（错误 {code}）")
+                            win_locale::tr_format!("无法定位通知与日历面板（错误 {code}）")
                         }
                     });
                 }
                 (_, Err(code)) => {
                     self.set_status(match mode {
                         TrayPanelMode::QuickSettings => {
-                            format!("无法打开快速设置面板（错误 {code}）")
+                            win_locale::tr_format!("无法打开快速设置面板（错误 {code}）")
                         }
                         TrayPanelMode::Calendar => {
-                            format!("无法打开通知与日历面板（错误 {code}）")
+                            win_locale::tr_format!("无法打开通知与日历面板（错误 {code}）")
                         }
                     });
                 }
@@ -8451,7 +8446,7 @@ impl TaskbarApp {
                 self.monitor_rect.width(),
                 self.monitor_rect.height()
             ));
-            self.set_status("已切换开始菜单");
+            self.set_status(win_locale::tr("已切换开始菜单"));
             cx.notify();
             return;
         }
@@ -8463,7 +8458,7 @@ impl TaskbarApp {
             return;
         }
         let Ok(current) = std::env::current_exe() else {
-            self.set_status("无法定位 shell 可执行文件");
+            self.set_status(win_locale::tr("无法定位 shell 可执行文件"));
             cx.notify();
             return;
         };
@@ -8485,8 +8480,8 @@ impl TaskbarApp {
             .arg(&monitor_arg)
             .spawn()
         {
-            Ok(_) => self.set_status("正在打开开始菜单"),
-            Err(err) => self.set_status(format!("无法启动开始菜单：{err}")),
+            Ok(_) => self.set_status(win_locale::tr("正在打开开始菜单")),
+            Err(err) => self.set_status(win_locale::tr_format!("无法启动开始菜单：{err}")),
         }
         cx.notify();
     }
@@ -8496,7 +8491,7 @@ impl TaskbarApp {
     /// and the classic administrative tools).
     fn start_button_right_click(&mut self, cx: &mut Context<Self>) {
         let Some(owner) = self.taskbar_hwnd() else {
-            self.set_status("无法定位任务栏窗口");
+            self.set_status(win_locale::tr("无法定位任务栏窗口"));
             cx.notify();
             return;
         };
@@ -8547,11 +8542,11 @@ impl TaskbarApp {
         use win_sysinfo::winx_menu::WinXAction as A;
         let result: Result<(), String> = match action {
             A::InstalledApps => win_sysinfo::settings_launcher::spawn_settings_app("apps")
-                .map_err(|code| format!("错误 {code}")),
+                .map_err(|code| win_locale::tr_format!("错误 {code}")),
             A::Settings => win_sysinfo::settings_launcher::spawn_settings_app("home")
-                .map_err(|code| format!("错误 {code}")),
+                .map_err(|code| win_locale::tr_format!("错误 {code}")),
             A::SystemAbout => win_sysinfo::settings_launcher::spawn_settings_app("about")
-                .map_err(|code| format!("错误 {code}")),
+                .map_err(|code| win_locale::tr_format!("错误 {code}")),
             A::FileExplorer => spawn_win_files_flag("--this-pc"),
             A::TaskManager => spawn_mode("taskmgr"),
             A::Search => {
@@ -8560,10 +8555,10 @@ impl TaskbarApp {
             }
             A::Desktop => win_sysinfo::shell_host::toggle_show_desktop()
                 .map(|_| ())
-                .map_err(|code| format!("错误 {code}")),
+                .map_err(|code| win_locale::tr_format!("错误 {code}")),
             A::Terminal => win_sysinfo::launch_new_task("wt.exe")
                 .or_else(|_| win_sysinfo::launch_new_task("powershell.exe"))
-                .map_err(|code| format!("错误 {code}")),
+                .map_err(|code| win_locale::tr_format!("错误 {code}")),
             A::TerminalAdmin => {
                 // UAC consent can block for an unbounded time; detach it so
                 // the Win+X handler never stalls taskbar/UI input.
@@ -8578,37 +8573,37 @@ impl TaskbarApp {
             // launcher, so the Run dialog would never open. Use the same
             // shell32 RunDialog entry point as the Win+R hotkey.
             A::Run => win_sysinfo::launch_background_task("rundll32.exe shell32.dll,#61")
-                .map_err(|code| format!("错误 {code}")),
+                .map_err(|code| win_locale::tr_format!("错误 {code}")),
             A::Lock => {
                 win_sysinfo::launch_background_task("rundll32.exe user32.dll,LockWorkStation")
-                    .map_err(|code| format!("错误 {code}"))
+                    .map_err(|code| win_locale::tr_format!("错误 {code}"))
             }
             A::SignOut => win_sysinfo::launch_background_task("shutdown.exe /l")
-                .map_err(|code| format!("错误 {code}")),
+                .map_err(|code| win_locale::tr_format!("错误 {code}")),
             A::Sleep => win_sysinfo::launch_background_task(
                 "rundll32.exe powrprof.dll,SetSuspendState 0,1,0",
             )
-            .map_err(|code| format!("错误 {code}")),
+            .map_err(|code| win_locale::tr_format!("错误 {code}")),
             A::Shutdown => win_sysinfo::launch_background_task("shutdown.exe /s /t 0")
-                .map_err(|code| format!("错误 {code}")),
+                .map_err(|code| win_locale::tr_format!("错误 {code}")),
             A::Restart => win_sysinfo::launch_background_task("shutdown.exe /r /t 0")
-                .map_err(|code| format!("错误 {code}")),
+                .map_err(|code| win_locale::tr_format!("错误 {code}")),
             A::DeviceManager => win_sysinfo::launch_background_task("devmgmt.msc")
-                .map_err(|code| format!("错误 {code}")),
+                .map_err(|code| win_locale::tr_format!("错误 {code}")),
             A::NetworkConnections => win_sysinfo::launch_background_task("ncpa.cpl")
-                .map_err(|code| format!("错误 {code}")),
+                .map_err(|code| win_locale::tr_format!("错误 {code}")),
             A::DiskManagement => win_sysinfo::launch_background_task("diskmgmt.msc")
-                .map_err(|code| format!("错误 {code}")),
+                .map_err(|code| win_locale::tr_format!("错误 {code}")),
             A::ComputerManagement => win_sysinfo::launch_background_task("compmgmt.msc")
-                .map_err(|code| format!("错误 {code}")),
+                .map_err(|code| win_locale::tr_format!("错误 {code}")),
             A::PowerOptions => win_sysinfo::launch_background_task("powercfg.cpl")
-                .map_err(|code| format!("错误 {code}")),
+                .map_err(|code| win_locale::tr_format!("错误 {code}")),
         };
         match result {
             Ok(()) => taskbar_log(&format!("winx action={action:?} ok=true")),
             Err(err) => {
                 taskbar_log(&format!("winx action={action:?} ok=false err=\"{err}\""));
-                self.set_status(format!("无法执行开始菜单选项：{err}"));
+                self.set_status(win_locale::tr_format!("无法执行开始菜单选项：{err}"));
             }
         }
     }
@@ -8638,7 +8633,7 @@ impl TaskbarApp {
             return;
         }
         let Ok(current) = std::env::current_exe() else {
-            self.set_status("无法定位 shell 可执行文件");
+            self.set_status(win_locale::tr("无法定位 shell 可执行文件"));
             cx.notify();
             return;
         };
@@ -8664,8 +8659,8 @@ impl TaskbarApp {
             .arg(&monitor_arg)
             .spawn()
         {
-            Ok(_) => self.set_status("正在打开搜索"),
-            Err(err) => self.set_status(format!("无法启动搜索：{err}")),
+            Ok(_) => self.set_status(win_locale::tr("正在打开搜索")),
+            Err(err) => self.set_status(win_locale::tr_format!("无法启动搜索：{err}")),
         }
         cx.notify();
     }
@@ -8691,7 +8686,7 @@ impl TaskbarApp {
         cx: &mut Context<Self>,
     ) {
         let Some((screen_x, screen_y)) = self.taskbar_menu_anchor(relative_x, relative_y) else {
-            self.set_status("无法定位任务栏窗口");
+            self.set_status(win_locale::tr("无法定位任务栏窗口"));
             cx.notify();
             return;
         };
@@ -8749,7 +8744,7 @@ impl TaskbarApp {
                             taskbar_log(&format!(
                                 "pinned-menu activate error={code} index={index} hwnd={hwnd}"
                             ));
-                            self.set_status(format!("无法切换到窗口（错误 {code}）"));
+                            self.set_status(win_locale::tr_format!("无法切换到窗口（错误 {code}）"));
                         }
                     }
                 }
@@ -8758,7 +8753,7 @@ impl TaskbarApp {
                 taskbar_log(&format!("pinned-menu new-window label=\"{}\"", app.label));
                 if app.is_explorer {
                     if let Err(err) = spawn_win_files_flag("--this-pc") {
-                        self.set_status(format!("无法打开新窗口：{err}"));
+                        self.set_status(win_locale::tr_format!("无法打开新窗口：{err}"));
                     }
                 } else {
                     self.launch_pinned_shortcut(app.label.clone(), app.shortcut.clone(), cx);
@@ -8774,14 +8769,14 @@ impl TaskbarApp {
                         ));
                         self.pinned_apps
                             .retain(|item| item.shortcut != app.shortcut);
-                        self.set_status(format!("已从任务栏取消固定：{}", app.label));
+                        self.set_status(win_locale::tr_format!("已从任务栏取消固定：{}", app.label));
                     }
                     Err(code) => {
                         taskbar_log(&format!(
                             "pinned-menu unpin ok=false label=\"{}\" err={code}",
                             app.label
                         ));
-                        self.set_status(format!("取消固定失败（错误 {code}）"));
+                        self.set_status(win_locale::tr_format!("取消固定失败（错误 {code}）"));
                     }
                 }
             }
@@ -8820,7 +8815,7 @@ impl TaskbarApp {
 
     fn show_taskbar_menu_at(&mut self, relative_x: f32, relative_y: f32, cx: &mut Context<Self>) {
         let Some((screen_x, screen_y)) = self.taskbar_menu_anchor(relative_x, relative_y) else {
-            self.set_status("无法定位任务栏窗口");
+            self.set_status(win_locale::tr("无法定位任务栏窗口"));
             cx.notify();
             return;
         };
@@ -8848,11 +8843,11 @@ impl TaskbarApp {
             Some(TaskbarContextMenuAction::TaskManager) => {
                 if self.dry_run_open {
                     taskbar_log("taskbar-menu action=taskmanager ok=true dry_run=true");
-                    self.set_status("已打开任务管理器（演练）");
+                    self.set_status(win_locale::tr("已打开任务管理器（演练）"));
                 } else {
                     let result = spawn_mode("taskmgr").or_else(|sibling_err| {
                         win_sysinfo::launch_new_task("taskmgr.exe")
-                            .map_err(|code| format!("{sibling_err}；系统任务管理器错误 {code}"))
+                            .map_err(|code| win_locale::tr_format!("{sibling_err}；系统任务管理器错误 {code}"))
                     });
                     match result {
                         Ok(()) => taskbar_log("taskbar-menu action=taskmanager ok=true"),
@@ -8861,7 +8856,7 @@ impl TaskbarApp {
                             taskbar_log(&format!(
                                 "taskbar-menu action=taskmanager ok=false err=\"{err}\""
                             ));
-                            self.set_status(format!("无法打开任务管理器：{err}"));
+                            self.set_status(win_locale::tr_format!("无法打开任务管理器：{err}"));
                         }
                     }
                 }
@@ -8869,7 +8864,7 @@ impl TaskbarApp {
             Some(TaskbarContextMenuAction::TaskbarSettings) => {
                 if self.dry_run_open {
                     taskbar_log("taskbar-menu action=taskbar-settings ok=true dry_run=true");
-                    self.set_status("已打开任务栏设置（演练）");
+                    self.set_status(win_locale::tr("已打开任务栏设置（演练）"));
                 } else {
                     taskbar_log("taskbar-menu action=taskbar-settings ok=opening");
                     match win_sysinfo::settings_launcher::open_settings_uri("ms-settings:taskbar") {
@@ -8878,7 +8873,7 @@ impl TaskbarApp {
                             taskbar_log(&format!(
                                 "taskbar-menu action=taskbar-settings ok=false err={code}"
                             ));
-                            self.set_status(format!("无法打开任务栏设置（错误 {code}）"));
+                            self.set_status(win_locale::tr_format!("无法打开任务栏设置（错误 {code}）"));
                         }
                     }
                 }
@@ -8901,7 +8896,7 @@ impl TaskbarApp {
         cx: &mut Context<Self>,
     ) {
         let Some((screen_x, screen_y)) = self.taskbar_menu_anchor(relative_x, relative_y) else {
-            self.set_status("无法定位任务栏窗口");
+            self.set_status(win_locale::tr("无法定位任务栏窗口"));
             cx.notify();
             return;
         };
@@ -8927,21 +8922,21 @@ impl TaskbarApp {
             return;
         };
         let (page, label) = match action {
-            TrayIconMenuAction::NetworkSettings => ("network", "网络和 Internet 设置"),
-            TrayIconMenuAction::SoundSettings => ("sound", "声音设置"),
-            TrayIconMenuAction::PowerSettings => ("system", "电源和电池"),
-            TrayIconMenuAction::DateTimeSettings => ("timelanguage", "日期和时间"),
-            TrayIconMenuAction::TaskbarSettings => ("taskbar", "任务栏设置"),
+            TrayIconMenuAction::NetworkSettings => ("network", win_locale::tr("网络和 Internet 设置")),
+            TrayIconMenuAction::SoundSettings => ("sound", win_locale::tr("声音设置")),
+            TrayIconMenuAction::PowerSettings => ("system", win_locale::tr("电源和电池")),
+            TrayIconMenuAction::DateTimeSettings => ("timelanguage", win_locale::tr("日期和时间")),
+            TrayIconMenuAction::TaskbarSettings => ("taskbar", win_locale::tr("任务栏设置")),
         };
         if self.dry_run_open {
             taskbar_log(&format!("tray-menu page={page} ok=true dry_run=true"));
-            self.set_status(format!("已打开{label}（演练）"));
+            self.set_status(win_locale::tr_format!("已打开{label}（演练）"));
         } else {
             match win_sysinfo::settings_launcher::spawn_settings_app(page) {
                 Ok(()) => taskbar_log(&format!("tray-menu page={page} ok=true")),
                 Err(code) => {
                     taskbar_log(&format!("tray-menu page={page} ok=false err={code}"));
-                    self.set_status(format!("无法打开{label}（错误 {code}）"));
+                    self.set_status(win_locale::tr_format!("无法打开{label}（错误 {code}）"));
                 }
             }
         }
@@ -8966,7 +8961,7 @@ impl TaskbarApp {
         cx: &mut Context<Self>,
     ) {
         let Some((screen_x, screen_y)) = self.taskbar_menu_anchor(relative_x, relative_y) else {
-            self.set_status("无法定位任务栏窗口");
+            self.set_status(win_locale::tr("无法定位任务栏窗口"));
             cx.notify();
             return;
         };
@@ -9013,7 +9008,7 @@ impl TaskbarApp {
                             taskbar_log(&format!(
                                 "window-menu activate error={code} index={index} hwnd={hwnd}"
                             ));
-                            self.set_status(format!("无法切换到窗口（错误 {code}）"));
+                            self.set_status(win_locale::tr_format!("无法切换到窗口（错误 {code}）"));
                         }
                     }
                 }
@@ -9035,15 +9030,15 @@ impl TaskbarApp {
                     .and_then(win_sysinfo::shell_windows::shell_mode_shortcut_arguments)
                     .unwrap_or("");
                 let display_stem = match shell_mode {
-                    Some("files") => Some("WinShell 文件资源管理器"),
-                    Some("taskmgr") => Some("WinShell 任务管理器"),
-                    Some("settings") => Some("WinShell 设置"),
-                    Some("island") => Some("WinShell 灵动岛"),
+                    Some("files") => Some(win_locale::tr("WinShell 文件资源管理器")),
+                    Some("taskmgr") => Some(win_locale::tr("WinShell 任务管理器")),
+                    Some("settings") => Some(win_locale::tr("WinShell 设置")),
+                    Some("island") => Some(win_locale::tr("WinShell 灵动岛")),
                     _ => None,
                 };
                 let pin_result = match exe {
                     Some(_) if is_shell_exe && shell_mode.is_none() => {
-                        self.set_status("无法固定：未识别的 WinShell 窗口模式");
+                        self.set_status(win_locale::tr("无法固定：未识别的 WinShell 窗口模式"));
                         None
                     }
                     Some(exe) => Some((
@@ -9055,7 +9050,7 @@ impl TaskbarApp {
                         ),
                     )),
                     None => {
-                        self.set_status("无法固定：未找到应用的可执行文件路径");
+                        self.set_status(win_locale::tr("无法固定：未找到应用的可执行文件路径"));
                         None
                     }
                 };
@@ -9072,14 +9067,14 @@ impl TaskbarApp {
                             let label = primary
                                 .map(|window| window.title.clone())
                                 .unwrap_or_default();
-                            self.set_status(format!("已固定到任务栏：{label}"));
+                            self.set_status(win_locale::tr_format!("已固定到任务栏：{label}"));
                         }
                         Err(code) => {
                             taskbar_log(&format!(
                                 "window-menu pin ok=false exe=\"{}\" err={code}",
                                 exe.display()
                             ));
-                            self.set_status(format!("固定到任务栏失败（错误 {code}）"));
+                            self.set_status(win_locale::tr_format!("固定到任务栏失败（错误 {code}）"));
                         }
                     }
                 }
@@ -9239,7 +9234,7 @@ impl TaskbarApp {
                 Ok(()) => {
                     self.windows = merge_window_order(&self.windows, enumerate_shell_windows());
                 }
-                Err(err) => self.set_status(format!("无法打开文件资源管理器：{err}")),
+                Err(err) => self.set_status(win_locale::tr_format!("无法打开文件资源管理器：{err}")),
             }
             cx.notify();
             return;
@@ -9253,7 +9248,7 @@ impl TaskbarApp {
     }
 
     fn launch_pinned_shortcut(&mut self, label: String, shortcut: PathBuf, cx: &mut Context<Self>) {
-        self.set_status(format!("正在打开：{label}"));
+        self.set_status(win_locale::tr_format!("正在打开：{label}"));
         taskbar_log(&format!(
             "pinned-launch label=\"{}\" shortcut=\"{}\"",
             sanitize_log_text(&label),
@@ -9423,8 +9418,8 @@ impl TaskbarApp {
                         .and_then(|path| path.file_stem())
                         .and_then(|stem| stem.to_str())
                 })
-                .unwrap_or("应用");
-            format!("{stem} - {} 个窗口", windows.len())
+                .unwrap_or(win_locale::tr("应用"));
+            win_locale::tr_format!("{stem} - {} 个窗口", windows.len())
         };
         let click_windows = windows.to_vec();
         let click_label = label.clone();
@@ -9783,7 +9778,7 @@ impl TaskbarApp {
                 this.search_button_click(cx);
             },
         );
-        let search_hover = self.taskbar_label_hover("taskbar-label:search", "搜索".to_string(), cx);
+        let search_hover = self.taskbar_label_hover("taskbar-label:search", win_locale::tr("搜索").to_string(), cx);
         let (outer_w, outer_h) = self.taskbar_button_outer_size();
         div()
             .w(px(outer_w))
@@ -9833,7 +9828,7 @@ impl TaskbarApp {
                         .max(this.monitor_rect.top);
                     let tolerance = to_physical(8.0, scale).max(8);
                     let Some(metrics) = own_window_metrics(hwnd) else {
-                        this.set_status("无法读取任务视图窗口边框");
+                        this.set_status(win_locale::tr("无法读取任务视图窗口边框"));
                         cx.notify();
                         return;
                     };
@@ -9857,11 +9852,11 @@ impl TaskbarApp {
                             Ok(()) => {
                                 taskbar_log("taskview-overlay visible=false");
                                 task_view_log("panel=hidden via=taskbar");
-                                this.set_status("已关闭任务视图");
+                                this.set_status(win_locale::tr("已关闭任务视图"));
                             }
                             Err(code) => {
                                 TASKVIEW_INTERNAL_HIDE.store(false, Ordering::SeqCst);
-                                this.set_status(format!("无法关闭任务视图（错误 {code}）"));
+                                this.set_status(win_locale::tr_format!("无法关闭任务视图（错误 {code}）"));
                             }
                         }
                     } else {
@@ -9887,21 +9882,21 @@ impl TaskbarApp {
                                     this.monitor_rect.width(),
                                     this.monitor_rect.height()
                                 ));
-                                this.set_status("已打开任务视图");
+                                this.set_status(win_locale::tr("已打开任务视图"));
                             }
                             (Err(code), _) => {
-                                this.set_status(format!("无法定位任务视图（错误 {code}）"));
+                                this.set_status(win_locale::tr_format!("无法定位任务视图（错误 {code}）"));
                             }
                             (_, Err(code)) => {
-                                this.set_status(format!("无法打开任务视图（错误 {code}）"));
+                                this.set_status(win_locale::tr_format!("无法打开任务视图（错误 {code}）"));
                             }
                         }
                     }
                 } else {
                     // Fallback when the host overlay window is unavailable.
                     match win_sysinfo::open_task_view() {
-                        Ok(()) => this.set_status("已打开任务视图"),
-                        Err(code) => this.set_status(format!("无法打开任务视图（错误 {code}）")),
+                        Ok(()) => this.set_status(win_locale::tr("已打开任务视图")),
+                        Err(code) => this.set_status(win_locale::tr_format!("无法打开任务视图（错误 {code}）")),
                     }
                 }
                 cx.notify();
@@ -9909,7 +9904,7 @@ impl TaskbarApp {
         );
         let (outer_w, outer_h) = self.taskbar_button_outer_size();
         let task_view_hover =
-            self.taskbar_label_hover("taskbar-label:taskview", "任务视图".to_string(), cx);
+            self.taskbar_label_hover("taskbar-label:taskview", win_locale::tr("任务视图").to_string(), cx);
         div()
             .w(px(outer_w))
             .h(px(outer_h))
@@ -9980,11 +9975,11 @@ impl TaskbarApp {
                 };
                 if !post_tray_click(&entry_for_click, kind) {
                     let label = if tip.is_empty() {
-                        "未命名托盘图标"
+                        win_locale::tr("未命名托盘图标")
                     } else {
                         &tip
                     };
-                    this.set_status(format!("托盘图标无法回调：{label}"));
+                    this.set_status(win_locale::tr_format!("托盘图标无法回调：{label}"));
                     cx.notify();
                 }
             },
@@ -10000,11 +9995,11 @@ impl TaskbarApp {
                 cx.notify();
                 if !post_tray_click(&entry_for_right, TrayClickKind::Right) {
                     let label = if tip_for_right.is_empty() {
-                        "未命名托盘图标"
+                        win_locale::tr("未命名托盘图标")
                     } else {
                         &tip_for_right
                     };
-                    this.set_status(format!("托盘图标无法右键回调：{label}"));
+                    this.set_status(win_locale::tr_format!("托盘图标无法右键回调：{label}"));
                     cx.notify();
                 }
             },
@@ -10111,7 +10106,7 @@ impl TaskbarApp {
             } else {
                 icon_element(
                     image,
-                    if entry.tip.is_empty() { "托" } else { &entry.tip },
+                    if entry.tip.is_empty() { win_locale::tr("托") } else { &entry.tip },
                     16,
                 )
             })
@@ -10159,7 +10154,7 @@ impl Render for TaskbarApp {
                 this.start_button_click(cx);
             },
         );
-        let start_hover = self.taskbar_label_hover("taskbar-label:start", "开始".to_string(), cx);
+        let start_hover = self.taskbar_label_hover("taskbar-label:start", win_locale::tr("开始").to_string(), cx);
         let vertical = self.is_vertical();
         let (start_outer_w, start_outer_h) = self.taskbar_button_outer_size();
         let mut center = if vertical {
@@ -10339,7 +10334,7 @@ impl Render for TaskbarApp {
             };
             let overflow_hover = self.taskbar_label_hover(
                 "taskbar-label:overflow",
-                "显示隐藏的图标".to_string(),
+                win_locale::tr("显示隐藏的图标").to_string(),
                 cx,
             );
             tray = tray.child(
@@ -11675,7 +11670,7 @@ impl Render for TaskPreviewApp {
                     div()
                         .text_size(px(12.))
                         .text_color(themed_rgba(0xffffff99))
-                        .child("无法生成窗口预览")
+                        .child(win_locale::tr("无法生成窗口预览"))
                         .into_any_element()
                 } else {
                     div().size_full().into_any_element()
@@ -11729,7 +11724,7 @@ impl Render for TaskPreviewApp {
                                         div()
                                             .text_size(px(10.))
                                             .text_color(themed_rgba(0xffffffe6))
-                                            .child("结束应用"),
+                                            .child(win_locale::tr("结束应用")),
                                     ),
                             )
                             .child(
@@ -11774,9 +11769,9 @@ impl Render for TaskPreviewApp {
         }
 
         let footer = if cards.len() > 1 {
-            "全部窗口已展开 · 单击任意预览切换 · 右上角关闭窗口 / 结束应用"
+            win_locale::tr("全部窗口已展开 · 单击任意预览切换 · 右上角关闭窗口 / 结束应用")
         } else {
-            "单击切换 · 右上角 × 关闭窗口，也可结束应用"
+            win_locale::tr("单击切换 · 右上角 × 关闭窗口，也可结束应用")
         };
         div()
             .id("task-preview-card")
@@ -11956,7 +11951,7 @@ impl TaskViewApp {
     fn card(&self, window: &ShellWindow, cx: &mut Context<Self>) -> AnyElement {
         let hwnd = window.hwnd;
         let title = if window.title.trim().is_empty() {
-            "未命名窗口".to_string()
+            win_locale::tr("未命名窗口").to_string()
         } else {
             window.title.clone()
         };
@@ -11980,9 +11975,9 @@ impl TaskViewApp {
                 .text_size(px(12.))
                 .text_color(themed_rgba(0xffffff88))
                 .child(if window.minimized {
-                    "窗口已最小化"
+                    win_locale::tr("窗口已最小化")
                 } else {
-                    "正在生成窗口预览…"
+                    win_locale::tr("正在生成窗口预览…")
                 })
                 .into_any_element()
         };
@@ -11995,7 +11990,7 @@ impl TaskViewApp {
                         this.hide("activate");
                     }
                     Err(code) => {
-                        this.status = Some(format!("无法切换到窗口（错误 {code}）"));
+                        this.status = Some(win_locale::tr_format!("无法切换到窗口（错误 {code}）"));
                         task_view_log(&format!("activate error={code}"));
                     }
                 }
@@ -12038,7 +12033,7 @@ impl TaskViewApp {
                             .flex_shrink_0()
                             .text_size(px(10.5))
                             .text_color(themed_rgba(0xffffff88))
-                            .child("单击切换"),
+                            .child(win_locale::tr("单击切换")),
                     ),
             )
             .child(
@@ -12070,7 +12065,7 @@ impl Render for TaskViewApp {
                         div()
                             .text_size(px(16.))
                             .text_color(themed_rgba(0xffffff99))
-                            .child("没有打开的窗口"),
+                            .child(win_locale::tr("没有打开的窗口")),
                     ),
             );
         } else {
@@ -12099,13 +12094,13 @@ impl Render for TaskViewApp {
                 div()
                     .text_size(px(20.))
                     .text_color(themed_rgb(0xf2f5f9))
-                    .child("任务视图"),
+                    .child(win_locale::tr("任务视图")),
             )
             .child(
                 div()
                     .text_size(px(12.))
                     .text_color(themed_rgba(0xffffff88))
-                    .child(format!(
+                    .child(win_locale::tr_format!(
                         "{} 个打开的窗口 · 单击卡片切换",
                         self.windows.len()
                     )),
@@ -12410,7 +12405,7 @@ impl TrayOverflowApp {
                     TrayClickKind::Left
                 };
                 if !post_tray_click(&entry_for_click, kind) {
-                    this.status = Some("托盘图标无法回调".to_string());
+                    this.status = Some(win_locale::tr("托盘图标无法回调").to_string());
                     cx.notify();
                     return;
                 }
@@ -12453,7 +12448,7 @@ impl TrayOverflowApp {
                     }
                 }
                 if !post_tray_click(&entry_for_right, TrayClickKind::Right) {
-                    this.status = Some("托盘图标无法右键回调".to_string());
+                    this.status = Some(win_locale::tr("托盘图标无法右键回调").to_string());
                     cx.notify();
                     return;
                 }
@@ -12535,7 +12530,7 @@ impl TrayOverflowApp {
             .child(if entry.icon_blank {
                 div().w(px(16.)).h(px(16.)).into_any_element()
             } else {
-                icon_element(image, if tip.is_empty() { "托" } else { &tip }, 16)
+                icon_element(image, if tip.is_empty() { win_locale::tr("托") } else { &tip }, 16)
             })
             .into_any_element()
     }
@@ -12569,7 +12564,7 @@ impl Render for TrayOverflowApp {
                 .py(px(6.))
                 .text_size(px(12.))
                 .text_color(themed_rgb(0xc9ced6))
-                .child("没有隐藏的图标")
+                .child(win_locale::tr("没有隐藏的图标"))
                 .into_any_element()
         } else {
             // The flyout frame is sized to this compact grid before showing
@@ -12879,7 +12874,7 @@ impl QuickPanelApp {
                 "radio=toggle kind={} error=not_found",
                 kind.label()
             ));
-            self.set_status(format!("未找到{}设备", kind.label()));
+            self.set_status(win_locale::tr_format!("未找到{}设备", kind.label()));
             cx.notify();
             return;
         };
@@ -12887,17 +12882,17 @@ impl QuickPanelApp {
         if self.dry_run_open {
             for radio in self.radios.iter_mut().filter(|radio| radio.kind == kind) {
                 radio.on = target;
-                radio.state_label = if target { "已开启" } else { "已关闭" };
+                radio.state_label = if target { win_locale::tr("已开启") } else { win_locale::tr("已关闭") };
             }
             quick_log(&format!(
                 "radio=toggle kind={} on={} dry_run=true",
                 kind.label(),
                 target
             ));
-            self.set_status(format!(
+            self.set_status(win_locale::tr_format!(
                 "{}已{}（演练）",
                 kind.label(),
-                if target { "开启" } else { "关闭" }
+                if target { win_locale::tr("开启") } else { win_locale::tr("关闭") }
             ));
             cx.notify();
             return;
@@ -12906,10 +12901,10 @@ impl QuickPanelApp {
             Ok(on) => {
                 self.radios = win_sysinfo::radio::radios().unwrap_or_default();
                 quick_log(&format!("radio=toggle kind={} on={on}", kind.label()));
-                self.set_status(format!(
+                self.set_status(win_locale::tr_format!(
                     "{}已{}",
                     kind.label(),
-                    if on { "开启" } else { "关闭" }
+                    if on { win_locale::tr("开启") } else { win_locale::tr("关闭") }
                 ));
             }
             Err(err) => {
@@ -12922,7 +12917,7 @@ impl QuickPanelApp {
                     kind.label(),
                     sanitize_log_text(&err)
                 ));
-                self.set_status(format!("切换{}失败：{err}", kind.label()));
+                self.set_status(win_locale::tr_format!("切换{}失败：{err}", kind.label()));
             }
         }
         cx.notify();
@@ -12947,7 +12942,7 @@ impl QuickPanelApp {
                         div()
                             .text_size(px(12.))
                             .text_color(themed_rgba(0xffffff77))
-                            .child("未发现无线设备"),
+                            .child(win_locale::tr("未发现无线设备")),
                     ),
             );
             return view.into_any_element();
@@ -13106,7 +13101,7 @@ impl QuickPanelApp {
                                     .text_size(px(13.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(themed_rgb(0xffffff))
-                                    .child(format!("{year}年{month}月")),
+                                    .child(win_locale::tr_format!("{year}年{month}月")),
                             )
                             .child(
                                 h_flex()
@@ -13123,7 +13118,7 @@ impl QuickPanelApp {
                                         div()
                                             .text_size(px(10.5))
                                             .text_color(themed_rgb(0x60cdff))
-                                            .child("今天"),
+                                            .child(win_locale::tr("今天")),
                                     ),
                             ),
                     )
@@ -13137,7 +13132,7 @@ impl QuickPanelApp {
                     .text_center()
                     .text_size(px(10.))
                     .text_color(themed_rgba(0xffffff77))
-                    .child(name),
+                    .child(win_locale::tr(name)),
             );
         }
         cal = cal.child(weekdays);
@@ -13216,7 +13211,7 @@ impl QuickPanelApp {
                 action.id(),
                 action.settings_uri()
             ));
-            self.set_status(format!(
+            self.set_status(win_locale::tr_format!(
                 "已打开（演练）：{}（{}）",
                 action.label(),
                 action.settings_uri()
@@ -13229,7 +13224,7 @@ impl QuickPanelApp {
             action.id(),
             action.settings_uri()
         ));
-        self.set_status(format!("正在打开{}设置…", action.label()));
+        self.set_status(win_locale::tr_format!("正在打开{}设置…", action.label()));
         cx.notify();
         let uri = action.settings_uri();
         // Settings URI activation is fire-and-forget via the built-in
@@ -13247,8 +13242,8 @@ impl QuickPanelApp {
             Ok(())
         };
         let message = match result {
-            Ok(()) => format!("已打开{}设置", action.label()),
-            Err(code) => format!("打开失败（错误 {code}）：{}", action.label()),
+            Ok(()) => win_locale::tr_format!("已打开{}设置", action.label()),
+            Err(code) => win_locale::tr_format!("打开失败（错误 {code}）：{}", action.label()),
         };
         self.set_status(message);
         cx.notify();
@@ -13278,7 +13273,7 @@ impl QuickPanelApp {
         }
         let Some(current) = self.audio else {
             quick_log("sound=toggle unavailable=true");
-            self.set_status("未找到默认音频输出设备");
+            self.set_status(win_locale::tr("未找到默认音频输出设备"));
             cx.notify();
             return;
         };
@@ -13306,7 +13301,7 @@ impl QuickPanelApp {
             }
             Err(err) => {
                 quick_log(&format!("sound=toggle error={err}"));
-                self.set_status(format!("切换静音失败：{err}"));
+                self.set_status(win_locale::tr_format!("切换静音失败：{err}"));
             }
         }
         cx.notify();
@@ -13359,7 +13354,7 @@ impl QuickPanelApp {
             }
             Err(err) => {
                 quick_log(&format!("volume=set error={err}"));
-                self.set_status(format!("调整音量失败：{err}"));
+                self.set_status(win_locale::tr_format!("调整音量失败：{err}"));
             }
         }
         cx.notify();
@@ -13500,7 +13495,7 @@ impl QuickPanelApp {
             }
             Err(err) => {
                 quick_log(&format!("brightness=set error={err} percent={percent}"));
-                self.set_status(format!("调整亮度失败：{err}"));
+                self.set_status(win_locale::tr_format!("调整亮度失败：{err}"));
             }
         }
         cx.notify();
@@ -13606,9 +13601,9 @@ impl QuickPanelApp {
         };
         let description = match action {
             QuickAction::Sound => match self.audio {
-                Some(audio) if audio.muted => format!("已静音 · {}%", audio.volume_percent),
-                Some(audio) => format!("音量 {}%", audio.volume_percent),
-                None => "未找到输出设备".to_string(),
+                Some(audio) if audio.muted => win_locale::tr_format!("已静音 · {}%", audio.volume_percent),
+                Some(audio) => win_locale::tr_format!("音量 {}%", audio.volume_percent),
+                None => win_locale::tr("未找到输出设备").to_string(),
             },
             QuickAction::Wifi | QuickAction::Bluetooth => match radio_on {
                 Some(radio) => radio.state_label.to_string(),
@@ -13688,9 +13683,9 @@ impl QuickPanelApp {
         remove_notification(&notification.id);
         self.notifications.retain(|item| item.id != notification.id);
         self.set_status(if activate {
-            "已打开通知"
+            win_locale::tr("已打开通知")
         } else {
-            "已清除通知"
+            win_locale::tr("已清除通知")
         });
         quick_log(&format!(
             "notification={} id={} native={}",
@@ -13843,13 +13838,13 @@ impl Render for QuickPanelApp {
             },
         );
         let devices_header_label = if self.show_devices {
-            "返回"
+            win_locale::tr("返回")
         } else {
-            "设备"
+            win_locale::tr("设备")
         };
         let (header_title, header_subtitle) = match self.mode {
-            TrayPanelMode::QuickSettings => ("快速设置", "系统状态"),
-            TrayPanelMode::Calendar => ("通知与日历", "勿扰与日历"),
+            TrayPanelMode::QuickSettings => (win_locale::t("快速设置", "Quick settings"), win_locale::t("系统状态", "System status")),
+            TrayPanelMode::Calendar => (win_locale::t("通知与日历", "Notifications & calendar"), win_locale::t("勿扰与日历", "Do not disturb & calendar")),
         };
         let header = h_flex()
             .w_full()
@@ -13948,7 +13943,7 @@ impl Render for QuickPanelApp {
                     Err(error) => quick_log(&format!("notifications=clear-native-failed {error}")),
                 }
                 this.notifications.clear();
-                this.set_status("已清除全部通知");
+                this.set_status(win_locale::tr("已清除全部通知"));
                 cx.notify();
             },
         );
@@ -13960,7 +13955,7 @@ impl Render for QuickPanelApp {
                     div()
                         .text_size(px(12.5))
                         .text_color(themed_rgb(0xffffff))
-                        .child("通知"),
+                        .child(win_locale::t("通知", "Notifications")),
                 )
                 .when(has_notifications, |d| {
                     d.child(
@@ -13985,9 +13980,9 @@ impl Render for QuickPanelApp {
                 this.dnd = !this.dnd;
                 let persisted = windows_notifications::set_dnd_enabled(this.dnd);
                 this.set_status(if this.dnd {
-                    "勿扰模式已开启"
+                    win_locale::tr("勿扰模式已开启")
                 } else {
-                    "勿扰模式已关闭"
+                    win_locale::tr("勿扰模式已关闭")
                 });
                 quick_log(&format!(
                     "dnd={} persisted={persisted}",
@@ -14016,7 +14011,7 @@ impl Render for QuickPanelApp {
                 div()
                     .text_size(px(11.))
                     .text_color(themed_rgba(0xffffffdd))
-                    .child("勿扰"),
+                    .child(win_locale::t("勿扰", "Do not disturb")),
             );
         let mut notification_right = h_flex().items_center().gap(px(6.)).child(dnd_button);
         if has_notifications {
@@ -14034,7 +14029,7 @@ impl Render for QuickPanelApp {
                         div()
                             .text_size(px(11.))
                             .text_color(themed_rgba(0xffffffcc))
-                            .child("清除全部"),
+                            .child(win_locale::t("清除全部", "Clear all")),
                     ),
             );
         }
@@ -14064,7 +14059,7 @@ impl Render for QuickPanelApp {
                     div()
                         .text_size(px(12.))
                         .text_color(themed_rgba(0xffffff77))
-                        .child("暂无通知"),
+                        .child(win_locale::t("暂无通知", "No notifications")),
                 )
                 .into_any_element()
         };
@@ -14635,7 +14630,7 @@ fn parse_args() -> Result<HostOptions, String> {
             "--dock" => {
                 index += 1;
                 let Some(value) = args.get(index) else {
-                    return Err("--dock 需要参数：bottom / top / left / right".to_string());
+                    return Err(win_locale::tr("--dock 需要参数：bottom / top / left / right").to_string());
                 };
                 match DockEdge::parse(value) {
                     Some(edge) => {
@@ -14643,27 +14638,27 @@ fn parse_args() -> Result<HostOptions, String> {
                         options.dock_from_cli = true;
                     }
                     None => {
-                        return Err(format!(
+                        return Err(win_locale::tr_format!(
                             "未知停靠位置：{value}（可选 bottom / top / left / right）"
                         ));
                     }
                 }
             }
             "--help" | "-h" => {
-                println!("win-shell.exe host — 桌面与任务栏外壳");
-                println!(
+                println!("{}", win_locale::tr_format!("win-shell.exe host — 桌面与任务栏外壳"));
+                println!("{}", win_locale::tr_format!(
                     "用法: win-shell.exe [host] [--dock bottom|top|left|right] [--reserve-work-area]"
-                );
-                println!(
+                ));
+                println!("{}", win_locale::tr_format!(
                     "  --dock bottom|top|left|right  覆盖任务栏停靠边缘（默认读取任务栏位置设置）"
-                );
-                println!(
+                ));
+                println!("{}", win_locale::tr_format!(
                     "  --reserve-work-area  通过 SHAppBarMessage 预留工作区（无 Shell 桌面自动降级）"
-                );
-                println!("说明: 未接管 Shell 时以独立窗口运行桌面与任务栏，不修改系统设置。");
+                ));
+                println!("{}", win_locale::tr_format!("说明: 未接管 Shell 时以独立窗口运行桌面与任务栏，不修改系统设置。"));
                 return Ok(HostOptions::default());
             }
-            other => return Err(format!("未知参数：{other}（使用 --help 查看用法）")),
+            other => return Err(win_locale::tr_format!("未知参数：{other}（使用 --help 查看用法）")),
         }
         index += 1;
     }

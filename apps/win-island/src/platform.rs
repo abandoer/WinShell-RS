@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use windows::Win32::Foundation::{HANDLE, HGLOBAL, HWND};
+use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CAPTUREBLT, CreateCompatibleBitmap,
     CreateCompatibleDC, DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC,
@@ -14,7 +14,9 @@ use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardData, GetClipboardSequenceNumber,
     IsClipboardFormatAvailable, OpenClipboard, SetClipboardData,
 };
-use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::Win32::System::Memory::{
+    GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
+};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, RegisterHotKey, VK_SNAPSHOT, VK_SPACE,
@@ -111,7 +113,8 @@ pub fn read_clipboard_text() -> Option<String> {
             }
             let mut len = 0usize;
             let wide = ptr as *const u16;
-            while *wide.add(len) != 0 && len < 65536 {
+            let max_units = GlobalSize(hglobal) / std::mem::size_of::<u16>();
+            while len < max_units && *wide.add(len) != 0 {
                 len += 1;
             }
             let slice = std::slice::from_raw_parts(wide, len);
@@ -130,11 +133,15 @@ unsafe fn set_clipboard_bytes(format: u32, bytes: &[u8]) -> Result<(), String> {
         let hmem = GlobalAlloc(GMEM_MOVEABLE, bytes.len()).map_err(|e| e.to_string())?;
         let ptr = GlobalLock(hmem);
         if ptr.is_null() {
+            let _ = GlobalFree(Some(hmem));
             return Err("GlobalLock failed".into());
         }
         std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr as *mut u8, bytes.len());
         let _ = GlobalUnlock(hmem);
-        SetClipboardData(format, Some(HANDLE(hmem.0))).map_err(|e| e.to_string())?;
+        if let Err(err) = SetClipboardData(format, Some(HANDLE(hmem.0))) {
+            let _ = GlobalFree(Some(hmem));
+            return Err(err.to_string());
+        }
         Ok(())
     }
 }
@@ -154,7 +161,7 @@ pub fn write_clipboard_text(text: &str) -> Result<(), String> {
 /// into Explorer or a chat window. The original files stay where they are.
 pub fn write_clipboard_files(paths: &[String]) -> Result<(), String> {
     if paths.is_empty() {
-        return Err("没有文件".into());
+        return Err(win_locale::tr("没有文件").into());
     }
     let mut bytes: Vec<u8> = Vec::new();
     let header_len = 20u32;
@@ -185,7 +192,7 @@ pub fn capture_screen(dir: &Path) -> Result<PathBuf, String> {
             windows::Win32::UI::WindowsAndMessaging::SM_CYSCREEN,
         );
         if w <= 0 || h <= 0 {
-            return Err("无效屏幕尺寸".into());
+            return Err(win_locale::tr("无效屏幕尺寸").into());
         }
         let screen_dc = GetDC(None);
         if screen_dc.is_invalid() {
@@ -270,7 +277,7 @@ pub fn pick_files(owner: isize) -> Vec<PathBuf> {
         OPENFILENAMEW,
     };
     let mut buffer = vec![0u16; 8192];
-    let filter: Vec<u16> = "所有文件\0*.*\0\0".encode_utf16().collect();
+    let filter: Vec<u16> = win_locale::tr("所有文件\0*.*\0\0").encode_utf16().collect();
     let mut ofn = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
         hwndOwner: HWND(owner as *mut _),

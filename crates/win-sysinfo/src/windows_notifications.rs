@@ -444,9 +444,9 @@ static APP_NAMES: OnceLock<Mutex<AppNameCache>> = OnceLock::new();
 fn known_system_app_name(aumid: &str) -> Option<&'static str> {
     let lower = aumid.to_ascii_lowercase();
     if lower.starts_with("windows.defender") {
-        Some("Windows 安全中心")
+        Some(win_locale::tr("Windows 安全中心"))
     } else if lower == "microsoft.windows.explorer" {
-        Some("Windows 资源管理器")
+        Some(win_locale::tr("Windows 资源管理器"))
     } else {
         None
     }
@@ -496,7 +496,7 @@ fn resolve_app_name(aumid: &str, header_title: &str) -> String {
     if !trimmed.is_empty() {
         trimmed.to_string()
     } else {
-        "应用".to_string()
+        win_locale::tr("应用").to_string()
     }
 }
 
@@ -548,16 +548,17 @@ impl Drop for SqliteStmt {
 
 fn read_wpn_rows() -> Result<Vec<WpnRow>, String> {
     let Some(path) = wpn_database_path() else {
-        return Err("LOCALAPPDATA 不可用".to_string());
+        return Err(win_locale::tr("LOCALAPPDATA 不可用").to_string());
     };
     if !path.exists() {
         return Ok(Vec::new());
     }
     let Some(api) = load_sqlite_api() else {
-        return Err("无法加载 winsqlite3.dll".to_string());
+        return Err(win_locale::tr("无法加载 winsqlite3.dll").to_string());
     };
     let path_text = path.to_string_lossy();
-    let path_c = CString::new(path_text.as_bytes()).map_err(|_| "无效数据库路径".to_string())?;
+    let path_c = CString::new(path_text.as_bytes())
+        .map_err(|_| win_locale::tr("无效数据库路径").to_string())?;
     let mut db: *mut c_void = ptr::null_mut();
     let rc = unsafe { (api.open_v2)(path_c.as_ptr(), &mut db, SQLITE_OPEN_READONLY, ptr::null()) };
     if rc != SQLITE_OK || db.is_null() {
@@ -566,7 +567,7 @@ fn read_wpn_rows() -> Result<Vec<WpnRow>, String> {
                 let _ = (api.close)(db);
             }
         }
-        return Err(format!("无法打开 WPN 数据库 (sqlite rc={rc})"));
+        return Err(win_locale::tr_format!("无法打开 WPN 数据库 (sqlite rc={rc})"));
     }
     let _db_guard = SqliteDb(db);
     unsafe {
@@ -598,7 +599,7 @@ fn read_wpn_rows() -> Result<Vec<WpnRow>, String> {
                 let _ = (api.finalize)(stmt);
             }
         }
-        return Err(format!("无法查询 WPN 通知表 (sqlite rc={rc})"));
+        return Err(win_locale::tr_format!("无法查询 WPN 通知表 (sqlite rc={rc})"));
     }
     let _stmt_guard = SqliteStmt(stmt, api.finalize);
 
@@ -630,7 +631,7 @@ fn read_wpn_rows() -> Result<Vec<WpnRow>, String> {
             break;
         }
         if rc != SQLITE_ROW {
-            return Err(format!("读取 WPN 通知失败 (sqlite rc={rc})"));
+            return Err(win_locale::tr_format!("读取 WPN 通知失败 (sqlite rc={rc})"));
         }
         let id = unsafe { (api.column_int64)(stmt, 0) };
         let payload = col_blob(1);
@@ -780,7 +781,7 @@ pub fn windows_notifications_snapshot() -> Result<Vec<TrayNotification>, String>
         };
         let source = resolve_app_name(&row.aumid, &parsed.header_title);
         let title = if parsed.title.trim().is_empty() {
-            "通知".to_string()
+            win_locale::tr("通知").to_string()
         } else {
             parsed.title
         };
@@ -817,12 +818,12 @@ pub fn windows_notifications_snapshot() -> Result<Vec<TrayNotification>, String>
 fn activate_app_target(aumid: &str) -> Result<(), String> {
     let aumid = aumid.trim();
     if aumid.is_empty() {
-        return Err("通知没有关联应用".to_string());
+        return Err(win_locale::tr("通知没有关联应用").to_string());
     }
     let lower = aumid.to_ascii_lowercase();
     if lower.starts_with("windows.defender") {
         return crate::open_shell_target("windowsdefender://")
-            .map_err(|code| format!("ShellExecute windowsdefender:// 失败 ({code})"));
+            .map_err(|code| win_locale::tr_format!("ShellExecute windowsdefender:// 失败 ({code})"));
     }
     let packaged = aumid.contains('!');
     if !packaged {
@@ -836,13 +837,13 @@ fn activate_app_target(aumid: &str) -> Result<(), String> {
     }
     let shell_target = format!("shell:AppsFolder\\{aumid}");
     crate::open_shell_target(&shell_target)
-        .map_err(|code| format!("无法打开通知所属应用 {aumid}（错误 {code}）"))
+        .map_err(|code| win_locale::tr_format!("无法打开通知所属应用 {aumid}（错误 {code}）"))
 }
 
 /// Activates the app/URI associated with a native toast (clicking its body).
 pub fn activate_windows_notification(notification: &TrayNotification) -> Result<(), String> {
     if !notification.is_windows_toast {
-        return Err("仅 Windows 原生 Toast 支持激活".to_string());
+        return Err(win_locale::tr("仅 Windows 原生 Toast 支持激活").to_string());
     }
     let launch = notification.launch.trim();
     let activation_type = notification.activation_type.as_str();
@@ -873,7 +874,7 @@ pub fn activate_notification_action(
     }
     if activation.eq_ignore_ascii_case("protocol") && !arguments.is_empty() {
         return crate::open_shell_target(arguments)
-            .map_err(|code| format!("ShellExecute {arguments} 失败 ({code})"));
+            .map_err(|code| win_locale::tr_format!("ShellExecute {arguments} 失败 ({code})"));
     }
     activate_app_target(app_id)
 }

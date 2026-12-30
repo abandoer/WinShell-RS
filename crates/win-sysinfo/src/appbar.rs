@@ -75,8 +75,8 @@ pub enum AppBarError {
 impl fmt::Display for AppBarError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            AppBarError::Unavailable => write!(f, "AppBar 服务不可用（当前桌面可能没有 Shell）"),
-            AppBarError::SetPosFailed => write!(f, "AppBar 工作区设置失败"),
+            AppBarError::Unavailable => write!(f, "{}", win_locale::tr_format!("AppBar 服务不可用（当前桌面可能没有 Shell）")),
+            AppBarError::SetPosFailed => write!(f, "{}", win_locale::tr_format!("AppBar 工作区设置失败")),
         }
     }
 }

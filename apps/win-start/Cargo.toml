@@ -12,6 +12,7 @@ gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-pre"
 win-fs = { path = "../../crates/win-fs" }
 win-sysinfo = { path = "../../crates/win-sysinfo" }
 winui-core = { path = "../../crates/winui-core" }
+win-locale = { path = "../../crates/win-locale" }
 windows = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Globalization",
