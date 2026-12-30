@@ -60,12 +60,14 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::Shell::{ExtractIconExW, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CreateWindowExW, DI_NORMAL, DefWindowProcW,
+    ARW_HIDE, AllowSetForegroundWindow, CreateWindowExW, DI_NORMAL, DefWindowProcW,
     DeregisterShellHookWindow, DestroyIcon, DestroyWindow, DispatchMessageW, DrawIconEx,
     FindWindowW, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowTextW,
-    GetWindowThreadProcessId, HICON, HWND_BROADCAST, IsWindow, MSG, PostMessageW, PostQuitMessage,
-    RegisterClassExW, RegisterShellHookWindow, RegisterWindowMessageW, SM_CXSCREEN, SM_CXSMICON,
-    SM_CYSCREEN, SPI_GETWORKAREA, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOZORDER,
+    GetWindowThreadProcessId, HICON, HWND_BROADCAST, IsWindow, MINIMIZEDMETRICS,
+    MINIMIZEDMETRICS_ARRANGE, MSG, PostMessageW, PostQuitMessage, RegisterClassExW,
+    RegisterShellHookWindow, RegisterWindowMessageW, SM_CXSCREEN, SM_CXSMICON, SM_CYSCREEN,
+    SPI_GETMINIMIZEDMETRICS, SPI_GETWORKAREA, SPI_SETMINIMIZEDMETRICS, SPIF_SENDCHANGE,
+    SPIF_UPDATEINIFILE, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOZORDER,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos, SystemParametersInfoW, TranslateMessage,
     UnregisterClassW, WINDOW_EX_STYLE, WM_CLOSE, WM_COPYDATA, WM_DESTROY, WNDCLASSEXW,
     WS_OVERLAPPED, WS_POPUP,
@@ -2508,6 +2510,46 @@ fn install_wh_shell_hook() -> Result<WhShellHookGuard, String> {
     }
 }
 
+/// Replacement shells get no `WH_SHELL`/`SHELLHOOK` notifications (including
+/// `HSHELL_FLASH` from `FlashWindowEx`) until they hide minimized windows the
+/// way Explorer does: `SPI_SETMINIMIZEDMETRICS` with `ARW_HIDE`.
+fn enable_replacement_shell_notifications() {
+    let mut metrics = MINIMIZEDMETRICS {
+        cbSize: size_of::<MINIMIZEDMETRICS>() as u32,
+        ..Default::default()
+    };
+    let query = unsafe {
+        SystemParametersInfoW(
+            SPI_GETMINIMIZEDMETRICS,
+            metrics.cbSize,
+            Some((&mut metrics as *mut MINIMIZEDMETRICS).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    if let Err(err) = query {
+        tray_log(&format!("minimized metrics query failed error={err}"));
+        return;
+    }
+    if metrics.iArrange.0 & ARW_HIDE != 0 {
+        tray_log("shell notifications enabled (ARW_HIDE present)");
+        return;
+    }
+    metrics.iArrange = MINIMIZEDMETRICS_ARRANGE(metrics.iArrange.0 | ARW_HIDE);
+    let set = unsafe {
+        SystemParametersInfoW(
+            SPI_SETMINIMIZEDMETRICS,
+            metrics.cbSize,
+            Some((&mut metrics as *mut MINIMIZEDMETRICS).cast()),
+            SPIF_UPDATEINIFILE | SPIF_SENDCHANGE,
+        )
+    };
+    tray_log(&format!(
+        "shell notifications enabled ARW_HIDE ok={} arrange={:#x}",
+        set.is_ok(),
+        metrics.iArrange.0
+    ));
+}
+
 impl TrayIconServer {
     /// Creates the hidden `Shell_TrayWnd` window unless one already exists on
     /// this desktop (Explorer's). Never replaces or subclasses Explorer.
@@ -2568,6 +2610,9 @@ impl TrayIconServer {
                     notifications.clear();
                 }
                 let _ = tx.send(Ok(hwnd.0 as usize));
+                // Must precede RegisterShellHookWindow/WH_SHELL: replacing
+                // Explorer suppresses shell notifications without ARW_HIDE.
+                enable_replacement_shell_notifications();
                 let shell_hook_msg = unsafe { RegisterWindowMessageW(w!("SHELLHOOK")) };
                 if shell_hook_msg != 0 {
                     SHELL_HOOK_MESSAGE.store(shell_hook_msg, Ordering::SeqCst);
