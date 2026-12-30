@@ -17,6 +17,7 @@ win-start = { path = "../win-start" }
 win-island = { path = "../win-island" }
 win-shell-host = { path = "../win-shell-host" }
 win-sysinfo = { path = "../../crates/win-sysinfo" }
+win-locale = { path = "../../crates/win-locale" }
 
 [build-dependencies]
 embed-resource = "3.0.12"

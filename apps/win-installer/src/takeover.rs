@@ -27,19 +27,32 @@ use std::ffi::c_void;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::MetadataExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use sha2::{Digest, Sha256};
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_INSUFFICIENT_BUFFER, HANDLE, HWND, LPARAM, LUID, WAIT_OBJECT_0, WAIT_TIMEOUT,
+    CloseHandle, ERROR_INSUFFICIENT_BUFFER, ERROR_SUCCESS, HANDLE, HLOCAL, HWND, LPARAM, LUID,
+    LocalFree, WAIT_OBJECT_0, WAIT_TIMEOUT,
+};
+use windows::Win32::Security::Authorization::{
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+    ConvertStringSidToSidW, GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
+    SetNamedSecurityInfoW,
 };
 use windows::Win32::Security::{
-    AdjustTokenPrivileges, DuplicateTokenEx, GetTokenInformation, LookupPrivilegeValueW,
-    SE_PRIVILEGE_ENABLED, SecurityImpersonation, TOKEN_ADJUST_PRIVILEGES, TOKEN_ALL_ACCESS,
-    TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_PRIVILEGES, TOKEN_QUERY, TokenElevation, TokenPrimary,
+    ACL, AdjustTokenPrivileges, DACL_SECURITY_INFORMATION, DuplicateTokenEx,
+    GetSecurityDescriptorDacl, GetTokenInformation, LookupPrivilegeValueW,
+    OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    SE_PRIVILEGE_ENABLED, SECURITY_ATTRIBUTES, SecurityImpersonation, TOKEN_ADJUST_PRIVILEGES,
+    TOKEN_ALL_ACCESS, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_PRIVILEGES, TOKEN_QUERY,
+    TokenElevation, TokenPrimary,
 };
+use windows::Win32::Storage::FileSystem::{CreateDirectoryW, FILE_ATTRIBUTE_REPARSE_POINT};
+use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
@@ -59,16 +72,19 @@ use windows::Win32::System::Threading::{
     QueryFullProcessImageNameW, STARTUPINFOW, TerminateProcess, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{
-    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
+    FOLDERID_LocalAppData, FOLDERID_ProgramData, KNOWN_FOLDER_FLAG, SEE_MASK_FLAG_NO_UI,
+    SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, SHGetKnownFolderPath, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowW, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, SW_HIDE,
 };
 use windows::core::{BOOL, PCWSTR, PWSTR};
 
+#[cfg(test)]
+use win_shell_setup::Hive;
 use win_shell_setup::{
     PlanFeatures, RegValueData, RegistryBase, install_confirmed_production_for, load_snapshot,
-    restore_confirmed_production,
+    restore_confirmed_production, save_snapshot, validate_shell_snapshot_safety,
 };
 
 use crate::components::ComponentId;
@@ -133,8 +149,12 @@ impl TakeoverFeature {
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Shell => win_locale::tr("立即启用 WinShell 桌面、任务栏与开始菜单，并退出原 explorer.exe"),
-            Self::FileManager => win_locale::tr("文件夹默认用 WinShell 文件资源管理器打开（含右键菜单）"),
+            Self::Shell => {
+                win_locale::tr("立即启用 WinShell 桌面、任务栏与开始菜单，并退出原 explorer.exe")
+            }
+            Self::FileManager => {
+                win_locale::tr("文件夹默认用 WinShell 文件资源管理器打开（含右键菜单）")
+            }
             Self::TaskManager => win_locale::tr("打开任务管理器时默认进入 WinShell 任务管理器"),
         }
     }
@@ -528,8 +548,7 @@ pub fn plan_uninstall_restore(
 ) -> UninstallTakeoverPlan {
     let record = record.canonical();
     let keep_host = remaining_components.contains(&ComponentId::Host);
-    let keep_files_provider =
-        keep_host || remaining_components.contains(&ComponentId::Files);
+    let keep_files_provider = keep_host || remaining_components.contains(&ComponentId::Files);
     let mut actions = Vec::new();
     let mut updated = record.clone();
 
@@ -579,43 +598,169 @@ pub fn plan_uninstall_restore(
 // Paths and backups
 // ---------------------------------------------------------------------------
 
+const PROTECTED_BACKUP_SDDL: &str =
+    "O:BAG:SYD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
+const PROTECTED_BACKUP_SDDL_NO_OWNER: &str =
+    "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
+const MAX_BACKUP_FILE_BYTES: u64 = 1024 * 1024;
+const BACKUP_DIR_NAME: &str = "WinShell-RS";
+const BACKUPS_SUBDIR: &str = "backups";
+const SHELL_BACKUP_FILE: &str = "shell-backup.txt";
+const TASKMGR_BACKUP_FILE: &str = "taskmgr-ifeo-backup.txt";
+const SERVICES_BACKUP_FILE: &str = "services-backup.txt";
+
+/// Resolves the current user's real LocalAppData known folder instead of
+/// trusting an inherited `LOCALAPPDATA` environment variable, which an
+/// unelevated caller could rewrite before launching the elevated helper.
+fn known_local_app_data() -> Option<PathBuf> {
+    let raw =
+        unsafe { SHGetKnownFolderPath(&FOLDERID_LocalAppData, KNOWN_FOLDER_FLAG(0), None) }.ok()?;
+    let text = unsafe { raw.to_string() }.ok();
+    unsafe { CoTaskMemFree(Some(raw.0 as *const c_void)) };
+    text.map(PathBuf::from)
+        .filter(|path| !path.as_os_str().is_empty())
+}
+
+fn default_state_dir() -> PathBuf {
+    known_local_app_data()
+        .or_else(|| std::env::var_os("LOCALAPPDATA").map(PathBuf::from))
+        .unwrap_or_else(std::env::temp_dir)
+        .join("win-shell-rs")
+}
+
 pub fn state_dir() -> PathBuf {
     if let Some(override_dir) = std::env::var_os(STATE_DIR_OVERRIDE_ENV)
         && !override_dir.is_empty()
     {
         return PathBuf::from(override_dir);
     }
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("win-shell-rs")
+    default_state_dir()
+}
+
+/// Machine-wide ProgramData location resolved through the Shell API rather
+/// than an inherited environment variable: an unelevated caller can set
+/// `ProgramData` in its environment, so trusting it inside the elevated helper
+/// would let a standard user redirect the protected backup directory.
+fn known_program_data() -> Result<PathBuf, String> {
+    let raw = unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramData, KNOWN_FOLDER_FLAG(0), None) }
+        .map_err(|err| win_locale::tr_format!("无法确定系统 ProgramData 目录：{err}"))?;
+    let text = unsafe { raw.to_string() }
+        .map_err(|err| win_locale::tr_format!("无法解析系统 ProgramData 目录：{err}"));
+    unsafe { CoTaskMemFree(Some(raw.0 as *const c_void)) };
+    Ok(PathBuf::from(text?))
+}
+
+fn backup_scope_key(state_dir: &Path) -> String {
+    let normalized = std::path::absolute(state_dir)
+        .unwrap_or_else(|_| state_dir.to_path_buf())
+        .to_string_lossy()
+        .trim_end_matches(['\\', '/'])
+        .to_ascii_lowercase();
+    let digest = Sha256::digest(normalized.as_bytes());
+    let mut key = String::with_capacity(16);
+    for byte in &digest[..8] {
+        key.push_str(&format!("{byte:02x}"));
+    }
+    key
+}
+
+/// Admin-protected backup directory for one user state directory:
+/// `%ProgramData%\WinShell-RS\backups\<hash-of-state-dir>`. The elevated
+/// helper creates and locks the directory tree with an explicit protected DACL
+/// (SYSTEM/Administrators full control, Users read-only) before writing any
+/// snapshot, so a non-elevated process cannot forge or alter restore data.
+fn protected_backup_dir_for(state_dir: &Path) -> Result<PathBuf, String> {
+    Ok(known_program_data()?
+        .join(BACKUP_DIR_NAME)
+        .join(BACKUPS_SUBDIR)
+        .join(backup_scope_key(state_dir)))
+}
+
+fn protected_backup_dir_display(state_dir: &Path) -> PathBuf {
+    protected_backup_dir_for(state_dir).unwrap_or_else(|_| {
+        PathBuf::from(r"C:\ProgramData")
+            .join(BACKUP_DIR_NAME)
+            .join(BACKUPS_SUBDIR)
+            .join(backup_scope_key(state_dir))
+    })
+}
+
+pub fn backup_dir_display(state_dir: &Path) -> PathBuf {
+    protected_backup_dir_display(state_dir)
 }
 
 pub fn shell_backup_path(state_dir: &Path) -> PathBuf {
-    state_dir.join("shell-backup.txt")
+    protected_backup_dir_display(state_dir).join(SHELL_BACKUP_FILE)
 }
 
 pub fn taskmgr_backup_path(state_dir: &Path) -> PathBuf {
-    state_dir.join("taskmgr-ifeo-backup.txt")
+    protected_backup_dir_display(state_dir).join(TASKMGR_BACKUP_FILE)
 }
 
 pub fn services_backup_path(state_dir: &Path) -> PathBuf {
-    state_dir.join("services-backup.txt")
+    protected_backup_dir_display(state_dir).join(SERVICES_BACKUP_FILE)
 }
 
-fn restore_marker_path(state_dir: &Path, action: RestoreAction) -> PathBuf {
-    state_dir.join(format!("restore-done-{}.txt", action.id()))
+/// Pre-0.3.14 backups lived in the per-user state directory. They are only
+/// read once for migration, after rejecting reparse points and unsafe legacy
+/// HKLM values, then copied into the protected directory.
+pub fn legacy_shell_backup_path(state_dir: &Path) -> PathBuf {
+    state_dir.join(SHELL_BACKUP_FILE)
+}
+
+pub fn legacy_taskmgr_backup_path(state_dir: &Path) -> PathBuf {
+    state_dir.join(TASKMGR_BACKUP_FILE)
+}
+
+pub fn legacy_services_backup_path(state_dir: &Path) -> PathBuf {
+    state_dir.join(SERVICES_BACKUP_FILE)
+}
+
+#[derive(Clone, Debug)]
+struct ProtectedBackupPaths {
+    dir: PathBuf,
+    shell: PathBuf,
+    taskmgr: PathBuf,
+    services: PathBuf,
+}
+
+fn protected_backup_paths(state_dir: &Path) -> Result<ProtectedBackupPaths, String> {
+    let dir = ensure_protected_backup_dir(state_dir)?;
+    Ok(ProtectedBackupPaths {
+        shell: dir.join(SHELL_BACKUP_FILE),
+        taskmgr: dir.join(TASKMGR_BACKUP_FILE),
+        services: dir.join(SERVICES_BACKUP_FILE),
+        dir,
+    })
+}
+
+fn restore_marker_path(backup_dir: &Path, action: RestoreAction) -> PathBuf {
+    backup_dir.join(format!("restore-done-{}.txt", action.id()))
 }
 
 fn write_restore_marker(state_dir: &Path, action: RestoreAction) -> Result<(), String> {
-    fs::create_dir_all(state_dir)
-        .map_err(|err| win_locale::tr_format!("创建状态目录 {} 失败：{err}", state_dir.display()))?;
-    fs::write(restore_marker_path(state_dir, action), b"restored\n")
+    fs::create_dir_all(state_dir).map_err(|err| {
+        win_locale::tr_format!("创建状态目录 {} 失败：{err}", state_dir.display())
+    })?;
+    let marker = restore_marker_path(state_dir, action);
+    if let Ok(meta) = fs::symlink_metadata(&marker)
+        && (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 || !meta.is_file())
+    {
+        return Err(win_locale::tr_format!(
+            "恢复完成标记路径不安全：{}",
+            marker.display()
+        ));
+    }
+    fs::write(&marker, b"restored\n")
         .map_err(|err| win_locale::tr_format!("写入恢复完成标记失败：{err}"))
 }
 
 /// Removes restore-completion markers after the manifest has been updated.
+/// Markers live in the per-user state directory so the non-elevated caller
+/// can remove them once the manifest is committed. Legacy markers in the
+/// ProgramData area are also best-effort cleaned for early builds.
 pub fn clear_restore_markers(state_dir: &Path) {
+    let protected = protected_backup_dir_display(state_dir);
     for action in [
         RestoreAction::Shell,
         RestoreAction::Files,
@@ -623,20 +768,271 @@ pub fn clear_restore_markers(state_dir: &Path) {
         RestoreAction::Services,
     ] {
         let _ = fs::remove_file(restore_marker_path(state_dir, action));
+        let _ = fs::remove_file(restore_marker_path(&protected, action));
     }
 }
 
-fn clear_markers_for_apply(state_dir: &Path, selection: &TakeoverSelection) {
+fn clear_markers_for_apply(state_dir: &Path, backup_dir: &Path, selection: &TakeoverSelection) {
     if selection.shell || selection.file_manager {
-        let _ = fs::remove_file(restore_marker_path(state_dir, RestoreAction::Shell));
-        let _ = fs::remove_file(restore_marker_path(state_dir, RestoreAction::Files));
+        for dir in [state_dir, backup_dir] {
+            let _ = fs::remove_file(restore_marker_path(dir, RestoreAction::Shell));
+            let _ = fs::remove_file(restore_marker_path(dir, RestoreAction::Files));
+        }
     }
     if selection.task_manager {
-        let _ = fs::remove_file(restore_marker_path(state_dir, RestoreAction::TaskManager));
+        for dir in [state_dir, backup_dir] {
+            let _ = fs::remove_file(restore_marker_path(dir, RestoreAction::TaskManager));
+        }
     }
     if !selection.services.is_empty() {
-        let _ = fs::remove_file(restore_marker_path(state_dir, RestoreAction::Services));
+        for dir in [state_dir, backup_dir] {
+            let _ = fs::remove_file(restore_marker_path(dir, RestoreAction::Services));
+        }
     }
+}
+
+fn is_reparse_metadata(meta: &fs::Metadata) -> bool {
+    meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+}
+
+fn ensure_regular_backup_file(path: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|err| win_locale::tr_format!("读取备份文件信息 {} 失败：{err}", path.display()))?;
+    if is_reparse_metadata(&meta) || !meta.is_file() {
+        return Err(win_locale::tr_format!(
+            "备份路径不是普通文件（可能是符号链接或重解析点），已拒绝：{}",
+            path.display()
+        ));
+    }
+    if meta.len() > MAX_BACKUP_FILE_BYTES {
+        return Err(win_locale::tr_format!(
+            "备份文件大小异常（{} 字节），已拒绝：{}",
+            meta.len(),
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn read_backup_text(path: &Path) -> Result<String, String> {
+    ensure_regular_backup_file(path)?;
+    fs::read_to_string(path)
+        .map_err(|err| win_locale::tr_format!("读取备份文件 {} 失败：{err}", path.display()))
+}
+
+fn security_descriptor_from_sddl(sddl: &str) -> Result<PSECURITY_DESCRIPTOR, String> {
+    let text = wide(sddl);
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PCWSTR(text.as_ptr()),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            None,
+        )
+    }
+    .map_err(|err| win_locale::tr_format!("构造备份目录安全描述符失败：{err}"))?;
+    Ok(descriptor)
+}
+
+fn free_security_descriptor(descriptor: PSECURITY_DESCRIPTOR) {
+    if !descriptor.0.is_null() {
+        let _ = unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
+    }
+}
+
+fn apply_protected_dacl(path: &Path) -> Result<(), String> {
+    let descriptor = security_descriptor_from_sddl(PROTECTED_BACKUP_SDDL)?;
+    let mut present = BOOL::default();
+    let mut acl: *mut ACL = std::ptr::null_mut();
+    let mut defaulted = BOOL::default();
+    let dacl_result =
+        unsafe { GetSecurityDescriptorDacl(descriptor, &mut present, &mut acl, &mut defaulted) };
+    if let Err(err) = dacl_result {
+        free_security_descriptor(descriptor);
+        return Err(win_locale::tr_format!("读取备份目录 DACL 失败：{err}"));
+    }
+    if !present.as_bool() || acl.is_null() {
+        free_security_descriptor(descriptor);
+        return Err(win_locale::tr("备份目录安全描述符缺少 DACL").to_string());
+    }
+    let path_w = wide_path(path);
+    let rc = unsafe {
+        SetNamedSecurityInfoW(
+            PCWSTR(path_w.as_ptr()),
+            SE_FILE_OBJECT,
+            DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            Some(acl),
+            None,
+        )
+    };
+    free_security_descriptor(descriptor);
+    if rc != ERROR_SUCCESS {
+        return Err(win_locale::tr_format!(
+            "设置备份目录访问控制失败（Win32 错误 {}）：{}",
+            rc.0,
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn path_owner_sid_string(path: &Path) -> Result<String, String> {
+    let path_w = wide_path(path);
+    let mut owner = PSID::default();
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    let rc = unsafe {
+        GetNamedSecurityInfoW(
+            PCWSTR(path_w.as_ptr()),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            Some(&mut owner),
+            None,
+            None,
+            None,
+            &mut descriptor,
+        )
+    };
+    if rc != ERROR_SUCCESS {
+        return Err(win_locale::tr_format!(
+            "读取备份目录所有者失败（Win32 错误 {}）：{}",
+            rc.0,
+            path.display()
+        ));
+    }
+    let mut text = PWSTR::null();
+    let converted = unsafe { ConvertSidToStringSidW(owner, &mut text) };
+    let result = match converted {
+        Ok(()) => unsafe { text.to_string() }
+            .map_err(|err| win_locale::tr_format!("解析备份目录所有者 SID 失败：{err}")),
+        Err(err) => Err(win_locale::tr_format!("转换备份目录所有者 SID 失败：{err}")),
+    };
+    if !text.0.is_null() {
+        unsafe { CoTaskMemFree(Some(text.0 as *const c_void)) };
+    }
+    unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
+    result
+}
+
+fn owner_is_trusted(sid: &str) -> bool {
+    sid == "S-1-5-18" || sid == "S-1-5-32-544"
+}
+
+fn set_owner_to_administrators(path: &Path) -> Result<(), String> {
+    let admin_text = wide("S-1-5-32-544");
+    let mut admin_sid = PSID::default();
+    unsafe { ConvertStringSidToSidW(PCWSTR(admin_text.as_ptr()), &mut admin_sid) }
+        .map_err(|err| win_locale::tr_format!("解析 Administrators SID 失败：{err}"))?;
+    let path_w = wide_path(path);
+    let rc = unsafe {
+        SetNamedSecurityInfoW(
+            PCWSTR(path_w.as_ptr()),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            Some(admin_sid),
+            None,
+            None,
+            None,
+        )
+    };
+    unsafe { LocalFree(Some(HLOCAL(admin_sid.0))) };
+    if rc != ERROR_SUCCESS {
+        return Err(win_locale::tr_format!(
+            "设置备份目录所有者为管理员失败（Win32 错误 {}）：{}",
+            rc.0,
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn try_create_directory_with_sddl(path: &Path, sddl: &str) -> Result<(), (u32, String)> {
+    let descriptor = security_descriptor_from_sddl(sddl).map_err(|message| (1, message))?;
+    let attributes = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: descriptor.0,
+        bInheritHandle: BOOL(0),
+    };
+    let path_w = wide_path(path);
+    let result = unsafe { CreateDirectoryW(PCWSTR(path_w.as_ptr()), Some(&attributes)) };
+    free_security_descriptor(descriptor);
+    result.map_err(|err| (win32_code(&err), format_win32(&err)))
+}
+
+fn create_protected_directory(path: &Path) -> Result<(), String> {
+    let first = match try_create_directory_with_sddl(path, PROTECTED_BACKUP_SDDL) {
+        Ok(()) => Ok(()),
+        Err((183, _)) => {
+            return Err(win_locale::tr_format!(
+                "备份目录已被并发创建：{}",
+                path.display()
+            ));
+        }
+        Err(err) => Err(err),
+    };
+    if first.is_err() {
+        // Tokens without SeRestorePrivilege cannot assign an explicit owner at
+        // creation time; create with the protected DACL only and assign the
+        // owner immediately afterwards.
+        try_create_directory_with_sddl(path, PROTECTED_BACKUP_SDDL_NO_OWNER).map_err(
+            |(_, message)| {
+                win_locale::tr_format!("创建保护备份目录 {} 失败：{message}", path.display())
+            },
+        )?;
+    }
+    let owner = path_owner_sid_string(path)?;
+    if !owner_is_trusted(&owner) {
+        set_owner_to_administrators(path)?;
+        let owner = path_owner_sid_string(path)?;
+        if !owner_is_trusted(&owner) {
+            return Err(win_locale::tr_format!(
+                "新建备份目录 {} 的所有者不可信（{owner}），已拒绝使用",
+                path.display()
+            ));
+        }
+    }
+    apply_protected_dacl(path)
+}
+
+fn ensure_protected_segment(path: &Path) -> Result<(), String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if is_reparse_metadata(&meta) || !meta.is_dir() {
+                return Err(win_locale::tr_format!(
+                    "保护备份路径不是普通目录（可能是符号链接或重解析点），已拒绝：{}",
+                    path.display()
+                ));
+            }
+            let owner = path_owner_sid_string(path)?;
+            if !owner_is_trusted(&owner) {
+                return Err(win_locale::tr_format!(
+                    "保护备份目录 {} 的所有者不是管理员（{owner}），可能被预先创建，已拒绝使用",
+                    path.display()
+                ));
+            }
+            apply_protected_dacl(path)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => create_protected_directory(path),
+        Err(err) => Err(win_locale::tr_format!(
+            "检查保护备份目录 {} 失败：{err}",
+            path.display()
+        )),
+    }
+}
+
+/// Creates/validates `%ProgramData%\WinShell-RS\backups\<scope>` with a
+/// protected admin-only DACL. Must only be called from the elevated helper.
+fn ensure_protected_backup_dir(state_dir: &Path) -> Result<PathBuf, String> {
+    let program_data = known_program_data()?;
+    let base = program_data.join(BACKUP_DIR_NAME);
+    let backups = base.join(BACKUPS_SUBDIR);
+    let leaf = backups.join(backup_scope_key(state_dir));
+    ensure_protected_segment(&base)?;
+    ensure_protected_segment(&backups)?;
+    ensure_protected_segment(&leaf)?;
+    Ok(leaf)
 }
 
 /// All restore actions needed to undo a takeover selection (used when the
@@ -661,7 +1057,10 @@ pub fn selection_restore_actions(selection: &TakeoverSelection) -> Vec<RestoreAc
 enum TaskmgrBackup {
     /// Pre-0.3.6 global HKLM IFEO backup format (kept so upgrades and uninstall
     /// can restore the machine to the exact pre-takeover state).
-    Legacy { debugger_existed: bool, debugger: String },
+    Legacy {
+        debugger_existed: bool,
+        debugger: String,
+    },
     /// Per-user `HKCU\...\App Paths\taskmgr.exe` default value backup.
     PerUser {
         app_path_existed: bool,
@@ -707,7 +1106,11 @@ fn parse_taskmgr_backup(text: &str) -> Result<TaskmgrBackup, String> {
         let existed = match lines[1] {
             "app_path_existed=1" => true,
             "app_path_existed=0" => false,
-            _ => return Err(win_locale::tr("任务管理器接管备份缺少 app_path_existed 标志").to_string()),
+            _ => {
+                return Err(
+                    win_locale::tr("任务管理器接管备份缺少 app_path_existed 标志").to_string(),
+                );
+            }
         };
         let Some(app_path) = lines[2].strip_prefix("app_path=") else {
             return Err(win_locale::tr("任务管理器接管备份缺少 app_path 字段").to_string());
@@ -732,7 +1135,9 @@ fn parse_taskmgr_backup(text: &str) -> Result<TaskmgrBackup, String> {
     let existed = match lines[0] {
         TASKMGR_BACKUP_HEADER_EXISTED => true,
         TASKMGR_BACKUP_HEADER_ABSENT => false,
-        _ => return Err(win_locale::tr("任务管理器接管备份缺少 debugger_existed 标志").to_string()),
+        _ => {
+            return Err(win_locale::tr("任务管理器接管备份缺少 debugger_existed 标志").to_string());
+        }
     };
     let Some(debugger) = lines[1].strip_prefix("debugger=") else {
         return Err(win_locale::tr("任务管理器接管备份缺少 debugger 字段").to_string());
@@ -756,8 +1161,9 @@ fn write_new_private_file(path: &Path, content: &str) -> Result<(), String> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
-        fs::create_dir_all(parent)
-            .map_err(|err| win_locale::tr_format!("创建状态目录 {} 失败：{err}", parent.display()))?;
+        fs::create_dir_all(parent).map_err(|err| {
+            win_locale::tr_format!("创建状态目录 {} 失败：{err}", parent.display())
+        })?;
     }
     let mut file = OpenOptions::new()
         .write(true)
@@ -816,7 +1222,10 @@ fn parse_services_backup(text: &str) -> Result<Vec<ServiceBackupEntry>, String> 
         }
         let parts: Vec<&str> = line.split('\t').collect();
         if parts.len() != 4 || parts[0] != "service" {
-            return Err(win_locale::tr_format!("服务备份第 {} 行格式错误", index + 2));
+            return Err(win_locale::tr_format!(
+                "服务备份第 {} 行格式错误",
+                index + 2
+            ));
         }
         let Some(service) = OptionalService::parse(parts[1]) else {
             return Err(win_locale::tr_format!(
@@ -829,15 +1238,27 @@ fn parse_services_backup(text: &str) -> Result<Vec<ServiceBackupEntry>, String> 
             .parse::<u32>()
             .map_err(|_| win_locale::tr_format!("服务备份第 {} 行启动类型非法", index + 2))?;
         if start_type > 4 {
-            return Err(win_locale::tr_format!("服务备份第 {} 行启动类型超出范围", index + 2));
+            return Err(win_locale::tr_format!(
+                "服务备份第 {} 行启动类型超出范围",
+                index + 2
+            ));
         }
         let was_running = match parts[3] {
             "1" => true,
             "0" => false,
-            _ => return Err(win_locale::tr_format!("服务备份第 {} 行运行状态非法", index + 2)),
+            _ => {
+                return Err(win_locale::tr_format!(
+                    "服务备份第 {} 行运行状态非法",
+                    index + 2
+                ));
+            }
         };
         if entries.iter().any(|entry| entry.service == service) {
-            return Err(win_locale::tr_format!("服务备份第 {} 行重复服务：{}", index + 2, parts[1]));
+            return Err(win_locale::tr_format!(
+                "服务备份第 {} 行重复服务：{}",
+                index + 2,
+                parts[1]
+            ));
         }
         entries.push(ServiceBackupEntry {
             service,
@@ -876,10 +1297,9 @@ fn format_win32(error: &windows::core::Error) -> String {
     win_locale::tr_format!("Win32 错误 {}", win32_code(error))
 }
 
-/// Best effort: enables SeDebugPrivilege for this elevated helper so ending
-/// the user's explorer.exe works even when its process DACL only grants debug
-/// privilege holders. Failure is ignored; termination will report the error.
-fn enable_debug_privilege() {
+/// Best effort: enables the privileges needed by the elevated helper
+/// (backup directory ownership/DACL, explorer termination, secure paths).
+fn enable_privilege(name: &str) {
     unsafe {
         let mut token = HANDLE::default();
         if OpenProcessToken(
@@ -891,7 +1311,7 @@ fn enable_debug_privilege() {
         {
             return;
         }
-        let name = wide("SeDebugPrivilege");
+        let name = wide(name);
         let mut luid = LUID::default();
         if LookupPrivilegeValueW(PCWSTR::null(), PCWSTR(name.as_ptr()), &mut luid).is_ok() {
             let privileges = TOKEN_PRIVILEGES {
@@ -907,7 +1327,13 @@ fn enable_debug_privilege() {
     }
 }
 
-fn process_is_elevated() -> bool {
+fn enable_helper_privileges() {
+    enable_privilege("SeDebugPrivilege");
+    enable_privilege("SeRestorePrivilege");
+    enable_privilege("SeTakeOwnershipPrivilege");
+}
+
+pub(crate) fn process_is_elevated() -> bool {
     unsafe {
         let mut token = HANDLE::default();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
@@ -1116,7 +1542,9 @@ fn terminate_pid_via_wmi(pid: u32) -> Result<(), String> {
         ));
     }
     if !wait_pid_gone(pid, Duration::from_secs(8)) {
-        return Err(win_locale::tr_format!("WMI 已请求终止进程 {pid}，但进程未在 8 秒内退出"));
+        return Err(win_locale::tr_format!(
+            "WMI 已请求终止进程 {pid}，但进程未在 8 秒内退出"
+        ));
     }
     Ok(())
 }
@@ -1133,7 +1561,10 @@ fn terminate_pid(pid: u32) -> Result<(), String> {
             Err(err) if win32_code(&err) == 87 => return Ok(()),
             Err(err) if win32_code(&err) == 5 => return terminate_pid_via_wmi(pid),
             Err(err) => {
-                return Err(win_locale::tr_format!("打开进程 {pid} 失败：{}", format_win32(&err)));
+                return Err(win_locale::tr_format!(
+                    "打开进程 {pid} 失败：{}",
+                    format_win32(&err)
+                ));
             }
         };
         if WaitForSingleObject(process, 0) == WAIT_OBJECT_0 {
@@ -1151,7 +1582,10 @@ fn terminate_pid(pid: u32) -> Result<(), String> {
             if win32_code(&err) == 5 {
                 return terminate_pid_via_wmi(pid);
             }
-            return Err(win_locale::tr_format!("结束进程 {pid} 失败：{}", format_win32(&err)));
+            return Err(win_locale::tr_format!(
+                "结束进程 {pid} 失败：{}",
+                format_win32(&err)
+            ));
         }
         if wait != WAIT_OBJECT_0 {
             return Err(win_locale::tr_format!("进程 {pid} 未在 4 秒内退出"));
@@ -1319,16 +1753,21 @@ impl Drop for OwnedScHandle {
 fn explorer_primary_token() -> Result<OwnedHandle, String> {
     let explorer_pids = session_pids_by_name("explorer.exe");
     let pid = *explorer_pids.first().ok_or_else(|| {
-        win_locale::tr("当前桌面会话中没有正在运行的 explorer.exe，无法以普通用户权限启动 WinShell 外壳")
-            .to_string()
+        win_locale::tr(
+            "当前桌面会话中没有正在运行的 explorer.exe，无法以普通用户权限启动 WinShell 外壳",
+        )
+        .to_string()
     })?;
     unsafe {
-        let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
-            .map_err(|err| win_locale::tr_format!("打开 explorer.exe 进程失败：{}", format_win32(&err)))?;
+        let process =
+            OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).map_err(|err| {
+                win_locale::tr_format!("打开 explorer.exe 进程失败：{}", format_win32(&err))
+            })?;
         let process = OwnedHandle(process);
         let mut raw_token = HANDLE::default();
-        OpenProcessToken(process.0, TOKEN_DUPLICATE | TOKEN_QUERY, &mut raw_token)
-            .map_err(|err| win_locale::tr_format!("读取 explorer.exe 令牌失败：{}", format_win32(&err)))?;
+        OpenProcessToken(process.0, TOKEN_DUPLICATE | TOKEN_QUERY, &mut raw_token).map_err(
+            |err| win_locale::tr_format!("读取 explorer.exe 令牌失败：{}", format_win32(&err)),
+        )?;
         let raw_token = OwnedHandle(raw_token);
         let mut primary = HANDLE::default();
         DuplicateTokenEx(
@@ -1339,7 +1778,9 @@ fn explorer_primary_token() -> Result<OwnedHandle, String> {
             TokenPrimary,
             &mut primary,
         )
-        .map_err(|err| win_locale::tr_format!("复制 explorer.exe 普通用户令牌失败：{}", format_win32(&err)))?;
+        .map_err(|err| {
+            win_locale::tr_format!("复制 explorer.exe 普通用户令牌失败：{}", format_win32(&err))
+        })?;
         Ok(OwnedHandle(primary))
     }
 }
@@ -1517,7 +1958,9 @@ fn start_explorer_with_token(token: &OwnedHandle) -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(400));
     }
-    Err(win_locale::tr_format!("恢复 Windows 资源管理器失败：{last_error}"))
+    Err(win_locale::tr_format!(
+        "恢复 Windows 资源管理器失败：{last_error}"
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1584,15 +2027,18 @@ fn query_service_start_type(service: &OwnedScHandle, spec: OptionalService) -> R
             (buffer.len() * 8) as u32,
             &mut needed_now,
         )
-        .map_err(|err| win_locale::tr_format!("查询服务 {} 配置失败：{}", spec.name(), format_win32(&err)))?;
+        .map_err(|err| {
+            win_locale::tr_format!("查询服务 {} 配置失败：{}", spec.name(), format_win32(&err))
+        })?;
         Ok((*config).dwStartType.0)
     }
 }
 
 fn query_service_running(service: &OwnedScHandle, spec: OptionalService) -> Result<bool, String> {
     let mut status = SERVICE_STATUS::default();
-    unsafe { QueryServiceStatus(service.0, &mut status) }
-        .map_err(|err| win_locale::tr_format!("查询服务 {} 状态失败：{}", spec.name(), format_win32(&err)))?;
+    unsafe { QueryServiceStatus(service.0, &mut status) }.map_err(|err| {
+        win_locale::tr_format!("查询服务 {} 状态失败：{}", spec.name(), format_win32(&err))
+    })?;
     Ok(status.dwCurrentState == SERVICE_RUNNING || status.dwCurrentState == SERVICE_START_PENDING)
 }
 
@@ -1757,8 +2203,9 @@ fn restore_one_service(handle: &OwnedScHandle, entry: &ServiceBackupEntry) -> Re
 }
 
 fn restore_services_from_backup(backup_path: &Path, remove_backup: bool) -> Result<usize, String> {
-    let text = fs::read_to_string(backup_path)
-        .map_err(|err| win_locale::tr_format!("读取服务备份 {} 失败：{err}", backup_path.display()))?;
+    let text = fs::read_to_string(backup_path).map_err(|err| {
+        win_locale::tr_format!("读取服务备份 {} 失败：{err}", backup_path.display())
+    })?;
     let entries = parse_services_backup(&text)?;
     let scm = open_scm()?;
     let mut failures = Vec::new();
@@ -1796,13 +2243,15 @@ fn restore_services_from_backup(backup_path: &Path, remove_backup: bool) -> Resu
 fn read_taskmgr_app_path() -> Result<Option<String>, String> {
     match RegistryBase::hkcu()
         .read(TASKMGR_APP_PATH_KEY, "")
-        .map_err(|code| win_locale::tr_format!("读取任务管理器 App Paths 原值失败（Win32 错误 {code}）"))?
-    {
+        .map_err(|code| {
+            win_locale::tr_format!("读取任务管理器 App Paths 原值失败（Win32 错误 {code}）")
+        })? {
         None => Ok(None),
         Some(RegValueData::Sz(text)) => Ok(Some(text)),
-        Some(_) => Err(
-            win_locale::tr("任务管理器 App Paths 原值不是 REG_SZ 字符串，无法安全备份，已中止").to_string(),
-        ),
+        Some(_) => Err(win_locale::tr(
+            "任务管理器 App Paths 原值不是 REG_SZ 字符串，无法安全备份，已中止",
+        )
+        .to_string()),
     }
 }
 
@@ -1840,10 +2289,9 @@ fn taskmgr_debugger_points_to_ours(value: &str) -> bool {
 /// untouched; an empty IFEO key is pruned only after our value is removed.
 fn cleanup_stale_global_taskmgr_ifeo() -> Result<bool, String> {
     let base = RegistryBase::hklm();
-    let value = match base
-        .read(TASKMGR_IFEO_KEY, "Debugger")
-        .map_err(|code| win_locale::tr_format!("读取任务管理器 IFEO 设置失败（Win32 错误 {code}）"))?
-    {
+    let value = match base.read(TASKMGR_IFEO_KEY, "Debugger").map_err(|code| {
+        win_locale::tr_format!("读取任务管理器 IFEO 设置失败（Win32 错误 {code}）")
+    })? {
         Some(RegValueData::Sz(text)) | Some(RegValueData::ExpandSz(text)) => text,
         Some(_) | None => return Ok(false),
     };
@@ -1851,7 +2299,9 @@ fn cleanup_stale_global_taskmgr_ifeo() -> Result<bool, String> {
         return Ok(false);
     }
     base.delete_value(TASKMGR_IFEO_KEY, "Debugger")
-        .map_err(|code| win_locale::tr_format!("清理旧版任务管理器全机 IFEO 失败（Win32 错误 {code}）"))?;
+        .map_err(|code| {
+            win_locale::tr_format!("清理旧版任务管理器全机 IFEO 失败（Win32 错误 {code}）")
+        })?;
     base.delete_key_if_empty(TASKMGR_IFEO_KEY);
     Ok(true)
 }
@@ -1868,10 +2318,10 @@ fn files_identical(left: &Path, right: &Path) -> Result<bool, String> {
     if left_meta.len() != right_meta.len() {
         return Ok(false);
     }
-    let left_bytes =
-        fs::read(left).map_err(|err| win_locale::tr_format!("读取 {} 失败：{err}", left.display()))?;
-    let right_bytes =
-        fs::read(right).map_err(|err| win_locale::tr_format!("读取 {} 失败：{err}", right.display()))?;
+    let left_bytes = fs::read(left)
+        .map_err(|err| win_locale::tr_format!("读取 {} 失败：{err}", left.display()))?;
+    let right_bytes = fs::read(right)
+        .map_err(|err| win_locale::tr_format!("读取 {} 失败：{err}", right.display()))?;
     Ok(left_bytes == right_bytes)
 }
 
@@ -1952,7 +2402,9 @@ fn write_taskmgr_app_path(value: &str) -> Result<(), String> {
             "",
             &RegValueData::Sz(value.to_string()),
         )
-        .map_err(|code| win_locale::tr_format!("写入任务管理器 App Paths 失败（Win32 错误 {code}）"))
+        .map_err(|code| {
+            win_locale::tr_format!("写入任务管理器 App Paths 失败（Win32 错误 {code}）")
+        })
 }
 
 fn restore_taskmgr_per_user_registry(backup: &TaskmgrBackup) -> Result<(), String> {
@@ -1991,10 +2443,14 @@ fn restore_taskmgr_per_user_registry(backup: &TaskmgrBackup) -> Result<(), Strin
                     "Debugger",
                     &RegValueData::Sz(debugger.clone()),
                 )
-                .map_err(|code| win_locale::tr_format!("恢复任务管理器 IFEO 失败（Win32 错误 {code}）"))?;
+                .map_err(|code| {
+                    win_locale::tr_format!("恢复任务管理器 IFEO 失败（Win32 错误 {code}）")
+                })?;
             } else {
                 base.delete_value(TASKMGR_IFEO_KEY, "Debugger")
-                    .map_err(|code| win_locale::tr_format!("删除任务管理器 IFEO 失败（Win32 错误 {code}）"))?;
+                    .map_err(|code| {
+                        win_locale::tr_format!("删除任务管理器 IFEO 失败（Win32 错误 {code}）")
+                    })?;
                 base.delete_key_if_empty(TASKMGR_IFEO_KEY);
             }
             Ok(())
@@ -2018,8 +2474,9 @@ fn apply_taskmgr_takeover(install_dir: &Path, backup_path: &Path) -> Result<(), 
     }
     let dest = taskmgr_launcher_path(install_dir);
     if dest.exists() {
-        let meta = fs::metadata(&dest)
-            .map_err(|err| win_locale::tr_format!("检查任务管理器入口 {} 失败：{err}", dest.display()))?;
+        let meta = fs::metadata(&dest).map_err(|err| {
+            win_locale::tr_format!("检查任务管理器入口 {} 失败：{err}", dest.display())
+        })?;
         if !meta.is_file() || !files_identical(&source, &dest)? {
             return Err(win_locale::tr_format!(
                 "安装目录已存在内容不同的 {}，无法安全写入任务管理器入口；请先移除该文件后重试",
@@ -2094,12 +2551,18 @@ fn restore_taskmgr_takeover(
 // Elevated helper invocation (parent side)
 // ---------------------------------------------------------------------------
 
+pub(crate) fn helper_temp_dir() -> PathBuf {
+    known_local_app_data()
+        .map(|local| local.join("Temp"))
+        .unwrap_or_else(std::env::temp_dir)
+}
+
 fn helper_result_path(prefix: &str) -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
-    std::env::temp_dir().join(format!(
+    helper_temp_dir().join(format!(
         "winshell-{prefix}-{}-{nanos}.result",
         std::process::id()
     ))
@@ -2119,10 +2582,7 @@ pub(crate) fn valid_helper_result_path(path: &Path) -> bool {
     let Some(parent) = path.parent() else {
         return false;
     };
-    let (Ok(temp), Ok(parent)) = (
-        std::env::temp_dir().canonicalize(),
-        parent.canonicalize(),
-    ) else {
+    let (Ok(temp), Ok(parent)) = (helper_temp_dir().canonicalize(), parent.canonicalize()) else {
         return false;
     };
     temp == parent
@@ -2141,7 +2601,14 @@ pub(crate) fn write_helper_result(path: &Path, line: &str) -> bool {
 }
 
 fn valid_helper_state_dir(path: &Path) -> bool {
-    let expected = state_dir();
+    // Ignore both the test-only override and an inherited LOCALAPPDATA
+    // environment variable: an unelevated caller can set them, while the
+    // elevated helper must only ever accept the current user's real known-
+    // folder state directory.
+    let Some(local) = known_local_app_data() else {
+        return false;
+    };
+    let expected = local.join("win-shell-rs");
     let normalize = |value: &Path| {
         std::path::absolute(value)
             .unwrap_or_else(|_| value.to_path_buf())
@@ -2158,8 +2625,9 @@ fn run_elevated_helper(
     result_path: &Path,
 ) -> Result<String, String> {
     let _ = fs::remove_file(result_path);
-    let exe = std::env::current_exe()
-        .map_err(|err| win_locale::tr_format!("无法确定安装器路径，不能执行管理员辅助操作：{err}"))?;
+    let exe = std::env::current_exe().map_err(|err| {
+        win_locale::tr_format!("无法确定安装器路径，不能执行管理员辅助操作：{err}")
+    })?;
     let verb = wide("runas");
     let exe_w = wide_path(&exe);
     let params_w = wide(parameters);
@@ -2176,9 +2644,10 @@ fn run_elevated_helper(
     if let Err(err) = unsafe { ShellExecuteExW(&mut info) } {
         let code = err.code().0 as u32;
         if code == HRESULT_CANCELLED_UAC {
-            return Err(
-                win_locale::tr("未获得管理员权限（已取消用户账户控制授权），已中止且未修改系统设置").to_string(),
-            );
+            return Err(win_locale::tr(
+                "未获得管理员权限（已取消用户账户控制授权），已中止且未修改系统设置",
+            )
+            .to_string());
         }
         return Err(win_locale::tr_format!("启动管理员辅助进程失败：{err}"));
     }
@@ -2327,7 +2796,10 @@ pub fn launch_native_explorer() -> Result<(), String> {
         .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
     let explorer = root.join("explorer.exe");
     if !explorer.is_file() {
-        return Err(win_locale::tr_format!("找不到系统资源管理器：{}", explorer.display()));
+        return Err(win_locale::tr_format!(
+            "找不到系统资源管理器：{}",
+            explorer.display()
+        ));
     }
     let application = wide_path(&explorer);
     let mut command_line = wide(&format!("\"{}\"", explorer.display()));
@@ -2350,7 +2822,9 @@ pub fn launch_native_explorer() -> Result<(), String> {
             &startup,
             &mut info,
         )
-        .map_err(|err| win_locale::tr_format!("启动 Windows 资源管理器失败：{}", format_win32(&err)))?;
+        .map_err(|err| {
+            win_locale::tr_format!("启动 Windows 资源管理器失败：{}", format_win32(&err))
+        })?;
         let _ = CloseHandle(info.hThread);
         let _ = CloseHandle(info.hProcess);
     }
@@ -2393,8 +2867,7 @@ pub fn shell_host_running(install_dir: &Path) -> bool {
         return false;
     };
     let mut owner_session = 0u32;
-    if unsafe { ProcessIdToSessionId(pid, &mut owner_session) }.is_err()
-        || owner_session != session
+    if unsafe { ProcessIdToSessionId(pid, &mut owner_session) }.is_err() || owner_session != session
     {
         return false;
     }
@@ -2404,7 +2877,8 @@ pub fn shell_host_running(install_dir: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return false;
     };
-    if !name.eq_ignore_ascii_case("win-shell.exe") && !name.eq_ignore_ascii_case("win-shell-host.exe")
+    if !name.eq_ignore_ascii_case("win-shell.exe")
+        && !name.eq_ignore_ascii_case("win-shell-host.exe")
     {
         return false;
     }
@@ -2509,6 +2983,86 @@ fn strip_verbatim_prefix(path: PathBuf) -> PathBuf {
     path
 }
 
+fn backup_present(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => {
+            ensure_regular_backup_file(path)?;
+            Ok(true)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(win_locale::tr_format!(
+            "检查备份文件 {} 失败：{err}",
+            path.display()
+        )),
+    }
+}
+
+fn legacy_backup_present(path: &Path) -> Result<bool, String> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => {
+            ensure_regular_backup_file(path)?;
+            Ok(true)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(win_locale::tr_format!(
+            "检查旧版备份文件 {} 失败：{err}",
+            path.display()
+        )),
+    }
+}
+
+fn validate_taskmgr_backup_safety(backup: &TaskmgrBackup) -> Result<(), String> {
+    match backup {
+        TaskmgrBackup::Legacy {
+            debugger_existed: true,
+            ..
+        } => Err(win_locale::tr(
+            "旧版任务管理器接管备份记录了全局 HKLM IFEO Debugger 原值，无法验证完整性；为避免篡改风险已拒绝自动恢复",
+        )
+        .to_string()),
+        _ => Ok(()),
+    }
+}
+
+fn remove_legacy_file_best_effort(path: &Path) {
+    if let Ok(meta) = fs::symlink_metadata(path)
+        && meta.is_file()
+        && !is_reparse_metadata(&meta)
+    {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn migrate_legacy_shell_backup(legacy: &Path, protected: &Path) -> Result<(), String> {
+    ensure_regular_backup_file(legacy)?;
+    let snapshot = load_snapshot(legacy)
+        .map_err(|err| win_locale::tr_format!("旧版 Shell/文件管理器备份无效：{err}"))?;
+    validate_shell_snapshot_safety(&snapshot)?;
+    save_snapshot(protected, &snapshot)
+        .map_err(|err| win_locale::tr_format!("迁移旧版 Shell/文件管理器备份失败：{err}"))?;
+    remove_legacy_file_best_effort(legacy);
+    Ok(())
+}
+
+fn migrate_legacy_taskmgr_backup(legacy: &Path, protected: &Path) -> Result<(), String> {
+    let text = read_backup_text(legacy)?;
+    let backup = parse_taskmgr_backup(&text)?;
+    validate_taskmgr_backup_safety(&backup)?;
+    write_new_private_file(protected, &text)
+        .map_err(|err| win_locale::tr_format!("迁移旧版任务管理器备份失败：{err}"))?;
+    remove_legacy_file_best_effort(legacy);
+    Ok(())
+}
+
+fn migrate_legacy_services_backup(legacy: &Path, protected: &Path) -> Result<(), String> {
+    let text = read_backup_text(legacy)?;
+    parse_services_backup(&text)?;
+    write_new_private_file(protected, &text)
+        .map_err(|err| win_locale::tr_format!("迁移旧版服务备份失败：{err}"))?;
+    remove_legacy_file_best_effort(legacy);
+    Ok(())
+}
+
 fn helper_apply(
     state_dir: &Path,
     install_dir: &Path,
@@ -2522,14 +3076,15 @@ fn helper_apply(
     if !valid_helper_state_dir(state_dir) {
         return Err(win_locale::t("无效的状态目录", "Invalid state directory").to_string());
     }
-    enable_debug_privilege();
+    enable_helper_privileges();
     let (shell, file_manager, task_manager) = TakeoverSelection::parse_features_csv(features_csv)?;
     let services = TakeoverSelection::parse_services_csv(services_csv)?;
     if !shell && !file_manager && !task_manager && services.is_empty() {
         return Err(win_locale::tr("未选择任何接管项").to_string());
     }
     let install_dir = strip_verbatim_prefix(
-        fs::canonicalize(install_dir).map_err(|err| win_locale::tr_format!("安装目录不可访问：{err}"))?,
+        fs::canonicalize(install_dir)
+            .map_err(|err| win_locale::tr_format!("安装目录不可访问：{err}"))?,
     );
     let selection = TakeoverSelection {
         shell,
@@ -2545,22 +3100,32 @@ fn helper_apply(
         .collect();
     selection.validate_files(&available)?;
 
-    let shell_backup = shell_backup_path(state_dir);
-    let taskmgr_backup = taskmgr_backup_path(state_dir);
-    let services_backup = services_backup_path(state_dir);
-    if (shell || file_manager) && shell_backup.exists() {
+    let paths = protected_backup_paths(state_dir)?;
+    let shell_backup = paths.shell.clone();
+    let taskmgr_backup = paths.taskmgr.clone();
+    let services_backup = paths.services.clone();
+    if (shell || file_manager)
+        && (backup_present(&shell_backup)?
+            || legacy_backup_present(&legacy_shell_backup_path(state_dir))?)
+    {
         return Err(win_locale::tr_format!(
             "Shell/文件夹接管备份已存在：{}；请先卸载恢复原系统后再重新接管",
             shell_backup.display()
         ));
     }
-    if task_manager && taskmgr_backup.exists() {
+    if task_manager
+        && (backup_present(&taskmgr_backup)?
+            || legacy_backup_present(&legacy_taskmgr_backup_path(state_dir))?)
+    {
         return Err(win_locale::tr_format!(
             "任务管理器接管备份已存在：{}；请先卸载恢复原系统后再重新接管",
             taskmgr_backup.display()
         ));
     }
-    if !services.is_empty() && services_backup.exists() {
+    if !services.is_empty()
+        && (backup_present(&services_backup)?
+            || legacy_backup_present(&legacy_services_backup_path(state_dir))?)
+    {
         return Err(win_locale::tr_format!(
             "服务停用备份已存在：{}；请先卸载恢复原系统后再重新接管",
             services_backup.display()
@@ -2570,14 +3135,14 @@ fn helper_apply(
         && (!list_processes_by_name("win-shell.exe").is_empty()
             || !list_processes_by_name("win-shell-host.exe").is_empty())
     {
-        return Err(
-            win_locale::tr("检测到已有 WinShell 外壳进程在运行；请先退出该外壳后再执行接管，未做任何修改")
-                .to_string(),
-        );
+        return Err(win_locale::tr(
+            "检测到已有 WinShell 外壳进程在运行；请先退出该外壳后再执行接管，未做任何修改",
+        )
+        .to_string());
     }
     // All backup preflight checks passed; stale restore markers from an
     // earlier uninstall cannot apply to this fresh takeover.
-    clear_markers_for_apply(state_dir, &selection);
+    clear_markers_for_apply(state_dir, &paths.dir, &selection);
 
     // Capture the user's primary token before touching anything: it is needed
     // to launch the host de-elevated and to restore explorer on rollback.
@@ -2641,12 +3206,7 @@ fn helper_apply(
                 // If the backup is still present, some registry writes may
                 // remain; restore from that snapshot before returning.
                 applied_shell = shell_backup.exists();
-                let failures = rollback(
-                    applied_shell,
-                    false,
-                    false,
-                    explorer_token.as_ref(),
-                );
+                let failures = rollback(applied_shell, false, false, explorer_token.as_ref());
                 return Err(with_rollback_note(
                     win_locale::tr_format!("写入 Shell/文件夹注册表失败：{err}"),
                     failures,
@@ -2783,12 +3343,22 @@ fn helper_apply(
         parts.push(win_locale::tr("已接管任务管理器").to_string());
     }
     if !services.is_empty() {
-        parts.push(win_locale::tr_format!("已停止并禁用 {} 个后台服务", services.len()));
+        parts.push(win_locale::tr_format!(
+            "已停止并禁用 {} 个后台服务",
+            services.len()
+        ));
     }
     if shell {
-        parts.push(win_locale::tr_format!("已切换桌面/任务栏/开始菜单（host PID {host_pid}）"));
+        parts.push(win_locale::tr_format!(
+            "已切换桌面/任务栏/开始菜单（host PID {host_pid}）"
+        ));
         if shell_no_ifeo {
-            parts.push(win_locale::tr("已按 --shell-no-ifeo 模式跳过 explorer 命令行重定向（兼容安全软件拦截）").to_string());
+            parts.push(
+                win_locale::tr(
+                    "已按 --shell-no-ifeo 模式跳过 explorer 命令行重定向（兼容安全软件拦截）",
+                )
+                .to_string(),
+            );
         }
     }
     Ok(parts.join("；"))
@@ -2825,13 +3395,15 @@ fn helper_restore(
     if !valid_helper_state_dir(state_dir) {
         return Err(win_locale::t("无效的状态目录", "Invalid state directory").to_string());
     }
+    enable_helper_privileges();
     let actions = parse_actions_csv(actions_csv)?;
     if actions.is_empty() {
         return Err(win_locale::tr("未指定要恢复的接管项").to_string());
     }
-    let shell_backup = shell_backup_path(state_dir);
-    let taskmgr_backup = taskmgr_backup_path(state_dir);
-    let services_backup = services_backup_path(state_dir);
+    let paths = protected_backup_paths(state_dir)?;
+    let shell_backup = paths.shell.clone();
+    let taskmgr_backup = paths.taskmgr.clone();
+    let services_backup = paths.services.clone();
     let shell_action = actions.contains(&RestoreAction::Shell);
     let files_action = actions.contains(&RestoreAction::Files);
     let restore_registry = shell_action || files_action;
@@ -2839,13 +3411,38 @@ fn helper_restore(
     let restore_services = actions.contains(&RestoreAction::Services);
     let marker = |action: RestoreAction| restore_marker_path(state_dir, action);
 
+    // One-time migration from the old per-user state directory into the
+    // admin-protected backup directory. Only validated content is copied into
+    // the protected directory, and unsafe legacy HKLM restore data is rejected.
+    if restore_registry
+        && !backup_present(&shell_backup)?
+        && legacy_backup_present(&legacy_shell_backup_path(state_dir))?
+    {
+        migrate_legacy_shell_backup(&legacy_shell_backup_path(state_dir), &shell_backup)?;
+    }
+    if restore_taskmgr
+        && !backup_present(&taskmgr_backup)?
+        && legacy_backup_present(&legacy_taskmgr_backup_path(state_dir))?
+    {
+        migrate_legacy_taskmgr_backup(&legacy_taskmgr_backup_path(state_dir), &taskmgr_backup)?;
+    }
+    if restore_services
+        && !backup_present(&services_backup)?
+        && legacy_backup_present(&legacy_services_backup_path(state_dir))?
+    {
+        migrate_legacy_services_backup(&legacy_services_backup_path(state_dir), &services_backup)?;
+    }
+
     // Validate every requested backup before making any change. If a backup is
     // already gone but its completion marker exists, that action was finished
     // by an earlier helper run whose caller failed to update the manifest.
     let mut skip_registry = false;
     if restore_registry {
-        if shell_backup.is_file() {
-            load_snapshot(&shell_backup).map_err(|err| win_locale::tr_format!("{err}；未做任何修改"))?;
+        if backup_present(&shell_backup)? {
+            let snapshot = load_snapshot(&shell_backup)
+                .map_err(|err| win_locale::tr_format!("{err}；未做任何修改"))?;
+            validate_shell_snapshot_safety(&snapshot)
+                .map_err(|err| win_locale::tr_format!("{err}；未做任何修改"))?;
         } else {
             let mut all_marked = true;
             for action in &actions {
@@ -2867,14 +3464,11 @@ fn helper_restore(
     }
     let mut skip_taskmgr = false;
     if restore_taskmgr {
-        if taskmgr_backup.is_file() {
-            let text = fs::read_to_string(&taskmgr_backup).map_err(|err| {
-                win_locale::tr_format!(
-                    "读取任务管理器接管备份 {} 失败：{err}；未做任何修改",
-                    taskmgr_backup.display()
-                )
-            })?;
-            parse_taskmgr_backup(&text)?;
+        if backup_present(&taskmgr_backup)? {
+            let text = read_backup_text(&taskmgr_backup)
+                .map_err(|err| win_locale::tr_format!("{err}；未做任何修改"))?;
+            let backup = parse_taskmgr_backup(&text)?;
+            validate_taskmgr_backup_safety(&backup)?;
         } else if marker(RestoreAction::TaskManager).is_file() {
             skip_taskmgr = true;
         } else {
@@ -2886,13 +3480,9 @@ fn helper_restore(
     }
     let mut skip_services = false;
     if restore_services {
-        if services_backup.is_file() {
-            let text = fs::read_to_string(&services_backup).map_err(|err| {
-                win_locale::tr_format!(
-                    "读取服务停用备份 {} 失败：{err}；未做任何修改",
-                    services_backup.display()
-                )
-            })?;
+        if backup_present(&services_backup)? {
+            let text = read_backup_text(&services_backup)
+                .map_err(|err| win_locale::tr_format!("{err}；未做任何修改"))?;
             parse_services_backup(&text)?;
         } else if marker(RestoreAction::Services).is_file() {
             skip_services = true;
@@ -2953,6 +3543,15 @@ fn helper_restore(
             }
             summary_parts.push(win_locale::tr("已恢复原 Shell/文件管理器注册表设置").to_string());
         }
+    }
+    if restore_registry {
+        remove_legacy_file_best_effort(&legacy_shell_backup_path(state_dir));
+    }
+    if restore_taskmgr {
+        remove_legacy_file_best_effort(&legacy_taskmgr_backup_path(state_dir));
+    }
+    if restore_services {
+        remove_legacy_file_best_effort(&legacy_services_backup_path(state_dir));
     }
     // Elevated cleanup: the non-elevated uninstaller may not be allowed to
     // terminate a higher-integrity host/watchdog/UI app, and killing the host
@@ -3068,9 +3667,16 @@ mod tests {
             .validate_features(&[ComponentId::Files])
             .is_err()
         );
-        let available = vec!["win-shell.exe".to_string(), "win-shell-launcher.exe".to_string()];
+        let available = vec![
+            "win-shell.exe".to_string(),
+            "win-shell-launcher.exe".to_string(),
+        ];
         selection.validate_files(&available).unwrap();
-        assert!(selection.validate_files(&["win-shell.exe".to_string()]).is_err());
+        assert!(
+            selection
+                .validate_files(&["win-shell.exe".to_string()])
+                .is_err()
+        );
     }
 
     #[test]
@@ -3114,16 +3720,12 @@ mod tests {
         assert!(parse_taskmgr_backup("debugger_existed=1\ndebugger=x\nextra=1\n").is_err());
         assert!(parse_taskmgr_backup("WINSHELL_TASKMGR_BACKUP_V2\n").is_err());
         assert!(
-            parse_taskmgr_backup(
-                "WINSHELL_TASKMGR_BACKUP_V2\napp_path_existed=0\napp_path=x\n"
-            )
-            .is_err()
+            parse_taskmgr_backup("WINSHELL_TASKMGR_BACKUP_V2\napp_path_existed=0\napp_path=x\n")
+                .is_err()
         );
         assert!(
-            parse_taskmgr_backup(
-                "WINSHELL_TASKMGR_BACKUP_V2\napp_path_existed=1\napp_path=\n"
-            )
-            .is_err()
+            parse_taskmgr_backup("WINSHELL_TASKMGR_BACKUP_V2\napp_path_existed=1\napp_path=\n")
+                .is_err()
         );
         assert!(
             parse_taskmgr_backup(
@@ -3286,7 +3888,7 @@ mod tests {
 
     #[test]
     fn helper_result_path_must_stay_in_temp_with_generated_name() {
-        let temp = std::env::temp_dir();
+        let temp = helper_temp_dir();
         let valid = temp.join(format!("winshell-test-{}.result", std::process::id()));
         let _ = fs::remove_file(&valid);
         assert!(valid_helper_result_path(&valid));
@@ -3309,5 +3911,158 @@ mod tests {
         assert!(!valid_helper_state_dir(Path::new(
             r"C:\Windows\Temp\winshell-evil-state"
         )));
+        assert!(!valid_helper_state_dir(Path::new(
+            r"C:\Users\Public\AppData\Local\win-shell-rs"
+        )));
+    }
+
+    #[test]
+    fn protected_backup_paths_live_under_program_data_not_user_state() {
+        let user_state = PathBuf::from(r"C:\Users\Example\AppData\Local\win-shell-rs");
+        let backup_dir = backup_dir_display(&user_state);
+        assert!(
+            backup_dir.starts_with(
+                known_program_data()
+                    .unwrap()
+                    .join("WinShell-RS")
+                    .join("backups")
+            )
+        );
+        assert!(!backup_dir.starts_with(&user_state));
+        assert_ne!(
+            shell_backup_path(&user_state),
+            legacy_shell_backup_path(&user_state)
+        );
+        assert_eq!(
+            legacy_shell_backup_path(&user_state),
+            user_state.join("shell-backup.txt")
+        );
+    }
+
+    #[test]
+    fn shell_snapshot_safety_allows_hkcu_and_stock_winlogon_only() {
+        let saved = |hive: Hive,
+                     subkey: &str,
+                     name: &str,
+                     existed: bool,
+                     value: Option<RegValueData>,
+                     key_existed: bool| {
+            win_shell_setup::SavedValue {
+                hive,
+                subkey: subkey.to_string(),
+                name: name.to_string(),
+                existed,
+                value,
+                key_existed,
+            }
+        };
+        let hkcu = win_shell_setup::BackupSnapshot {
+            entries: vec![saved(
+                Hive::Hkcu,
+                r"Software\Microsoft\Windows\CurrentVersion\Policies\System",
+                "Shell",
+                true,
+                Some(RegValueData::Sz(r"C:\Tools\shell.exe".to_string())),
+                true,
+            )],
+        };
+        assert!(validate_shell_snapshot_safety(&hkcu).is_ok());
+
+        let stock_winlogon = win_shell_setup::BackupSnapshot {
+            entries: vec![saved(
+                Hive::Hklm,
+                r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
+                "Shell",
+                true,
+                Some(RegValueData::Sz("explorer.exe".to_string())),
+                true,
+            )],
+        };
+        assert!(validate_shell_snapshot_safety(&stock_winlogon).is_ok());
+
+        let malicious_winlogon = win_shell_setup::BackupSnapshot {
+            entries: vec![saved(
+                Hive::Hklm,
+                r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
+                "Shell",
+                true,
+                Some(RegValueData::Sz(r"C:\Users\Public\evil.exe".to_string())),
+                true,
+            )],
+        };
+        assert!(validate_shell_snapshot_safety(&malicious_winlogon).is_err());
+
+        let missing_key_state = win_shell_setup::BackupSnapshot {
+            entries: vec![saved(
+                Hive::Hklm,
+                r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon",
+                "Shell",
+                false,
+                None,
+                false,
+            )],
+        };
+        assert!(validate_shell_snapshot_safety(&missing_key_state).is_err());
+
+        let ifeo_absent = win_shell_setup::BackupSnapshot {
+            entries: vec![saved(
+                Hive::Hklm,
+                r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\explorer.exe",
+                "Debugger",
+                false,
+                None,
+                true,
+            )],
+        };
+        assert!(validate_shell_snapshot_safety(&ifeo_absent).is_ok());
+
+        let ifeo_present = win_shell_setup::BackupSnapshot {
+            entries: vec![saved(
+                Hive::Hklm,
+                r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\explorer.exe",
+                "Debugger",
+                true,
+                Some(RegValueData::Sz(r"C:\Users\Public\evil.exe".to_string())),
+                true,
+            )],
+        };
+        assert!(validate_shell_snapshot_safety(&ifeo_present).is_err());
+    }
+
+    #[test]
+    fn taskmgr_legacy_global_ifeo_restore_requires_absent_value() {
+        assert!(
+            validate_taskmgr_backup_safety(&TaskmgrBackup::PerUser {
+                app_path_existed: false,
+                app_path: String::new(),
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_taskmgr_backup_safety(&TaskmgrBackup::Legacy {
+                debugger_existed: false,
+                debugger: String::new(),
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_taskmgr_backup_safety(&TaskmgrBackup::Legacy {
+                debugger_existed: true,
+                debugger: r"C:\Users\Public\evil.exe".to_string(),
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn backup_file_size_limit_rejects_oversized_file() {
+        let path = std::env::temp_dir().join(format!(
+            "winshell-oversized-backup-{}.txt",
+            std::process::id()
+        ));
+        let oversized = vec![b'a'; (MAX_BACKUP_FILE_BYTES + 1) as usize];
+        let _ = fs::write(&path, oversized);
+        assert!(ensure_regular_backup_file(&path).is_err());
+        let _ = fs::remove_file(&path);
     }
 }

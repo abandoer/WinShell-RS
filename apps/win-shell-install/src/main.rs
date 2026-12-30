@@ -16,8 +16,8 @@
 use std::path::PathBuf;
 
 use win_shell_setup::{
-    EngineError, HiveRouting, cleanup_drill, default_backup_path, install,
-    install_confirmed_production, restore, restore_confirmed_production, status,
+    EngineError, HiveRouting, cleanup_drill, default_backup_path, default_restore_backup_path,
+    install, install_confirmed_production, restore, restore_confirmed_production, status,
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,10 +134,10 @@ fn run(parsed: &CliArgs) -> Result<i32, String> {
             || parsed.dry_run
             || !matches!(parsed.command.as_str(), "install" | "uninstall"))
     {
-        return Err(
-            win_locale::tr("--confirm-production 仅可用于不带 --drill-root/--dry-run 的 install 或 uninstall")
-                .to_string(),
-        );
+        return Err(win_locale::tr(
+            "--confirm-production 仅可用于不带 --drill-root/--dry-run 的 install 或 uninstall",
+        )
+        .to_string());
     }
     let exe_dir = parsed.exe_dir.clone().unwrap_or_else(default_exe_dir);
     // Registry entries (Shell value, folder verbs, App Paths) need an absolute path:
@@ -149,10 +149,11 @@ fn run(parsed: &CliArgs) -> Result<i32, String> {
         exe_dir
     };
     let routing = routing_for(parsed).map_err(|error| error.to_string())?;
-    let backup = parsed
-        .backup
-        .clone()
-        .unwrap_or_else(|| default_backup_path(&routing));
+    let backup = match parsed.backup.clone() {
+        Some(path) => path,
+        None if parsed.command == "uninstall" => default_restore_backup_path(&routing)?,
+        None => default_backup_path(&routing),
+    };
     match parsed.command.as_str() {
         "help" => {
             println!("{USAGE}");
@@ -194,10 +195,13 @@ fn run(parsed: &CliArgs) -> Result<i32, String> {
                 let Some(base) = routing.drill_base() else {
                     return Err(win_locale::tr("仅演练模式允许清理演练注册表容器").to_string());
                 };
-                println!("{}", win_locale::tr_format!(
-                    "[计划] 将清理演练容器 HKCU\\{} 及其全部子键（未执行，--dry-run）",
-                    base.prefix
-                ));
+                println!(
+                    "{}",
+                    win_locale::tr_format!(
+                        "[计划] 将清理演练容器 HKCU\\{} 及其全部子键（未执行，--dry-run）",
+                        base.prefix
+                    )
+                );
                 Ok(0)
             } else {
                 let lines = cleanup_drill(&routing).map_err(|error| error.to_string())?;

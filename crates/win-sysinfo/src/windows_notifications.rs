@@ -567,7 +567,9 @@ fn read_wpn_rows() -> Result<Vec<WpnRow>, String> {
                 let _ = (api.close)(db);
             }
         }
-        return Err(win_locale::tr_format!("无法打开 WPN 数据库 (sqlite rc={rc})"));
+        return Err(win_locale::tr_format!(
+            "无法打开 WPN 数据库 (sqlite rc={rc})"
+        ));
     }
     let _db_guard = SqliteDb(db);
     unsafe {
@@ -599,7 +601,9 @@ fn read_wpn_rows() -> Result<Vec<WpnRow>, String> {
                 let _ = (api.finalize)(stmt);
             }
         }
-        return Err(win_locale::tr_format!("无法查询 WPN 通知表 (sqlite rc={rc})"));
+        return Err(win_locale::tr_format!(
+            "无法查询 WPN 通知表 (sqlite rc={rc})"
+        ));
     }
     let _stmt_guard = SqliteStmt(stmt, api.finalize);
 
@@ -822,8 +826,9 @@ fn activate_app_target(aumid: &str) -> Result<(), String> {
     }
     let lower = aumid.to_ascii_lowercase();
     if lower.starts_with("windows.defender") {
-        return crate::open_shell_target("windowsdefender://")
-            .map_err(|code| win_locale::tr_format!("ShellExecute windowsdefender:// 失败 ({code})"));
+        return crate::open_shell_target("windowsdefender://").map_err(|code| {
+            win_locale::tr_format!("ShellExecute windowsdefender:// 失败 ({code})")
+        });
     }
     let packaged = aumid.contains('!');
     if !packaged {

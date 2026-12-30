@@ -878,7 +878,11 @@ pub fn taskbar_size_registry_value(small: bool) -> u32 {
 }
 
 pub fn taskbar_size_label(small: bool) -> &'static str {
-    if small { win_locale::tr("小") } else { win_locale::tr("默认") }
+    if small {
+        win_locale::tr("小")
+    } else {
+        win_locale::tr("默认")
+    }
 }
 
 /// WinShell taskbar bar thickness in logical pixels for the current
@@ -1675,13 +1679,7 @@ pub fn pin_taskbar_shortcut_in(
     }
     let work_dir = exe.parent().unwrap_or_else(|| Path::new(""));
     let description = format!("{raw_stem} {}", arguments.trim());
-    let created = write_pinned_shortcut(
-        exe,
-        work_dir,
-        arguments,
-        description.trim(),
-        &candidate,
-    );
+    let created = write_pinned_shortcut(exe, work_dir, arguments, description.trim(), &candidate);
     match created {
         Ok(()) => Ok(candidate),
         Err(code) => {
@@ -1974,10 +1972,8 @@ mod tests {
 
     #[test]
     fn pin_with_arguments_creates_distinct_reusable_shortcuts() {
-        let root = std::env::temp_dir().join(format!(
-            "win-shell-pin-args-test-{}",
-            std::process::id()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("win-shell-pin-args-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let pinned = root.join("pinned");
         std::fs::create_dir_all(&root).unwrap();
@@ -1987,8 +1983,7 @@ mod tests {
 
         let plain = pin_taskbar_shortcut_in(&exe, "", None, &pinned).unwrap();
         let taskmgr =
-            pin_taskbar_shortcut_in(&exe, "taskmgr", Some("WinShell 任务管理器"), &pinned)
-                .unwrap();
+            pin_taskbar_shortcut_in(&exe, "taskmgr", Some("WinShell 任务管理器"), &pinned).unwrap();
         let settings =
             pin_taskbar_shortcut_in(&exe, "host --settings", Some("WinShell 设置"), &pinned)
                 .unwrap();

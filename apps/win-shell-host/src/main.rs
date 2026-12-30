@@ -42,15 +42,13 @@ use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use library::{
     DesktopLayout, MAX_LAYOUT_COLS, OverflowFrameMetrics, TRAY_OVERFLOW_CELL, TRAY_OVERFLOW_COLS,
-    TRAY_OVERFLOW_GAP, TRAY_OVERFLOW_PAD, TaskbarClientGeometry,
-    TrayOverflowPlacement, VirtualDesktopKind, apply_tray_drag_reorder, cell_at_point,
-    desktop_logical_geometry, desktop_positions_path, display_name, dpi_scale,
-    is_virtual_desktop_path, load_desktop_entries, load_layout_from, load_tray_order,
-    load_tray_visible, local_logical_rect, merge_window_order, nearest_free_cell, new_folder_name,
-    place_tray_overflow, rects_intersect, save_layout_to, save_tray_order, save_tray_snapshot,
-    sort_tray_icons_for_area, to_physical, tray_icon_key, tray_overflow_height,
-    tray_overflow_width,
-    virtual_desktop_kind,
+    TRAY_OVERFLOW_GAP, TRAY_OVERFLOW_PAD, TaskbarClientGeometry, TrayOverflowPlacement,
+    VirtualDesktopKind, apply_tray_drag_reorder, cell_at_point, desktop_logical_geometry,
+    desktop_positions_path, display_name, dpi_scale, is_virtual_desktop_path, load_desktop_entries,
+    load_layout_from, load_tray_order, load_tray_visible, local_logical_rect, merge_window_order,
+    nearest_free_cell, new_folder_name, place_tray_overflow, rects_intersect, save_layout_to,
+    save_tray_order, save_tray_snapshot, sort_tray_icons_for_area, to_physical, tray_icon_key,
+    tray_overflow_height, tray_overflow_width, virtual_desktop_kind,
 };
 use win_sysinfo::appbar::{DockEdge, appbar_callback_message, register_appbar};
 use win_sysinfo::calendar;
@@ -68,9 +66,9 @@ use win_sysinfo::shell_windows::{
     foreground_fullscreen_window, fullscreen_window_info, is_own_window_visible, is_window_alive,
     local_clock, minimize_shell_window, move_own_window, move_own_window_position,
     own_window_metrics, own_window_rect, primary_screen_rect, primary_work_area, resize_own_window,
-    set_own_window_no_activate, set_own_window_visible, show_own_window_no_activate,
-    show_own_window_no_activate_topmost, show_taskbar_context_menu, show_taskbar_pinned_menu,
-    show_taskbar_window_menu, show_tray_icon_menu, shell_tray_wnd_exists, toggle_shell_window,
+    set_own_window_no_activate, set_own_window_visible, shell_tray_wnd_exists,
+    show_own_window_no_activate, show_own_window_no_activate_topmost, show_taskbar_context_menu,
+    show_taskbar_pinned_menu, show_taskbar_window_menu, show_tray_icon_menu, toggle_shell_window,
     virtual_screen_rect,
 };
 use win_sysinfo::tray_icons::{
@@ -84,9 +82,7 @@ use win_sysinfo::window_thumb::{capture_window_thumbnail, is_window_minimized};
 use win_sysinfo::windows_notifications;
 use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
 use windows::Win32::System::SystemInformation::GetTickCount64;
-use windows::Win32::System::Threading::{
-    CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE,
-};
+use windows::Win32::System::Threading::{CreateMutexW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
 use windows::core::PCWSTR;
 use winui_core::{
     BackdropMode, MaterialCaps, MaterialPolicy, ShellTheme, SurfaceMode, ThemeConfig, svg_icon,
@@ -200,8 +196,7 @@ struct PreviewLayout {
 
 impl PreviewLayout {
     fn thumb_x(&self, index: usize) -> f32 {
-        PREVIEW_THUMB_INSET_X
-            + (index % self.columns) as f32 * (self.thumb_w + PREVIEW_COLUMN_GAP)
+        PREVIEW_THUMB_INSET_X + (index % self.columns) as f32 * (self.thumb_w + PREVIEW_COLUMN_GAP)
     }
 
     fn thumb_y(&self, index: usize) -> f32 {
@@ -243,9 +238,7 @@ fn preview_layout(target: &PreviewTarget) -> PreviewLayout {
             .round()
             .max(64.0)
     };
-    let panel_w = horizontal_overhead
-        + columns as f32 * thumb_w
-        + (columns as f32 - 1.0) * gap;
+    let panel_w = horizontal_overhead + columns as f32 * thumb_w + (columns as f32 - 1.0) * gap;
     let row_height = PREVIEW_HEADER_H + PREVIEW_HEADER_GAP + thumb_h;
     let panel_h = PREVIEW_H - (PREVIEW_HEADER_H + PREVIEW_HEADER_GAP + THUMB_H as f32)
         + rows as f32 * row_height
@@ -816,7 +809,8 @@ fn desktop_label(name: &str, color: Rgba) -> AnyElement {
 }
 
 fn spawn_win_files_flag(flag: &str) -> Result<(), String> {
-    let current = std::env::current_exe().map_err(|err| win_locale::tr_format!("无法定位当前程序：{err}"))?;
+    let current =
+        std::env::current_exe().map_err(|err| win_locale::tr_format!("无法定位当前程序：{err}"))?;
     hidden_command(&current)
         .arg("files")
         .arg(flag)
@@ -829,7 +823,8 @@ fn spawn_win_files_flag(flag: &str) -> Result<(), String> {
 }
 
 fn spawn_mode(mode: &str) -> Result<(), String> {
-    let current = std::env::current_exe().map_err(|err| win_locale::tr_format!("无法定位当前程序：{err}"))?;
+    let current =
+        std::env::current_exe().map_err(|err| win_locale::tr_format!("无法定位当前程序：{err}"))?;
     hidden_command(&current)
         .arg(mode)
         .stdin(Stdio::null())
@@ -1155,9 +1150,7 @@ fn start_native_explorer_guard() {
                                 last_unterminated_pid = pid;
                             }
                         }
-                        if killed_any
-                            && let Ok(current) = std::env::current_exe()
-                        {
+                        if killed_any && let Ok(current) = std::env::current_exe() {
                             let _ = hidden_command(&current)
                                 .arg("taskmgr")
                                 .stdin(Stdio::null())
@@ -1440,7 +1433,11 @@ fn tray_tooltip_snapshot(entry: &TrayIconEntry) -> TrayTooltipSnapshot {
         } else {
             String::new()
         },
-        if has_body { body.to_string() } else { String::new() },
+        if has_body {
+            body.to_string()
+        } else {
+            String::new()
+        },
         None,
         0,
     )
@@ -1454,7 +1451,11 @@ fn normalized_app_token(text: &str) -> String {
 }
 
 fn is_generic_app_label(token: &str) -> bool {
-    token.is_empty() || matches!(token, "应用" | "app" | "application" | "notification" | "通知")
+    token.is_empty()
+        || matches!(
+            token,
+            "应用" | "app" | "application" | "notification" | "通知"
+        )
 }
 
 /// Matches a captured notification to a tray icon by owner executable,
@@ -1669,12 +1670,8 @@ fn tray_tooltip_height(snapshot: &TrayTooltipSnapshot, is_label: bool) -> f32 {
                     * TRAY_TOOLTIP_LINE_H;
         }
         height += TRAY_TOOLTIP_BLOCK_GAP
-            + estimate_wrapped_lines(
-                &snapshot.body,
-                text_w,
-                12.0,
-                TRAY_TOOLTIP_MAX_BODY_LINES,
-            ) as f32
+            + estimate_wrapped_lines(&snapshot.body, text_w, 12.0, TRAY_TOOLTIP_MAX_BODY_LINES)
+                as f32
                 * TRAY_TOOLTIP_LINE_H;
         if snapshot.clickable {
             height += TRAY_TOOLTIP_BLOCK_GAP + TRAY_TOOLTIP_HINT_LINE_H;
@@ -1688,7 +1685,13 @@ fn tray_tooltip_height(snapshot: &TrayTooltipSnapshot, is_label: bool) -> f32 {
 fn taskbar_label_tooltip_width(label: &str) -> f32 {
     let text_width: f32 = label
         .chars()
-        .map(|ch| if ch.is_ascii() { 13.0 * 0.64 } else { 13.0 * 1.12 })
+        .map(|ch| {
+            if ch.is_ascii() {
+                13.0 * 0.64
+            } else {
+                13.0 * 1.12
+            }
+        })
         .sum();
     (text_width.ceil() + 32.0).clamp(56.0, 360.0)
 }
@@ -1743,9 +1746,12 @@ fn publish_tray_tooltip_notifications(notifications: &[TrayNotification]) {
     let state = tray_tooltip_state();
     let mut shared = state.lock().unwrap_or_else(|err| err.into_inner());
     shared.recent_windows_toasts.clear();
-    shared
-        .recent_windows_toasts
-        .extend(notifications.iter().filter(|item| item.is_windows_toast).cloned());
+    shared.recent_windows_toasts.extend(
+        notifications
+            .iter()
+            .filter(|item| item.is_windows_toast)
+            .cloned(),
+    );
     if shared.recent_windows_toasts.len() > 100 {
         let overflow = shared.recent_windows_toasts.len() - 100;
         shared.recent_windows_toasts.drain(0..overflow);
@@ -1933,8 +1939,8 @@ fn tray_forward_hover_callback(entry: &TrayIconEntry, min_interval_ms: u64) {
     // Deliver hover `WM_MOUSEMOVE` anchored to the icon's fixed slot center
     // rather than the transient cursor point: cursor positions at cell edges
     // or mid-travel cause app-drawn hover popups to appear away from the icon.
-    let slot_center = tray_slot_rect(entry.owner_hwnd, entry.id)
-        .map(|(l, t, r, b)| ((l + r) / 2, (t + b) / 2));
+    let slot_center =
+        tray_slot_rect(entry.owner_hwnd, entry.id).map(|(l, t, r, b)| ((l + r) / 2, (t + b) / 2));
     if let Some((x, y)) = slot_center.or_else(cursor_point) {
         let _ = post_tray_mouse_move(entry, x, y);
     }
@@ -1954,10 +1960,10 @@ fn tray_owner_preview_window_above_anchor(
     let Some(a) = anchor else { return false };
     unsafe {
         use windows::Win32::Foundation::{HWND, LPARAM, RECT};
-        use windows::core::BOOL;
         use windows::Win32::UI::WindowsAndMessaging::{
             EnumWindows, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible,
         };
+        use windows::core::BOOL;
         struct Ctx {
             pid: u32,
             dock: DockEdge,
@@ -2007,10 +2013,7 @@ fn tray_owner_preview_window_above_anchor(
             }
         }
         let mut pid = 0u32;
-        GetWindowThreadProcessId(
-            HWND(owner_hwnd as *mut std::ffi::c_void),
-            Some(&mut pid),
-        );
+        GetWindowThreadProcessId(HWND(owner_hwnd as *mut std::ffi::c_void), Some(&mut pid));
         if pid == 0 {
             return false;
         }
@@ -2067,7 +2070,12 @@ fn live_tray_tooltip_snapshot(request: &TrayTooltipRequest) -> Option<TrayToolti
 fn tray_tooltip_clickable_at_point(point: (i32, i32)) -> bool {
     let interactive = tray_tooltip_state()
         .lock()
-        .map(|state| state.request.as_ref().is_some_and(|request| request.interactive))
+        .map(|state| {
+            state
+                .request
+                .as_ref()
+                .is_some_and(|request| request.interactive)
+        })
         .unwrap_or(false);
     if !interactive {
         return false;
@@ -2120,12 +2128,13 @@ fn remove_acknowledged_tray_notifications(entry: &TrayIconEntry, title: &str, bo
         .into_iter()
         .filter(|item| !item.is_windows_toast)
         .rfind(|item| {
-            let owner_match = !entry.owner_exe.is_empty()
-                && exe_path_eq(&entry.owner_exe, &item.owner_exe);
-            let source_match = !is_generic_app_label(&source)
-                && normalized_app_token(&item.source) == source;
+            let owner_match =
+                !entry.owner_exe.is_empty() && exe_path_eq(&entry.owner_exe, &item.owner_exe);
+            let source_match =
+                !is_generic_app_label(&source) && normalized_app_token(&item.source) == source;
             let content_match = item.body.trim().eq_ignore_ascii_case(body.trim())
-                && (title.trim().is_empty() || item.title.trim().eq_ignore_ascii_case(title.trim()));
+                && (title.trim().is_empty()
+                    || item.title.trim().eq_ignore_ascii_case(title.trim()));
             (owner_match || source_match) && content_match
         })
         .map(|item| item.id);
@@ -2285,10 +2294,7 @@ fn taskbar_tray_slot_rect(
     Some((cx - half, ct, cx + half, ct + ch))
 }
 
-fn taskbar_tray_suffix_logical(
-    has_notifications: bool,
-    battery_percent: Option<u8>,
-) -> f32 {
+fn taskbar_tray_suffix_logical(has_notifications: bool, battery_percent: Option<u8>) -> f32 {
     // root pr(16) + clock(68) + volume(32) + wifi(32) + input(32)
     let mut suffix = 16.0 + 68.0 + 32.0 + 32.0 + 32.0;
     if has_notifications {
@@ -2340,7 +2346,11 @@ fn tray_chevron_anchor_point(taskbar_hwnd: isize, scale: f32) -> Option<(i32, i3
     let ct = t + m.as_ref().map(|m| m.top_offset).unwrap_or(0);
     let cw = m.as_ref().map(|m| m.client_w).unwrap_or(r - l);
     let ch = m.as_ref().map(|m| m.client_h).unwrap_or(b - t);
-    let scale = if scale.is_finite() && scale > 0.25 { scale } else { 1.0 };
+    let scale = if scale.is_finite() && scale > 0.25 {
+        scale
+    } else {
+        1.0
+    };
     let pitch = (32.0 * scale).round().max(16.0) as i32;
     let suffix = (taskbar_tray_suffix_logical(false, None) * scale).round() as i32;
     let last_center = cl + cw - suffix - pitch / 2;
@@ -3527,7 +3537,10 @@ impl DesktopApp {
             ));
         } else {
             let code = failed.first().map(|(_, code)| *code).unwrap_or(1);
-            self.set_status(win_locale::tr_format!("移到回收站失败：{}", win_fs::describe_error(code)));
+            self.set_status(win_locale::tr_format!(
+                "移到回收站失败：{}",
+                win_fs::describe_error(code)
+            ));
             desktop_log(&format!(
                 "action=drop-recycle source={source} count=0 failed={} ok=false err={code}",
                 failed.len()
@@ -3578,7 +3591,9 @@ impl DesktopApp {
         if self.recycle_icon_empty != Some(recycle_empty) {
             self.recycle_icon_empty = Some(recycle_empty);
             self.icon_cache.borrow_mut().clear();
-            desktop_log(&format!("recycle-state empty={recycle_empty} after=refresh"));
+            desktop_log(&format!(
+                "recycle-state empty={recycle_empty} after=refresh"
+            ));
         }
         self.desktop_entries = load_desktop_entries();
         self.selected_desktop
@@ -3657,7 +3672,11 @@ impl DesktopApp {
         self.set_status(win_locale::tr_format!(
             "已按{}{}排序",
             mode.label(),
-            if ascending { win_locale::tr("递增") } else { win_locale::tr("递减") }
+            if ascending {
+                win_locale::tr("递增")
+            } else {
+                win_locale::tr("递减")
+            }
         ));
         cx.notify();
     }
@@ -4215,7 +4234,9 @@ impl DesktopApp {
                 ));
             }
             Err(code) => {
-                self.set_status(win_locale::tr_format!("重命名失败（错误 {code}）：{new_name}"));
+                self.set_status(win_locale::tr_format!(
+                    "重命名失败（错误 {code}）：{new_name}"
+                ));
                 desktop_log(&format!(
                     "action=rename old={old_name} new={new_name} ok=false err={code}"
                 ));
@@ -4938,7 +4959,10 @@ impl DesktopApp {
                     }
                     Err(code) => {
                         this.refresh_desktop();
-                        this.set_status(win_locale::tr_format!("粘贴失败：{}", win_fs::describe_error(code)));
+                        this.set_status(win_locale::tr_format!(
+                            "粘贴失败：{}",
+                            win_fs::describe_error(code)
+                        ));
                     }
                 }
                 cx.notify();
@@ -4993,7 +5017,9 @@ impl DesktopApp {
                         desktop_log(&format!(
                             "show-shell menu paths={path_count} ok=false err={code}"
                         ));
-                        this.set_status(win_locale::tr_format!("无法打开系统右键菜单（错误 {code}）"));
+                        this.set_status(win_locale::tr_format!(
+                            "无法打开系统右键菜单（错误 {code}）"
+                        ));
                     }
                 }
                 cx.notify();
@@ -6004,14 +6030,11 @@ fn chevron_rect_near(point: (i32, i32)) -> Option<(i32, i32, i32, i32)> {
     {
         return Some(hit);
     }
-    rects
-        .iter()
-        .copied()
-        .min_by_key(|&(l, t, r, b)| {
-            let dx = (l + r) / 2 - point.0;
-            let dy = (t + b) / 2 - point.1;
-            (dx * dx + dy * dy) as u64
-        })
+    rects.iter().copied().min_by_key(|&(l, t, r, b)| {
+        let dx = (l + r) / 2 - point.0;
+        let dy = (t + b) / 2 - point.1;
+        (dx * dx + dy * dy) as u64
+    })
 }
 
 /// Last primary-taskbar geometry of visible tray icon centers, used when a
@@ -7910,9 +7933,7 @@ impl TaskbarApp {
     fn tray_entry_flashing(&self, entry: &TrayIconEntry) -> bool {
         // Only `NIF_INFO` balloons use our local orange reminder; apps that flash
         // by swapping `hIcon` (WeChat) blink the icon itself without a color box.
-        self.show_flashing
-            && !entry.icon_blank
-            && tray_entry_attention_active(entry, unix_ms())
+        self.show_flashing && !entry.icon_blank && tray_entry_attention_active(entry, unix_ms())
     }
 
     fn window_is_flashing(&self, window: &ShellWindow) -> bool {
@@ -8138,7 +8159,9 @@ impl TaskbarApp {
                 cx.notify();
             }
             Err(code) => {
-                self.set_status(win_locale::tr_format!("无法切换窗口（错误 {code}）：{label}"));
+                self.set_status(win_locale::tr_format!(
+                    "无法切换窗口（错误 {code}）：{label}"
+                ));
                 cx.notify();
             }
         }
@@ -8341,8 +8364,12 @@ impl TaskbarApp {
                     quick_log(&format!("{log_key}=hidden via=taskbar"));
                 }
                 Err(code) => self.set_status(match mode {
-                    TrayPanelMode::QuickSettings => win_locale::tr_format!("无法关闭快速设置面板（错误 {code}）"),
-                    TrayPanelMode::Calendar => win_locale::tr_format!("无法关闭通知与日历面板（错误 {code}）"),
+                    TrayPanelMode::QuickSettings => {
+                        win_locale::tr_format!("无法关闭快速设置面板（错误 {code}）")
+                    }
+                    TrayPanelMode::Calendar => {
+                        win_locale::tr_format!("无法关闭通知与日历面板（错误 {code}）")
+                    }
                 }),
             }
         } else {
@@ -8744,7 +8771,9 @@ impl TaskbarApp {
                             taskbar_log(&format!(
                                 "pinned-menu activate error={code} index={index} hwnd={hwnd}"
                             ));
-                            self.set_status(win_locale::tr_format!("无法切换到窗口（错误 {code}）"));
+                            self.set_status(win_locale::tr_format!(
+                                "无法切换到窗口（错误 {code}）"
+                            ));
                         }
                     }
                 }
@@ -8769,7 +8798,10 @@ impl TaskbarApp {
                         ));
                         self.pinned_apps
                             .retain(|item| item.shortcut != app.shortcut);
-                        self.set_status(win_locale::tr_format!("已从任务栏取消固定：{}", app.label));
+                        self.set_status(win_locale::tr_format!(
+                            "已从任务栏取消固定：{}",
+                            app.label
+                        ));
                     }
                     Err(code) => {
                         taskbar_log(&format!(
@@ -8846,8 +8878,9 @@ impl TaskbarApp {
                     self.set_status(win_locale::tr("已打开任务管理器（演练）"));
                 } else {
                     let result = spawn_mode("taskmgr").or_else(|sibling_err| {
-                        win_sysinfo::launch_new_task("taskmgr.exe")
-                            .map_err(|code| win_locale::tr_format!("{sibling_err}；系统任务管理器错误 {code}"))
+                        win_sysinfo::launch_new_task("taskmgr.exe").map_err(|code| {
+                            win_locale::tr_format!("{sibling_err}；系统任务管理器错误 {code}")
+                        })
                     });
                     match result {
                         Ok(()) => taskbar_log("taskbar-menu action=taskmanager ok=true"),
@@ -8873,7 +8906,9 @@ impl TaskbarApp {
                             taskbar_log(&format!(
                                 "taskbar-menu action=taskbar-settings ok=false err={code}"
                             ));
-                            self.set_status(win_locale::tr_format!("无法打开任务栏设置（错误 {code}）"));
+                            self.set_status(win_locale::tr_format!(
+                                "无法打开任务栏设置（错误 {code}）"
+                            ));
                         }
                     }
                 }
@@ -8922,7 +8957,9 @@ impl TaskbarApp {
             return;
         };
         let (page, label) = match action {
-            TrayIconMenuAction::NetworkSettings => ("network", win_locale::tr("网络和 Internet 设置")),
+            TrayIconMenuAction::NetworkSettings => {
+                ("network", win_locale::tr("网络和 Internet 设置"))
+            }
             TrayIconMenuAction::SoundSettings => ("sound", win_locale::tr("声音设置")),
             TrayIconMenuAction::PowerSettings => ("system", win_locale::tr("电源和电池")),
             TrayIconMenuAction::DateTimeSettings => ("timelanguage", win_locale::tr("日期和时间")),
@@ -9008,7 +9045,9 @@ impl TaskbarApp {
                             taskbar_log(&format!(
                                 "window-menu activate error={code} index={index} hwnd={hwnd}"
                             ));
-                            self.set_status(win_locale::tr_format!("无法切换到窗口（错误 {code}）"));
+                            self.set_status(win_locale::tr_format!(
+                                "无法切换到窗口（错误 {code}）"
+                            ));
                         }
                     }
                 }
@@ -9022,9 +9061,7 @@ impl TaskbarApp {
                     .and_then(|name| name.to_str())
                     .is_some_and(|name| name.eq_ignore_ascii_case("win-shell.exe"));
                 let shell_mode = is_shell_exe
-                    .then(|| {
-                        primary.and_then(win_sysinfo::shell_windows::shell_window_mode)
-                    })
+                    .then(|| primary.and_then(win_sysinfo::shell_windows::shell_window_mode))
                     .flatten();
                 let arguments = shell_mode
                     .and_then(win_sysinfo::shell_windows::shell_mode_shortcut_arguments)
@@ -9074,7 +9111,9 @@ impl TaskbarApp {
                                 "window-menu pin ok=false exe=\"{}\" err={code}",
                                 exe.display()
                             ));
-                            self.set_status(win_locale::tr_format!("固定到任务栏失败（错误 {code}）"));
+                            self.set_status(win_locale::tr_format!(
+                                "固定到任务栏失败（错误 {code}）"
+                            ));
                         }
                     }
                 }
@@ -9234,7 +9273,9 @@ impl TaskbarApp {
                 Ok(()) => {
                     self.windows = merge_window_order(&self.windows, enumerate_shell_windows());
                 }
-                Err(err) => self.set_status(win_locale::tr_format!("无法打开文件资源管理器：{err}")),
+                Err(err) => {
+                    self.set_status(win_locale::tr_format!("无法打开文件资源管理器：{err}"))
+                }
             }
             cx.notify();
             return;
@@ -9778,7 +9819,11 @@ impl TaskbarApp {
                 this.search_button_click(cx);
             },
         );
-        let search_hover = self.taskbar_label_hover("taskbar-label:search", win_locale::tr("搜索").to_string(), cx);
+        let search_hover = self.taskbar_label_hover(
+            "taskbar-label:search",
+            win_locale::tr("搜索").to_string(),
+            cx,
+        );
         let (outer_w, outer_h) = self.taskbar_button_outer_size();
         div()
             .w(px(outer_w))
@@ -9856,7 +9901,9 @@ impl TaskbarApp {
                             }
                             Err(code) => {
                                 TASKVIEW_INTERNAL_HIDE.store(false, Ordering::SeqCst);
-                                this.set_status(win_locale::tr_format!("无法关闭任务视图（错误 {code}）"));
+                                this.set_status(win_locale::tr_format!(
+                                    "无法关闭任务视图（错误 {code}）"
+                                ));
                             }
                         }
                     } else {
@@ -9885,10 +9932,14 @@ impl TaskbarApp {
                                 this.set_status(win_locale::tr("已打开任务视图"));
                             }
                             (Err(code), _) => {
-                                this.set_status(win_locale::tr_format!("无法定位任务视图（错误 {code}）"));
+                                this.set_status(win_locale::tr_format!(
+                                    "无法定位任务视图（错误 {code}）"
+                                ));
                             }
                             (_, Err(code)) => {
-                                this.set_status(win_locale::tr_format!("无法打开任务视图（错误 {code}）"));
+                                this.set_status(win_locale::tr_format!(
+                                    "无法打开任务视图（错误 {code}）"
+                                ));
                             }
                         }
                     }
@@ -9896,15 +9947,19 @@ impl TaskbarApp {
                     // Fallback when the host overlay window is unavailable.
                     match win_sysinfo::open_task_view() {
                         Ok(()) => this.set_status(win_locale::tr("已打开任务视图")),
-                        Err(code) => this.set_status(win_locale::tr_format!("无法打开任务视图（错误 {code}）")),
+                        Err(code) => this
+                            .set_status(win_locale::tr_format!("无法打开任务视图（错误 {code}）")),
                     }
                 }
                 cx.notify();
             },
         );
         let (outer_w, outer_h) = self.taskbar_button_outer_size();
-        let task_view_hover =
-            self.taskbar_label_hover("taskbar-label:taskview", win_locale::tr("任务视图").to_string(), cx);
+        let task_view_hover = self.taskbar_label_hover(
+            "taskbar-label:taskview",
+            win_locale::tr("任务视图").to_string(),
+            cx,
+        );
         div()
             .w(px(outer_w))
             .h(px(outer_h))
@@ -10106,7 +10161,11 @@ impl TaskbarApp {
             } else {
                 icon_element(
                     image,
-                    if entry.tip.is_empty() { win_locale::tr("托") } else { &entry.tip },
+                    if entry.tip.is_empty() {
+                        win_locale::tr("托")
+                    } else {
+                        &entry.tip
+                    },
                     16,
                 )
             })
@@ -10154,7 +10213,11 @@ impl Render for TaskbarApp {
                 this.start_button_click(cx);
             },
         );
-        let start_hover = self.taskbar_label_hover("taskbar-label:start", win_locale::tr("开始").to_string(), cx);
+        let start_hover = self.taskbar_label_hover(
+            "taskbar-label:start",
+            win_locale::tr("开始").to_string(),
+            cx,
+        );
         let vertical = self.is_vertical();
         let (start_outer_w, start_outer_h) = self.taskbar_button_outer_size();
         let mut center = if vertical {
@@ -10401,60 +10464,63 @@ impl Render for TaskbarApp {
             && tb_hwnd != 0
             && !vertical
         {
-                for (slot_index, entry) in visible_entries.iter().enumerate() {
-                    if let Some(rect) = taskbar_tray_slot_rect(
-                        tb_hwnd,
-                        self.monitor_scale,
-                        self.dock,
-                        slot_index,
-                        visible_slot_count,
-                        tray_suffix_logical,
-                    ) {
-                        register_tray_slot_rect(entry.owner_hwnd, entry.id, rect);
-                    }
-                }
-                if let Some(first_slot) = taskbar_tray_slot_rect(
+            for (slot_index, entry) in visible_entries.iter().enumerate() {
+                if let Some(rect) = taskbar_tray_slot_rect(
                     tb_hwnd,
                     self.monitor_scale,
                     self.dock,
-                    0,
-                    visible_slot_count.max(1),
+                    slot_index,
+                    visible_slot_count,
                     tray_suffix_logical,
                 ) {
-                    let pitch = (32.0 * self.monitor_scale).round().max(16.0) as i32;
-                    let shift = if hidden_tray > 0 || visible_slot_count == 0 {
-                        pitch
-                    } else {
-                        0
-                    };
-                    let chevron_rect = (
-                        first_slot.0 - shift,
-                        first_slot.1,
-                        first_slot.2 - shift,
-                        first_slot.3,
-                    );
-                    if let Ok(mut rects) = TRAY_CHEVRON_RECTS.lock()
-                        && !rects.contains(&chevron_rect)
-                    {
-                        if rects.len() >= 16 {
-                            rects.remove(0);
-                        }
-                        rects.push(chevron_rect);
+                    register_tray_slot_rect(entry.owner_hwnd, entry.id, rect);
+                }
+            }
+            if let Some(first_slot) = taskbar_tray_slot_rect(
+                tb_hwnd,
+                self.monitor_scale,
+                self.dock,
+                0,
+                visible_slot_count.max(1),
+                tray_suffix_logical,
+            ) {
+                let pitch = (32.0 * self.monitor_scale).round().max(16.0) as i32;
+                let shift = if hidden_tray > 0 || visible_slot_count == 0 {
+                    pitch
+                } else {
+                    0
+                };
+                let chevron_rect = (
+                    first_slot.0 - shift,
+                    first_slot.1,
+                    first_slot.2 - shift,
+                    first_slot.3,
+                );
+                if let Ok(mut rects) = TRAY_CHEVRON_RECTS.lock()
+                    && !rects.contains(&chevron_rect)
+                {
+                    if rects.len() >= 16 {
+                        rects.remove(0);
                     }
-                    register_tray_fallback_slot_rect(chevron_rect);
-                    let flyout_open = find_tray_overflow_window().is_some_and(is_own_window_visible);
-                    if !flyout_open {
-                        for hidden_entry in self.tray_icons.iter() {
-                            if !self.tray_visible_snapshot.contains(&tray_icon_key(hidden_entry)) {
-                                register_tray_slot_rect(
-                                    hidden_entry.owner_hwnd,
-                                    hidden_entry.id,
-                                    chevron_rect,
-                                );
-                            }
+                    rects.push(chevron_rect);
+                }
+                register_tray_fallback_slot_rect(chevron_rect);
+                let flyout_open = find_tray_overflow_window().is_some_and(is_own_window_visible);
+                if !flyout_open {
+                    for hidden_entry in self.tray_icons.iter() {
+                        if !self
+                            .tray_visible_snapshot
+                            .contains(&tray_icon_key(hidden_entry))
+                        {
+                            register_tray_slot_rect(
+                                hidden_entry.owner_hwnd,
+                                hidden_entry.id,
+                                chevron_rect,
+                            );
                         }
                     }
                 }
+            }
         }
         for (slot_index, entry) in visible_entries.iter().enumerate() {
             tray = tray.child(self.tray_icon_button(
@@ -11608,24 +11674,24 @@ impl Render for TaskPreviewApp {
                 }
             })
             .unwrap_or_default();
-        let layout = target.as_ref().map(preview_layout).unwrap_or(PreviewLayout {
-            cards: 1,
-            columns: 1,
-            rows: 1,
-            thumb_w: THUMB_W as f32,
-            thumb_h: THUMB_H as f32,
-            panel_w: PREVIEW_W,
-            panel_h: PREVIEW_H,
-        });
+        let layout = target
+            .as_ref()
+            .map(preview_layout)
+            .unwrap_or(PreviewLayout {
+                cards: 1,
+                columns: 1,
+                rows: 1,
+                thumb_w: THUMB_W as f32,
+                thumb_h: THUMB_H as f32,
+                panel_w: PREVIEW_W,
+                panel_h: PREVIEW_H,
+            });
         let icon = target
             .as_ref()
             .and_then(|target| target.exe_path.as_deref())
             .and_then(|path| icon_for(&self.icon_cache, path, false, 16));
 
-        let mut rows = v_flex()
-            .w_full()
-            .flex_none()
-            .gap(px(PREVIEW_ROW_GAP));
+        let mut rows = v_flex().w_full().flex_none().gap(px(PREVIEW_ROW_GAP));
         for row_index in 0..layout.rows {
             let mut row = h_flex()
                 .w_full()
@@ -12207,11 +12273,8 @@ fn snapshot_hidden_tray_icons(
             })
         })
         .unwrap_or_default();
-    let effective = library::compute_effective_tray_visible(
-        &icons,
-        &visible,
-        &library::load_tray_hidden(),
-    );
+    let effective =
+        library::compute_effective_tray_visible(&icons, &visible, &library::load_tray_hidden());
     sort_tray_icons_for_area(icons, &effective, &order, false)
 }
 
@@ -12232,11 +12295,8 @@ fn snapshot_visible_tray_keys(
             })
         })
         .unwrap_or_default();
-    let effective = library::compute_effective_tray_visible(
-        &icons,
-        &visible,
-        &library::load_tray_hidden(),
-    );
+    let effective =
+        library::compute_effective_tray_visible(&icons, &visible, &library::load_tray_hidden());
     sort_tray_icons_for_area(icons, &effective, &order, true)
         .iter()
         .map(tray_icon_key)
@@ -12491,7 +12551,8 @@ impl TrayOverflowApp {
                     }
                     tray_forward_hover_callback(&hover_entry, 0);
                     let anchor = slot_rect.or_else(|| {
-                        cursor_point().and_then(|point| overflow_tray_anchor_rect(hover_scale, point))
+                        cursor_point()
+                            .and_then(|point| overflow_tray_anchor_rect(hover_scale, point))
                     });
                     tray_tooltip_show(
                         hover_key.clone(),
@@ -12530,7 +12591,15 @@ impl TrayOverflowApp {
             .child(if entry.icon_blank {
                 div().w(px(16.)).h(px(16.)).into_any_element()
             } else {
-                icon_element(image, if tip.is_empty() { win_locale::tr("托") } else { &tip }, 16)
+                icon_element(
+                    image,
+                    if tip.is_empty() {
+                        win_locale::tr("托")
+                    } else {
+                        &tip
+                    },
+                    16,
+                )
             })
             .into_any_element()
     }
@@ -12882,7 +12951,11 @@ impl QuickPanelApp {
         if self.dry_run_open {
             for radio in self.radios.iter_mut().filter(|radio| radio.kind == kind) {
                 radio.on = target;
-                radio.state_label = if target { win_locale::tr("已开启") } else { win_locale::tr("已关闭") };
+                radio.state_label = if target {
+                    win_locale::tr("已开启")
+                } else {
+                    win_locale::tr("已关闭")
+                };
             }
             quick_log(&format!(
                 "radio=toggle kind={} on={} dry_run=true",
@@ -12892,7 +12965,11 @@ impl QuickPanelApp {
             self.set_status(win_locale::tr_format!(
                 "{}已{}（演练）",
                 kind.label(),
-                if target { win_locale::tr("开启") } else { win_locale::tr("关闭") }
+                if target {
+                    win_locale::tr("开启")
+                } else {
+                    win_locale::tr("关闭")
+                }
             ));
             cx.notify();
             return;
@@ -12904,7 +12981,11 @@ impl QuickPanelApp {
                 self.set_status(win_locale::tr_format!(
                     "{}已{}",
                     kind.label(),
-                    if on { win_locale::tr("开启") } else { win_locale::tr("关闭") }
+                    if on {
+                        win_locale::tr("开启")
+                    } else {
+                        win_locale::tr("关闭")
+                    }
                 ));
             }
             Err(err) => {
@@ -13601,7 +13682,9 @@ impl QuickPanelApp {
         };
         let description = match action {
             QuickAction::Sound => match self.audio {
-                Some(audio) if audio.muted => win_locale::tr_format!("已静音 · {}%", audio.volume_percent),
+                Some(audio) if audio.muted => {
+                    win_locale::tr_format!("已静音 · {}%", audio.volume_percent)
+                }
                 Some(audio) => win_locale::tr_format!("音量 {}%", audio.volume_percent),
                 None => win_locale::tr("未找到输出设备").to_string(),
             },
@@ -13843,8 +13926,14 @@ impl Render for QuickPanelApp {
             win_locale::tr("设备")
         };
         let (header_title, header_subtitle) = match self.mode {
-            TrayPanelMode::QuickSettings => (win_locale::t("快速设置", "Quick settings"), win_locale::t("系统状态", "System status")),
-            TrayPanelMode::Calendar => (win_locale::t("通知与日历", "Notifications & calendar"), win_locale::t("勿扰与日历", "Do not disturb & calendar")),
+            TrayPanelMode::QuickSettings => (
+                win_locale::t("快速设置", "Quick settings"),
+                win_locale::t("系统状态", "System status"),
+            ),
+            TrayPanelMode::Calendar => (
+                win_locale::t("通知与日历", "Notifications & calendar"),
+                win_locale::t("勿扰与日历", "Do not disturb & calendar"),
+            ),
         };
         let header = h_flex()
             .w_full()
@@ -14630,7 +14719,9 @@ fn parse_args() -> Result<HostOptions, String> {
             "--dock" => {
                 index += 1;
                 let Some(value) = args.get(index) else {
-                    return Err(win_locale::tr("--dock 需要参数：bottom / top / left / right").to_string());
+                    return Err(
+                        win_locale::tr("--dock 需要参数：bottom / top / left / right").to_string(),
+                    );
                 };
                 match DockEdge::parse(value) {
                     Some(edge) => {
@@ -14645,24 +14736,67 @@ fn parse_args() -> Result<HostOptions, String> {
                 }
             }
             "--help" | "-h" => {
-                println!("{}", win_locale::tr_format!("win-shell.exe host — 桌面与任务栏外壳"));
-                println!("{}", win_locale::tr_format!(
-                    "用法: win-shell.exe [host] [--dock bottom|top|left|right] [--reserve-work-area]"
-                ));
-                println!("{}", win_locale::tr_format!(
-                    "  --dock bottom|top|left|right  覆盖任务栏停靠边缘（默认读取任务栏位置设置）"
-                ));
-                println!("{}", win_locale::tr_format!(
-                    "  --reserve-work-area  通过 SHAppBarMessage 预留工作区（无 Shell 桌面自动降级）"
-                ));
-                println!("{}", win_locale::tr_format!("说明: 未接管 Shell 时以独立窗口运行桌面与任务栏，不修改系统设置。"));
+                println!(
+                    "{}",
+                    win_locale::tr_format!("win-shell.exe host — 桌面与任务栏外壳")
+                );
+                println!(
+                    "{}",
+                    win_locale::tr_format!(
+                        "用法: win-shell.exe [host] [--dock bottom|top|left|right] [--reserve-work-area]"
+                    )
+                );
+                println!(
+                    "{}",
+                    win_locale::tr_format!(
+                        "  --dock bottom|top|left|right  覆盖任务栏停靠边缘（默认读取任务栏位置设置）"
+                    )
+                );
+                println!(
+                    "{}",
+                    win_locale::tr_format!(
+                        "  --reserve-work-area  通过 SHAppBarMessage 预留工作区（无 Shell 桌面自动降级）"
+                    )
+                );
+                println!(
+                    "{}",
+                    win_locale::tr_format!(
+                        "说明: 未接管 Shell 时以独立窗口运行桌面与任务栏，不修改系统设置。"
+                    )
+                );
                 return Ok(HostOptions::default());
             }
-            other => return Err(win_locale::tr_format!("未知参数：{other}（使用 --help 查看用法）")),
+            other => {
+                return Err(win_locale::tr_format!(
+                    "未知参数：{other}（使用 --help 查看用法）"
+                ));
+            }
         }
         index += 1;
     }
     Ok(options)
+}
+
+/// True when a production shell backup exists either in the legacy
+/// `%LOCALAPPDATA%\win-shell-rs\shell-backup.txt` location (pre-ProgramData
+/// installs) or in the ACL-protected `%ProgramData%\WinShell-RS\backups\<scope>\shell-backup.txt`
+/// store used by current installers. The ProgramData backup is the durable
+/// state after the installer migrates and removes the legacy copy, so the
+/// watchdog must recognise both layouts.
+fn production_shell_backup_present(local: Option<&Path>, program_data: Option<&Path>) -> bool {
+    if local.is_some_and(|base| base.join("win-shell-rs").join("shell-backup.txt").is_file()) {
+        return true;
+    }
+    let Some(backups) = program_data.map(|base| base.join("WinShell-RS").join("backups")) else {
+        return false;
+    };
+    let Ok(entries) = std::fs::read_dir(backups) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry.file_type().is_ok_and(|kind| kind.is_dir())
+            && entry.path().join("shell-backup.txt").is_file()
+    })
 }
 
 /// Starts the crash watchdog automatically when the shell is installed in
@@ -14679,10 +14813,8 @@ fn spawn_auto_watchdog(dry_run_open: bool) {
         return;
     }
     let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    let backup = local
-        .as_ref()
-        .map(|base| base.join("win-shell-rs").join("shell-backup.txt"));
-    let installed = backup.as_ref().is_some_and(|path| path.is_file());
+    let program_data = std::env::var_os("ProgramData").map(PathBuf::from);
+    let installed = production_shell_backup_present(local.as_deref(), program_data.as_deref());
     if !installed && !force {
         return;
     }
@@ -14911,8 +15043,11 @@ static STARTUP_RUNNER_ACTIVE: AtomicBool = AtomicBool::new(false);
 /// logon from the first one. Contents: `<boot epoch ms> <logon LUID>`; a
 /// reboot, or a real logoff/logon (new LUID), never matches.
 fn startup_session_marker_path() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA")
-        .map(|base| PathBuf::from(base).join("win-shell-rs").join("startup-session.txt"))
+    std::env::var_os("LOCALAPPDATA").map(|base| {
+        PathBuf::from(base)
+            .join("win-shell-rs")
+            .join("startup-session.txt")
+    })
 }
 
 fn current_boot_epoch_ms() -> u64 {
@@ -15118,7 +15253,10 @@ fn host_instance_mutex_name() -> String {
 }
 
 fn host_instance_mutex_wide() -> Vec<u16> {
-    host_instance_mutex_name().encode_utf16().chain(Some(0)).collect()
+    host_instance_mutex_name()
+        .encode_utf16()
+        .chain(Some(0))
+        .collect()
 }
 
 fn host_instance_exists() -> bool {
@@ -15160,7 +15298,9 @@ fn supervisor_log(message: &str) {
     let Some(local) = std::env::var_os("LOCALAPPDATA") else {
         return;
     };
-    let path = PathBuf::from(local).join("win-shell-rs").join("supervisor.log");
+    let path = PathBuf::from(local)
+        .join("win-shell-rs")
+        .join("supervisor.log");
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
@@ -15766,10 +15906,8 @@ pub fn run() {
             };
             let overflow_top = match dock {
                 DockEdge::Top => screen_logical.top as f32 + taskbar_h(),
-                DockEdge::Bottom => {
-                    (screen_logical.bottom as f32 - taskbar_h() - overflow_h)
-                        .max(screen_logical.top as f32)
-                }
+                DockEdge::Bottom => (screen_logical.bottom as f32 - taskbar_h() - overflow_h)
+                    .max(screen_logical.top as f32),
                 DockEdge::Left | DockEdge::Right => {
                     (screen_logical.bottom as f32 - overflow_h - 12.0)
                         .max(screen_logical.top as f32)
@@ -15938,19 +16076,18 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        DockEdge, MAX_PREVIEW_CARDS, PREVIEW_COLUMN_GAP, PREVIEW_H, PREVIEW_LEAVE_GRACE,
-        PREVIEW_MIN_THUMB_W, PREVIEW_POPUP_LEAVE_GRACE, PREVIEW_ROW_GAP, PREVIEW_SCREEN_MARGIN,
-        PREVIEW_W,
-        PreviewImageCache, PreviewShared, PreviewTarget, ScreenRect, THUMB_H, THUMB_W,
-        clear_tray_message_fields, estimate_wrapped_lines, login_startup_allowed,
-        monitor_topology_signature,
-        native_explorer_response, NativeExplorerResponse,
-        place_tray_tooltip, place_tray_tooltip_with_anchor, preview_layout,
-        should_wait_as_shell_placeholder, startup_marker_matches, supervisor_launch_decision, taskbar_h,
-        taskbar_label_anchor_rect, taskbar_label_tooltip_width, taskbar_physical_rect, to_physical,
+        DockEdge, MAX_PREVIEW_CARDS, NativeExplorerResponse, PREVIEW_COLUMN_GAP, PREVIEW_H,
+        PREVIEW_LEAVE_GRACE, PREVIEW_MIN_THUMB_W, PREVIEW_POPUP_LEAVE_GRACE, PREVIEW_ROW_GAP,
+        PREVIEW_SCREEN_MARGIN, PREVIEW_W, PreviewImageCache, PreviewShared, PreviewTarget,
+        ScreenRect, THUMB_H, THUMB_W, TrayTooltipClickTracker, clear_tray_message_fields,
+        estimate_wrapped_lines, login_startup_allowed, monitor_topology_signature,
+        native_explorer_response, place_tray_tooltip, place_tray_tooltip_with_anchor,
+        preview_layout, production_shell_backup_present, should_wait_as_shell_placeholder,
+        startup_marker_matches, supervisor_launch_decision, taskbar_h, taskbar_label_anchor_rect,
+        taskbar_label_tooltip_width, taskbar_physical_rect, to_physical,
         tray_entry_attention_active, tray_notification_matches_entry, tray_overflow_should_hide,
-        tray_tooltip_height, tray_tooltip_width_for,
-        tray_tooltip_snapshot, tray_tooltip_snapshot_with_notifications, TrayTooltipClickTracker,
+        tray_tooltip_height, tray_tooltip_snapshot, tray_tooltip_snapshot_with_notifications,
+        tray_tooltip_width_for,
     };
     use gpui_kit::{Image, ImageFormat};
     use std::sync::Arc;
@@ -15984,6 +16121,61 @@ mod tests {
             device: device.to_string(),
             display_id,
         }
+    }
+
+    #[test]
+    fn production_backup_detection_recognizes_legacy_and_protected_layouts() {
+        let root = std::env::temp_dir().join(format!(
+            "winshell-host-backup-detect-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+        let local = root.join("local");
+        let program_data = root.join("program-data");
+        std::fs::create_dir_all(&local).unwrap();
+        std::fs::create_dir_all(&program_data).unwrap();
+
+        assert!(!production_shell_backup_present(
+            Some(&local),
+            Some(&program_data)
+        ));
+
+        let legacy_dir = local.join("win-shell-rs");
+        std::fs::create_dir_all(&legacy_dir).unwrap();
+        let legacy = legacy_dir.join("shell-backup.txt");
+        std::fs::write(&legacy, b"legacy").unwrap();
+        assert!(production_shell_backup_present(
+            Some(&local),
+            Some(&program_data)
+        ));
+        std::fs::remove_file(&legacy).unwrap();
+        assert!(!production_shell_backup_present(
+            Some(&local),
+            Some(&program_data)
+        ));
+
+        let backups = program_data.join("WinShell-RS").join("backups");
+        std::fs::create_dir_all(&backups).unwrap();
+        // A file directly under `backups` is not a valid scope directory.
+        let stray = backups.join("shell-backup.txt");
+        std::fs::write(&stray, b"stray").unwrap();
+        assert!(!production_shell_backup_present(
+            Some(&local),
+            Some(&program_data)
+        ));
+        std::fs::remove_file(&stray).unwrap();
+
+        let scope = backups.join("0123456789abcdef");
+        std::fs::create_dir_all(&scope).unwrap();
+        std::fs::write(scope.join("shell-backup.txt"), b"protected").unwrap();
+        assert!(production_shell_backup_present(
+            Some(&local),
+            Some(&program_data)
+        ));
+        assert!(production_shell_backup_present(None, Some(&program_data)));
+        assert!(!production_shell_backup_present(Some(&local), None));
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
@@ -16585,8 +16777,10 @@ mod tests {
         assert!(snapshot.clickable);
 
         let duplicate_title = windows_toast("4", "微信", "WeChat", "微信", "新消息", 100);
-        let duplicate =
-            tray_tooltip_snapshot_with_notifications(&tray_entry_with_message("微信", "", ""), &[duplicate_title]);
+        let duplicate = tray_tooltip_snapshot_with_notifications(
+            &tray_entry_with_message("微信", "", ""),
+            &[duplicate_title],
+        );
         assert_eq!(duplicate.title, "");
         assert_eq!(duplicate.body, "新消息");
     }
@@ -16747,8 +16941,7 @@ mod tests {
                 (DockEdge::Right, 1920 - bar / 2, 540),
             ];
             for (dock, cursor_x, cursor_y) in cases {
-                let anchor =
-                    taskbar_label_anchor_rect(cursor_x, cursor_y, monitor, scale, dock);
+                let anchor = taskbar_label_anchor_rect(cursor_x, cursor_y, monitor, scale, dock);
                 let (x, y) = place_tray_tooltip_with_anchor(
                     cursor_x,
                     cursor_y,
@@ -16760,7 +16953,10 @@ mod tests {
                 );
                 match dock {
                     DockEdge::Bottom => {
-                        assert!(y + size.1 <= monitor.bottom - bar - gap, "dock=bottom scale={scale} y={y}");
+                        assert!(
+                            y + size.1 <= monitor.bottom - bar - gap,
+                            "dock=bottom scale={scale} y={y}"
+                        );
                         assert_eq!(x + size.0 / 2, cursor_x);
                     }
                     DockEdge::Top => {
@@ -16768,11 +16964,17 @@ mod tests {
                         assert_eq!(x + size.0 / 2, cursor_x);
                     }
                     DockEdge::Left => {
-                        assert!(x >= monitor.left + bar + gap, "dock=left scale={scale} x={x}");
+                        assert!(
+                            x >= monitor.left + bar + gap,
+                            "dock=left scale={scale} x={x}"
+                        );
                         assert_eq!(y + size.1 / 2, cursor_y);
                     }
                     DockEdge::Right => {
-                        assert!(x + size.0 <= monitor.right - bar - gap, "dock=right scale={scale} x={x}");
+                        assert!(
+                            x + size.0 <= monitor.right - bar - gap,
+                            "dock=right scale={scale} x={x}"
+                        );
                         assert_eq!(y + size.1 / 2, cursor_y);
                     }
                 }
@@ -16834,9 +17036,8 @@ mod tests {
 
     #[test]
     fn native_explorer_guard_classifies_com_and_folder_routes() {
-        let s = |items: &[&str]| -> Vec<String> {
-            items.iter().map(|item| item.to_string()).collect()
-        };
+        let s =
+            |items: &[&str]| -> Vec<String> { items.iter().map(|item| item.to_string()).collect() };
         assert_eq!(
             native_explorer_response(&s(&[
                 r"C:\Windows\explorer.exe",
@@ -16846,10 +17047,7 @@ mod tests {
             NativeExplorerResponse::KillOnly
         );
         assert_eq!(
-            native_explorer_response(&s(&[
-                r"C:\Windows\explorer.exe",
-                "-Embedding",
-            ])),
+            native_explorer_response(&s(&[r"C:\Windows\explorer.exe", "-Embedding",])),
             NativeExplorerResponse::KillOnly
         );
         assert_eq!(
@@ -16857,17 +17055,11 @@ mod tests {
             NativeExplorerResponse::KillOnly
         );
         assert_eq!(
-            native_explorer_response(&s(&[
-                r"C:\Windows\explorer.exe",
-                "shell:Downloads",
-            ])),
+            native_explorer_response(&s(&[r"C:\Windows\explorer.exe", "shell:Downloads",])),
             NativeExplorerResponse::KillOnly
         );
         assert_eq!(
-            native_explorer_response(&s(&[
-                r"C:\Windows\explorer.exe",
-                "shell:MyComputerFolder",
-            ])),
+            native_explorer_response(&s(&[r"C:\Windows\explorer.exe", "shell:MyComputerFolder",])),
             NativeExplorerResponse::OpenThisPc
         );
         assert_eq!(

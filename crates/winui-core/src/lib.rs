@@ -203,7 +203,9 @@ impl MaterialCaps {
             reasons.push(win_locale::tr("当前为远程桌面会话"));
         }
         if self.virtual_display {
-            reasons.push(win_locale::tr("当前显示器为虚拟/镜像/间接显示适配器，DWM 将 Mica 降级为纯色"));
+            reasons.push(win_locale::tr(
+                "当前显示器为虚拟/镜像/间接显示适配器，DWM 将 Mica 降级为纯色",
+            ));
         }
         reasons
     }

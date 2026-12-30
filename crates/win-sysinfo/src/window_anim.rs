@@ -35,20 +35,18 @@ use windows::Win32::Graphics::Gdi::{
     AC_SRC_ALPHA, AC_SRC_OVER, BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BLENDFUNCTION, BitBlt,
     CAPTUREBLT, CreateCompatibleDC, CreateDIBSection, CreateRectRgn, DIB_RGB_COLORS, DeleteDC,
     DeleteObject, GetDC, GetMonitorInfoW, HALFTONE, HGDIOBJ, HMONITOR, MONITOR_DEFAULTTONEAREST,
-    MONITORINFO, MonitorFromRect, ReleaseDC, SRCCOPY, SelectObject,
-    SetStretchBltMode, SetWindowRgn, StretchBlt,
+    MONITORINFO, MonitorFromRect, ReleaseDC, SRCCOPY, SelectObject, SetStretchBltMode,
+    SetWindowRgn, StretchBlt,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Accessibility::{
-    HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent,
-};
+use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_SYSTEM_MINIMIZESTART,
-    EVENT_SYSTEM_MINIMIZEEND, GetForegroundWindow, GetMessageW, GetWindowPlacement, GetWindowRect,
-    IsIconic, IsZoomed, MSG, RegisterClassW, ShowWindow, TranslateMessage, ULW_ALPHA,
-    UpdateLayeredWindow, WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
-    WNDCLASSW, WPF_RESTORETOMAXIMIZED, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, EVENT_SYSTEM_MINIMIZEEND,
+    EVENT_SYSTEM_MINIMIZESTART, GetForegroundWindow, GetMessageW, GetWindowPlacement,
+    GetWindowRect, IsIconic, IsZoomed, MSG, RegisterClassW, ShowWindow, TranslateMessage,
+    ULW_ALPHA, UpdateLayeredWindow, WINDOWPLACEMENT, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WNDCLASSW, WPF_RESTORETOMAXIMIZED, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP, WS_VISIBLE,
 };
 use windows::core::PCWSTR;
 
@@ -314,7 +312,9 @@ unsafe extern "system" fn minimize_event_proc(
         None => anim_log(&format!(
             "minimize_event hwnd={raw} iconic={iconic} snapshot=none live={} fallback={}",
             live.map(format_rect).unwrap_or_else(|| "none".to_string()),
-            fallback.map(format_rect).unwrap_or_else(|| "none".to_string())
+            fallback
+                .map(format_rect)
+                .unwrap_or_else(|| "none".to_string())
         )),
     }
 }
@@ -875,10 +875,7 @@ impl Overlay {
         buf_h: i32,
     ) -> Option<Self> {
         let pixel_count = snapshot.width as usize * snapshot.height as usize;
-        if snapshot.width == 0
-            || snapshot.height == 0
-            || snapshot.pixels.len() != pixel_count
-        {
+        if snapshot.width == 0 || snapshot.height == 0 || snapshot.pixels.len() != pixel_count {
             return None;
         }
         unsafe fn make_surface(
@@ -921,7 +918,11 @@ impl Overlay {
         let (src_dc, src_bitmap, src_old, src_bits) =
             unsafe { make_surface(snapshot.width as i32, snapshot.height as i32) }?;
         unsafe {
-            std::ptr::copy_nonoverlapping(snapshot.pixels.as_ptr(), src_bits as *mut u32, pixel_count);
+            std::ptr::copy_nonoverlapping(
+                snapshot.pixels.as_ptr(),
+                src_bits as *mut u32,
+                pixel_count,
+            );
         }
         let (dst_dc, dst_bitmap, dst_old, dst_bits) = match unsafe { make_surface(buf_w, buf_h) } {
             Some(v) => v,
@@ -1205,7 +1206,9 @@ fn prepare_overlay_animation(
             // Wait until the caller has finished SW_MINIMIZE / SW_RESTORE and
             // flushed DWM. Dropping the sender (caller aborted) means skip the
             // animation and clean up any hidden region we own.
-            let run = go_rx.recv_timeout(Duration::from_millis(750)).unwrap_or(false);
+            let run = go_rx
+                .recv_timeout(Duration::from_millis(750))
+                .unwrap_or(false);
             if run && let Some(overlay) = overlay {
                 run_overlay_animation(&overlay, from, to, duration_ms, fade_out, epoch);
             }
@@ -1327,9 +1330,7 @@ pub fn restore_from_taskbar(hwnd: isize, button_rect: ScreenRect) -> Result<(), 
     // restored into a maximized work area is what produced the half-size
     // image in the middle of the screen followed by a full-screen pop.
     let usable = match (cached, dest) {
-        (Some(snapshot), Some(dest)) if snapshot_matches_restore(&snapshot, dest) => {
-            Some(snapshot)
-        }
+        (Some(snapshot), Some(dest)) if snapshot_matches_restore(&snapshot, dest) => Some(snapshot),
         _ => None,
     };
     if let (Some(snapshot), Some(dest)) = (usable, dest) {
@@ -1476,8 +1477,7 @@ mod tests {
         let raw = rect(-8, -8, 2568, 1400);
         let monitor = rect(0, 0, 2560, 1440);
         let work = rect(0, 0, 2560, 1392);
-        let clamped = clamp_capture_rect(raw, true, monitor, work)
-            .expect("maximized capture rect");
+        let clamped = clamp_capture_rect(raw, true, monitor, work).expect("maximized capture rect");
         assert_eq!(clamped, rect(0, 0, 2560, 1392));
         assert!(clamped.width() <= CAPTURE_MAX_W);
     }
@@ -1571,7 +1571,10 @@ mod tests {
             let ok = overlay.draw(*dest, 255);
             let ms = t.elapsed().as_millis();
             max_ms = max_ms.max(ms);
-            println!("overlay_draw#{i} dest={} ok={ok} ms={ms}", format_rect(*dest));
+            println!(
+                "overlay_draw#{i} dest={} ok={ok} ms={ms}",
+                format_rect(*dest)
+            );
             assert!(ok, "overlay draw failed");
             assert!(ms < 40, "overlay draw too slow: {ms} ms");
             let base = overlay.dst_bits as *const u32;
@@ -1579,7 +1582,10 @@ mod tests {
                 *base.add((y as usize) * (overlay.buf_w as usize) + (x as usize)) >> 24
             };
             assert_eq!(
-                px(dest.left - overlay.origin_x + 2, dest.top - overlay.origin_y + 2),
+                px(
+                    dest.left - overlay.origin_x + 2,
+                    dest.top - overlay.origin_y + 2
+                ),
                 0xFF,
                 "drawn frame pixel must be opaque"
             );

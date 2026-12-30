@@ -20,7 +20,10 @@ const NATIVE_START_CAPTURE_TIMEOUT_MS: u64 = 6000;
 fn capture_native_start_layout() {
     let state_dir = takeover::state_dir();
     if let Err(err) = std::fs::create_dir_all(&state_dir) {
-        eprintln!("{}", win_locale::tr_format!("[WinShell] 跳过原生开始布局快照（无法创建状态目录）：{err}"));
+        eprintln!(
+            "{}",
+            win_locale::tr_format!("[WinShell] 跳过原生开始布局快照（无法创建状态目录）：{err}")
+        );
         return;
     }
     let script_path = state_dir.join("capture-native-start-layout.ps1");
@@ -28,7 +31,10 @@ fn capture_native_start_layout() {
         &script_path,
         include_str!("../assets/capture-native-start-layout.ps1"),
     ) {
-        eprintln!("{}", win_locale::tr_format!("[WinShell] 跳过原生开始布局快照（无法写入脚本）：{err}"));
+        eprintln!(
+            "{}",
+            win_locale::tr_format!("[WinShell] 跳过原生开始布局快照（无法写入脚本）：{err}")
+        );
         return;
     }
     let output_path = env::var("WIN_SHELL_START_NATIVE_LAYOUT")
@@ -55,7 +61,10 @@ fn capture_native_start_layout() {
         let mut child = match child {
             Ok(child) => child,
             Err(err) => {
-                eprintln!("{}", win_locale::tr_format!("[WinShell] 原生开始布局快照执行失败：{err}"));
+                eprintln!(
+                    "{}",
+                    win_locale::tr_format!("[WinShell] 原生开始布局快照执行失败：{err}")
+                );
                 return;
             }
         };
@@ -69,16 +78,24 @@ fn capture_native_start_layout() {
                 Ok(None) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    eprintln!("{}", win_locale::tr_format!(
-                        "[WinShell] 原生开始布局快照超时（{}ms），已终止并跳过，继续安装",
-                        NATIVE_START_CAPTURE_TIMEOUT_MS
-                    ));
+                    eprintln!(
+                        "{}",
+                        win_locale::tr_format!(
+                            "[WinShell] 原生开始布局快照超时（{}ms），已终止并跳过，继续安装",
+                            NATIVE_START_CAPTURE_TIMEOUT_MS
+                        )
+                    );
                     return;
                 }
                 Err(err) => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    eprintln!("{}", win_locale::tr_format!("[WinShell] 原生开始布局快照等待失败，已跳过：{err}"));
+                    eprintln!(
+                        "{}",
+                        win_locale::tr_format!(
+                            "[WinShell] 原生开始布局快照等待失败，已跳过：{err}"
+                        )
+                    );
                     return;
                 }
             }
@@ -87,14 +104,20 @@ fn capture_native_start_layout() {
             Ok(output) => {
                 let stdout = String::from_utf8_lossy(&output.stdout);
                 let stderr = String::from_utf8_lossy(&output.stderr);
-                eprintln!("{}", win_locale::tr_format!(
-                    "[WinShell] 原生开始布局快照：status={} stdout={} stderr={}",
-                    output.status,
-                    stdout.trim(),
-                    stderr.trim()
-                ));
+                eprintln!(
+                    "{}",
+                    win_locale::tr_format!(
+                        "[WinShell] 原生开始布局快照：status={} stdout={} stderr={}",
+                        output.status,
+                        stdout.trim(),
+                        stderr.trim()
+                    )
+                );
             }
-            Err(err) => eprintln!("{}", win_locale::tr_format!("[WinShell] 原生开始布局快照读取结果失败：{err}")),
+            Err(err) => eprintln!(
+                "{}",
+                win_locale::tr_format!("[WinShell] 原生开始布局快照读取结果失败：{err}")
+            ),
         }
     }
     #[cfg(not(windows))]
@@ -112,21 +135,24 @@ use crate::manifest::{
 use crate::payload;
 use crate::restore_point::{self, RestorePointInfo};
 use crate::takeover::{
-    self, RestoreAction, TakeoverRecord, TakeoverSelection, services_backup_path,
-    shell_backup_path, taskmgr_backup_path,
+    self, RestoreAction, TakeoverRecord, TakeoverSelection, legacy_services_backup_path,
+    legacy_shell_backup_path, legacy_taskmgr_backup_path, services_backup_path, shell_backup_path,
+    taskmgr_backup_path,
 };
 
 /// Internal test hook: set to `1` only in automated verification scripts that
 /// cannot click a UAC prompt. Production runs must leave this unset.
 pub const TEST_SKIP_RESTORE_POINT_ENV: &str = "WINSHELL_INSTALLER_TEST_SKIP_RESTORE_POINT";
 
-/// Why the mandatory pre-install restore point was not created.
+/// Why the pre-install restore point was not created.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RestorePointSkipReason {
     /// Automated verification hook (`WINSHELL_INSTALLER_TEST_SKIP_RESTORE_POINT=1`).
     TestMode,
-    /// The OS lacks System Restore components (Server / stripped edition).
+    /// The OS lacks System Restore components (Server / stripped edition); user chose to continue.
     SystemRestoreUnavailable,
+    /// Creation failed (UAC cancelled, System Protection off, timeout, ...); user chose to continue.
+    CreationFailed,
 }
 
 #[derive(Debug, Clone)]
@@ -192,7 +218,7 @@ fn preflight_install(
             let already_active = active_takeover.has_feature(takeover::TakeoverFeature::Shell)
                 || active_takeover.has_feature(takeover::TakeoverFeature::FileManager);
             let path = shell_backup_path(&state_dir);
-            if !already_active && path.exists() {
+            if !already_active && (path.exists() || legacy_shell_backup_path(&state_dir).exists()) {
                 return Err(win_locale::tr_format!(
                     "检测到已有的 Shell/文件管理器接管备份：{}；请先卸载恢复原系统后再重新接管",
                     path.display()
@@ -203,7 +229,7 @@ fn preflight_install(
             && !active_takeover.has_feature(takeover::TakeoverFeature::TaskManager)
         {
             let path = taskmgr_backup_path(&state_dir);
-            if path.exists() {
+            if path.exists() || legacy_taskmgr_backup_path(&state_dir).exists() {
                 return Err(win_locale::tr_format!(
                     "检测到已有的任务管理器接管备份：{}；请先卸载恢复原系统后再重新接管",
                     path.display()
@@ -212,7 +238,7 @@ fn preflight_install(
         }
         if !takeover_selection.services.is_empty() && active_takeover.services.is_empty() {
             let path = services_backup_path(&state_dir);
-            if path.exists() {
+            if path.exists() || legacy_services_backup_path(&state_dir).exists() {
                 return Err(win_locale::tr_format!(
                     "检测到已有的服务停用备份：{}；请先卸载恢复原系统后再重新接管",
                     path.display()
@@ -308,7 +334,10 @@ fn ensure_explorer_after_rollback() {
                 let _ = takeover::wait_native_explorer(std::time::Duration::from_secs(6));
             }
             Err(err) => {
-                eprintln!("{}", win_locale::tr_format!("警告：恢复 Windows 资源管理器失败：{err}"));
+                eprintln!(
+                    "{}",
+                    win_locale::tr_format!("警告：恢复 Windows 资源管理器失败：{err}")
+                );
             }
         }
     }
@@ -337,20 +366,24 @@ fn leftover_takeover_record(state_dir: &Path, selection: &TakeoverSelection) -> 
     TakeoverRecord { features, services }.canonical()
 }
 
-/// Installs the selected components after creating a Windows system restore
-/// point (mandatory, fail-closed). Records the installed files/shortcuts in the
-/// install manifest so the same components can be uninstalled later. When
-/// `takeover_selection` is non-empty, asks for elevation once and applies the
-/// selected takeover items immediately; failure rolls back system changes and
-/// leaves the files tracked (without takeover flags) for clean uninstall.
-pub fn install_with_restore_point<F>(
+/// Installs the selected components after attempting a Windows system restore
+/// point. If System Restore is unavailable or creation fails, the caller is
+/// asked whether to continue or cancel; cancelling aborting before any file is
+/// written. Records the installed files in the install manifest so the same
+/// components can be uninstalled later. When `takeover_selection` is non-empty,
+/// asks for elevation once and applies the selected takeover items immediately;
+/// failure rolls back system changes and leaves the files tracked (without
+/// takeover flags) for clean uninstall.
+pub fn install_with_restore_point<F, C>(
     selected: &[ComponentId],
     install_dir_raw: &str,
     takeover_selection: &TakeoverSelection,
     mut progress: F,
+    mut confirm_without_restore_point: C,
 ) -> Result<InstallOutcome, String>
 where
     F: FnMut(&str, usize, usize),
+    C: FnMut(&str) -> bool,
 {
     let mut existing = preflight_install(selected, install_dir_raw, takeover_selection)?;
 
@@ -370,42 +403,90 @@ where
                     sequence_number: 0,
                     description: win_locale::tr("（测试模式：跳过系统还原点创建）").to_string(),
                     warning: None,
+                    pruned_old_points: 0,
                 },
                 Some(RestorePointSkipReason::TestMode),
             )
         }
         Some(RestorePointSkipReason::SystemRestoreUnavailable) => {
-            let description =
-                win_locale::tr("系统未安装“系统还原”组件（rstrui.exe / srclient.dll 缺失），已跳过创建");
-            progress(&win_locale::tr_format!("提示：{description}；安装将继续进行"), 0, 100);
+            let description = win_locale::tr(
+                "系统未安装“系统还原”组件（rstrui.exe / srclient.dll 缺失），无法创建系统还原点",
+            );
+            if !confirm_without_restore_point(description) {
+                return Err(win_locale::tr_format!(
+                    "已取消安装：{description}；未写入任何文件"
+                ));
+            }
+            progress(
+                &win_locale::tr_format!("提示：{description}；已选择继续安装"),
+                0,
+                100,
+            );
             (
                 RestorePointInfo {
                     sequence_number: 0,
-                    description: description.to_string(),
-                    warning: None,
+                    description: win_locale::tr("未创建系统还原点（已选择继续安装）").to_string(),
+                    warning: Some(description.to_string()),
+                    pruned_old_points: 0,
                 },
                 Some(RestorePointSkipReason::SystemRestoreUnavailable),
             )
         }
-        None => {
+        Some(RestorePointSkipReason::CreationFailed) | None => {
             progress(
-                win_locale::tr("正在创建 Windows 系统还原点（如弹出“用户账户控制”窗口，请选择“是”）..."),
-                0,
-                100,
-            );
-            let info = restore_point::create_restore_point()?;
-            progress(
-                &win_locale::tr_format!(
-                    "已创建系统还原点 #{}：{}",
-                    info.sequence_number, info.description
+                win_locale::tr(
+                    "正在创建 Windows 系统还原点（如弹出“用户账户控制”窗口，请选择“是”）...",
                 ),
                 0,
                 100,
             );
-            if let Some(warning) = &info.warning {
-                progress(&win_locale::tr_format!("提示：{warning}"), 0, 100);
+            match restore_point::create_restore_point() {
+                Ok(info) => {
+                    progress(
+                        &win_locale::tr_format!(
+                            "已创建系统还原点 #{}：{}",
+                            info.sequence_number,
+                            info.description
+                        ),
+                        0,
+                        100,
+                    );
+                    if info.pruned_old_points > 0 {
+                        progress(
+                            &win_locale::tr_format!(
+                                "已清理 {} 个最早的旧还原点（上限 50 个）",
+                                info.pruned_old_points
+                            ),
+                            0,
+                            100,
+                        );
+                    }
+                    if let Some(warning) = &info.warning {
+                        progress(&win_locale::tr_format!("提示：{warning}"), 0, 100);
+                    }
+                    (info, None)
+                }
+                Err(err) => {
+                    if !confirm_without_restore_point(&err) {
+                        return Err(win_locale::tr_format!("已取消安装：{err}；未写入任何文件"));
+                    }
+                    progress(
+                        &win_locale::tr_format!("提示：{err}；已选择继续安装"),
+                        0,
+                        100,
+                    );
+                    (
+                        RestorePointInfo {
+                            sequence_number: 0,
+                            description: win_locale::tr("未创建系统还原点（已选择继续安装）")
+                                .to_string(),
+                            warning: Some(err),
+                            pruned_old_points: 0,
+                        },
+                        Some(RestorePointSkipReason::CreationFailed),
+                    )
+                }
             }
-            (info, None)
         }
     };
 
@@ -424,7 +505,9 @@ where
         let install_dir = resolve_install_dir(install_dir_raw)?;
         let state_dir = takeover::state_dir();
         progress(
-            win_locale::tr("检测到旧版本已接管系统，正在先恢复原系统设置以安全更新（如弹出“用户账户控制”窗口，请选择“是”）..."),
+            win_locale::tr(
+                "检测到旧版本已接管系统，正在先恢复原系统设置以安全更新（如弹出“用户账户控制”窗口，请选择“是”）...",
+            ),
             0,
             100,
         );
@@ -456,7 +539,11 @@ where
                         );
                     }
                 }
-                progress(win_locale::tr("旧版本接管已恢复，正在更新安装文件..."), 0, 100);
+                progress(
+                    win_locale::tr("旧版本接管已恢复，正在更新安装文件..."),
+                    0,
+                    100,
+                );
                 existing = Some(interim);
             }
             Err(err) => {
@@ -511,7 +598,9 @@ where
     // always tracked for uninstall even if the takeover or final manifest
     // write fails afterwards.
     save_manifest(&summary.install_dir, &manifest_without_takeover).map_err(|save_err| {
-        win_locale::tr_format!("安装文件已复制，但写入安装清单失败：{save_err}；请重新运行安装器完成登记")
+        win_locale::tr_format!(
+            "安装文件已复制，但写入安装清单失败：{save_err}；请重新运行安装器完成登记"
+        )
     })?;
 
     let state_dir = takeover::state_dir();
@@ -551,7 +640,7 @@ where
                     )),
                     Err(manifest_err) => Err(win_locale::tr_format!(
                         "文件已安装并登记，但{err}；同时保存恢复用安装清单失败：{manifest_err}。备份文件仍保存在 {}，请勿手动删除该目录，并联系支持或手动恢复后再重试。",
-                        state_dir.display()
+                        takeover::backup_dir_display(&state_dir).display()
                     )),
                 };
             }
@@ -589,7 +678,7 @@ where
                     } else {
                         message.push_str(&win_locale::tr_format!(
                             "回滚系统接管失败（{rollback_err}）；请勿手动删除备份目录 {}，请立即运行安装器并选择卸载以恢复原系统。",
-                            state_dir.display()
+                            takeover::backup_dir_display(&state_dir).display()
                         ));
                     }
                 }

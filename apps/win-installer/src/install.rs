@@ -85,10 +85,10 @@ pub fn resolve_install_dir(raw: &str) -> Result<PathBuf, String> {
     let expanded = expand_env_placeholders(trimmed);
     let path = PathBuf::from(expanded);
     if !path.is_absolute() {
-        return Err(
-            win_locale::tr("安装目录必须是绝对路径（例如 C:\\Users\\name\\AppData\\Local\\Programs\\WinShell-RS）")
-                .to_string(),
-        );
+        return Err(win_locale::tr(
+            "安装目录必须是绝对路径（例如 C:\\Users\\name\\AppData\\Local\\Programs\\WinShell-RS）",
+        )
+        .to_string());
     }
     if path
         .components()
@@ -214,7 +214,10 @@ fn write_atomic(dest: &Path, bytes: &[u8]) -> Result<(), String> {
     })();
     if let Err(err) = write_result {
         let _ = fs::remove_file(&tmp);
-        return Err(win_locale::tr_format!("写入 {} 失败：{err}", dest.display()));
+        return Err(win_locale::tr_format!(
+            "写入 {} 失败：{err}",
+            dest.display()
+        ));
     }
     // `std::fs::rename` uses MoveFileExW(MOVEFILE_REPLACE_EXISTING) on Windows:
     // the old file stays untouched if replacement fails. The previous WinShell
@@ -233,7 +236,10 @@ fn write_atomic(dest: &Path, bytes: &[u8]) -> Result<(), String> {
                     continue;
                 }
                 let _ = fs::remove_file(&tmp);
-                return Err(win_locale::tr_format!("保存 {} 失败：{err}", dest.display()));
+                return Err(win_locale::tr_format!(
+                    "保存 {} 失败：{err}",
+                    dest.display()
+                ));
             }
         }
     }
@@ -246,7 +252,9 @@ pub(crate) fn known_folder(csidl: u32) -> Result<PathBuf, String> {
         .map_err(|err| win_locale::tr_format!("读取系统特殊文件夹失败（CSIDL {csidl}）：{err}"))?;
     let len = path.iter().position(|&ch| ch == 0).unwrap_or(path.len());
     if len == 0 {
-        return Err(win_locale::tr_format!("系统特殊文件夹路径为空（CSIDL {csidl}）"));
+        return Err(win_locale::tr_format!(
+            "系统特殊文件夹路径为空（CSIDL {csidl}）"
+        ));
     }
     Ok(PathBuf::from(String::from_utf16_lossy(&path[..len])))
 }
@@ -330,7 +338,10 @@ struct LegacyShortcutCleanup {
 
 fn legacy_shortcut_candidates(install_dir: &Path) -> Result<Vec<LegacyShortcutCleanup>, String> {
     let roots = [
-        (win_locale::tr("桌面"), known_folder(CSIDL_DESKTOPDIRECTORY)?),
+        (
+            win_locale::tr("桌面"),
+            known_folder(CSIDL_DESKTOPDIRECTORY)?,
+        ),
         (win_locale::tr("开始菜单"), known_folder(CSIDL_PROGRAMS)?),
     ];
     let mut pending = Vec::new();
@@ -444,8 +455,9 @@ where
     let legacy_shortcuts = legacy_shortcut_candidates(&install_dir)?;
     let total = files.len() + legacy_shortcuts.len();
 
-    fs::create_dir_all(&install_dir)
-        .map_err(|err| win_locale::tr_format!("创建安装目录 {} 失败：{err}", install_dir.display()))?;
+    fs::create_dir_all(&install_dir).map_err(|err| {
+        win_locale::tr_format!("创建安装目录 {} 失败：{err}", install_dir.display())
+    })?;
 
     let mut step = 0usize;
     let removed_legacy_shortcuts =
@@ -453,14 +465,22 @@ where
 
     let mut installed_files = Vec::new();
     for file_name in &files {
-        progress(&win_locale::tr_format!("正在安装：{file_name}"), step, total);
+        progress(
+            &win_locale::tr_format!("正在安装：{file_name}"),
+            step,
+            total,
+        );
         let bytes = payload::decode(file_name)?;
         write_atomic(&install_dir.join(file_name), &bytes)?;
         installed_files.push((*file_name).to_string());
         step += 1;
     }
 
-    progress(win_locale::tr("文件处理完成（不创建桌面或开始菜单快捷方式）"), total, total);
+    progress(
+        win_locale::tr("文件处理完成（不创建桌面或开始菜单快捷方式）"),
+        total,
+        total,
+    );
     Ok(InstallSummary {
         install_dir,
         components: selected.to_vec(),

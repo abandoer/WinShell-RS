@@ -66,8 +66,10 @@ fn unescape_json(text: &str) -> String {
                         // Consume the following `\uXXXX` low surrogate when present.
                         let rest: String = chars.clone().collect();
                         if let Some(stripped) = rest.strip_prefix("\\u")
-                            && let Ok(low) =
-                                u32::from_str_radix(&stripped.chars().take(4).collect::<String>(), 16)
+                            && let Ok(low) = u32::from_str_radix(
+                                &stripped.chars().take(4).collect::<String>(),
+                                16,
+                            )
                             && (0xDC00..=0xDFFF).contains(&low)
                         {
                             let scalar = 0x10000 + ((code - 0xD800) << 10) + (low - 0xDC00);
@@ -194,7 +196,10 @@ pub fn tr_format(input: TokenStream) -> TokenStream {
         let template = if index == 0 {
             source.clone()
         } else {
-            let translated = translations.get(index - 1).cloned().unwrap_or_else(|| source.clone());
+            let translated = translations
+                .get(index - 1)
+                .cloned()
+                .unwrap_or_else(|| source.clone());
             let valid = source_placeholders.as_ref().is_some_and(|expected| {
                 format_placeholders(&translated).as_ref() == Some(expected)
             });

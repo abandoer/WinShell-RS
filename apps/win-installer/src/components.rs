@@ -104,18 +104,32 @@ impl ComponentId {
             Self::Files => win_locale::tr("文件资源管理器（win-shell files）"),
             Self::Taskmgr => win_locale::tr("任务管理器（win-shell taskmgr）"),
             Self::Start => win_locale::tr("开始菜单（win-shell start）"),
-            Self::Host => win_locale::tr("桌面与任务栏外壳（win-shell host，自动包含文件资源管理器、开始菜单和灵动岛）"),
-            Self::Tools => win_locale::tr("高级接管与恢复工具（任务管理器接管 / Shell 分流 / 一键恢复脚本）"),
+            Self::Host => win_locale::tr(
+                "桌面与任务栏外壳（win-shell host，自动包含文件资源管理器、开始菜单和灵动岛）",
+            ),
+            Self::Tools => {
+                win_locale::tr("高级接管与恢复工具（任务管理器接管 / Shell 分流 / 一键恢复脚本）")
+            }
         }
     }
 
     pub fn description(self) -> &'static str {
         match self {
-            Self::Files => win_locale::tr("独立文件管理器：此电脑、回收站、多标签、详细信息、文件操作。"),
-            Self::Taskmgr => win_locale::tr("任务管理器 8 个页面：进程、性能、启动应用、用户、服务等。"),
-            Self::Start => win_locale::tr("开始菜单：搜索、固定磁贴、推荐、全部应用、Win 键唤起与托盘常驻。"),
-            Self::Host => win_locale::tr("桌面图标层、任务栏、通知/快速设置与窗口预览；不自动修改系统默认 Shell。"),
-            Self::Tools => win_locale::tr("仅复制辅助程序和恢复脚本，不修改系统设置；高级接管由用户自行运行。"),
+            Self::Files => {
+                win_locale::tr("独立文件管理器：此电脑、回收站、多标签、详细信息、文件操作。")
+            }
+            Self::Taskmgr => {
+                win_locale::tr("任务管理器 8 个页面：进程、性能、启动应用、用户、服务等。")
+            }
+            Self::Start => {
+                win_locale::tr("开始菜单：搜索、固定磁贴、推荐、全部应用、Win 键唤起与托盘常驻。")
+            }
+            Self::Host => win_locale::tr(
+                "桌面图标层、任务栏、通知/快速设置与窗口预览；不自动修改系统默认 Shell。",
+            ),
+            Self::Tools => {
+                win_locale::tr("仅复制辅助程序和恢复脚本，不修改系统设置；高级接管由用户自行运行。")
+            }
         }
     }
 
@@ -274,7 +288,6 @@ pub fn needed_files_legacy(selected: &[ComponentId]) -> Vec<&'static str> {
         })
         .collect()
 }
-
 
 /// True when `(name, target)` is a legacy shortcut belonging to one of
 /// `components`. Used only for loading/cleaning manifests written by older

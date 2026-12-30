@@ -407,7 +407,12 @@ impl TaskManagerApp {
                     .px_5()
                     .items_center()
                     .justify_between()
-                    .child(div().text_sm().font_semibold().child(win_locale::tr("性能")))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .child(win_locale::tr("性能")),
+                    )
                     .child(
                         Button::new("perf-new-task")
                             .compact()
@@ -555,7 +560,10 @@ impl TaskManagerApp {
                     PerfSelection::Cpu,
                     "CPU",
                     format_cpu(self.cpu_percent),
-                    Some(win_locale::tr_format!("{} 个逻辑处理器", self.logical_processors)),
+                    Some(win_locale::tr_format!(
+                        "{} 个逻辑处理器",
+                        self.logical_processors
+                    )),
                     String::new(),
                     history_vec(&self.cpu_history),
                     100.0,
@@ -1003,7 +1011,10 @@ impl TaskManagerApp {
             ),
             self.metric_row(
                 p,
-                vec![(win_locale::tr("正常运行时间"), format_uptime(cpu.uptime_secs))],
+                vec![(
+                    win_locale::tr("正常运行时间"),
+                    format_uptime(cpu.uptime_secs),
+                )],
                 false,
             ),
         ];
@@ -1071,7 +1082,10 @@ impl TaskManagerApp {
         let left_rows = vec![
             self.metric_row(
                 p,
-                vec![(win_locale::tr("使用中"), format!("{}%", mem.load_percent.min(100)))],
+                vec![(
+                    win_locale::tr("使用中"),
+                    format!("{}%", mem.load_percent.min(100)),
+                )],
                 true,
             ),
             self.metric_row(
@@ -1094,8 +1108,14 @@ impl TaskManagerApp {
                 p,
                 vec![
                     (win_locale::tr("已缓存"), format_bytes(mem.cached_bytes)),
-                    (win_locale::tr("分页缓冲池"), format_bytes(mem.paged_pool_bytes)),
-                    (win_locale::tr("非分页缓冲池"), format_bytes(mem.nonpaged_pool_bytes)),
+                    (
+                        win_locale::tr("分页缓冲池"),
+                        format_bytes(mem.paged_pool_bytes),
+                    ),
+                    (
+                        win_locale::tr("非分页缓冲池"),
+                        format_bytes(mem.nonpaged_pool_bytes),
+                    ),
                 ],
                 false,
             ),
@@ -1108,7 +1128,10 @@ impl TaskManagerApp {
                     win_locale::tr("已使用的插槽"),
                     format_memory_slots(mem.slots_used, mem.slots_total),
                 ),
-                (win_locale::tr("外形规格"), format_memory_form_factor(&mem.form_factor)),
+                (
+                    win_locale::tr("外形规格"),
+                    format_memory_form_factor(&mem.form_factor),
+                ),
                 (
                     win_locale::tr("为硬件保留的内存"),
                     format_hardware_reserved(mem.hardware_reserved_bytes),
@@ -1165,12 +1188,22 @@ impl TaskManagerApp {
                         win_locale::tr("平均响应时间"),
                         format!("{:.1} ms", disk.avg_response_ms.max(0.0)),
                     ),
-                    (win_locale::tr("读取速度"), format_rate(disk.read_bytes_per_sec)),
-                    (win_locale::tr("写入速度"), format_rate(disk.write_bytes_per_sec)),
+                    (
+                        win_locale::tr("读取速度"),
+                        format_rate(disk.read_bytes_per_sec),
+                    ),
+                    (
+                        win_locale::tr("写入速度"),
+                        format_rate(disk.write_bytes_per_sec),
+                    ),
                 ],
                 false,
             ),
-            self.metric_row(p, vec![(win_locale::tr("容量"), format_bytes(disk.capacity_bytes))], false),
+            self.metric_row(
+                p,
+                vec![(win_locale::tr("容量"), format_bytes(disk.capacity_bytes))],
+                false,
+            ),
         ];
         let system_disk = if disk.drive_letter.eq_ignore_ascii_case("C:") {
             win_locale::tr("是")
@@ -1185,11 +1218,19 @@ impl TaskManagerApp {
                 (win_locale::tr("盘符"), disk.drive_letter.clone()),
                 (win_locale::tr("磁盘编号"), disk.index.to_string()),
                 (win_locale::tr("容量"), format_bytes(disk.capacity_bytes)),
-                (win_locale::tr("已格式化"), format_bytes(disk.capacity_bytes)),
+                (
+                    win_locale::tr("已格式化"),
+                    format_bytes(disk.capacity_bytes),
+                ),
                 (win_locale::tr("系统磁盘"), system_disk.to_string()),
                 (
                     win_locale::tr("页面文件"),
-                    if disk.page_file { win_locale::tr("是") } else { win_locale::tr("否") }.to_string(),
+                    if disk.page_file {
+                        win_locale::tr("是")
+                    } else {
+                        win_locale::tr("否")
+                    }
+                    .to_string(),
                 ),
             ],
         );
@@ -1238,7 +1279,10 @@ impl TaskManagerApp {
                 true,
                 p.border,
             ),
-            Some(vec![(win_locale::tr("发送"), NET_SEND_COLOR), (win_locale::tr("接收"), NET_RECV_COLOR)]),
+            Some(vec![
+                (win_locale::tr("发送"), NET_SEND_COLOR),
+                (win_locale::tr("接收"), NET_RECV_COLOR),
+            ]),
         );
         let left_rows = vec![
             self.metric_row(
@@ -1254,22 +1298,38 @@ impl TaskManagerApp {
             self.metric_row(
                 p,
                 vec![
-                    (win_locale::tr("发送"), format_net_rate(adapter.send_bytes_per_sec as f64)),
+                    (
+                        win_locale::tr("发送"),
+                        format_net_rate(adapter.send_bytes_per_sec as f64),
+                    ),
                     (
                         win_locale::tr("接收"),
                         format_net_rate(adapter.receive_bytes_per_sec as f64),
                     ),
-                    (win_locale::tr("链接速度"), format_link_speed(adapter.link_speed_bps)),
+                    (
+                        win_locale::tr("链接速度"),
+                        format_link_speed(adapter.link_speed_bps),
+                    ),
                 ],
                 false,
             ),
-            self.metric_row(p, vec![(win_locale::tr("连接类型"), win_sysinfo::perf::localize_adapter_kind(&adapter.kind))], false),
+            self.metric_row(
+                p,
+                vec![(
+                    win_locale::tr("连接类型"),
+                    win_sysinfo::perf::localize_adapter_kind(&adapter.kind),
+                )],
+                false,
+            ),
         ];
         let specs = self.spec_rows(
             p,
             vec![
                 (win_locale::tr("适配器名称"), adapter.description.clone()),
-                (win_locale::tr("连接类型"), win_sysinfo::perf::localize_adapter_kind(&adapter.kind)),
+                (
+                    win_locale::tr("连接类型"),
+                    win_sysinfo::perf::localize_adapter_kind(&adapter.kind),
+                ),
                 (
                     win_locale::tr("IPv4 地址"),
                     if adapter.ipv4.is_empty() {
@@ -1286,7 +1346,10 @@ impl TaskManagerApp {
                         adapter.ipv6.clone()
                     },
                 ),
-                (win_locale::tr("链接速度"), format_link_speed(adapter.link_speed_bps)),
+                (
+                    win_locale::tr("链接速度"),
+                    format_link_speed(adapter.link_speed_bps),
+                ),
                 (win_locale::tr("状态"), win_locale::tr("已连接").to_string()),
             ],
         );
@@ -1387,15 +1450,24 @@ impl TaskManagerApp {
             self.metric_row(
                 p,
                 vec![
-                    (win_locale::tr("专用 GPU 内存"), format_bytes(gpu.dedicated_used_bytes)),
-                    (win_locale::tr("共享 GPU 内存"), format_bytes(gpu.shared_used_bytes)),
+                    (
+                        win_locale::tr("专用 GPU 内存"),
+                        format_bytes(gpu.dedicated_used_bytes),
+                    ),
+                    (
+                        win_locale::tr("共享 GPU 内存"),
+                        format_bytes(gpu.shared_used_bytes),
+                    ),
                     (win_locale::tr("GPU 内存使用量"), format_bytes(total_used)),
                 ],
                 false,
             ),
             self.metric_row(
                 p,
-                vec![(win_locale::tr("专用 GPU 内存总量"), format_bytes(gpu.dedicated_total_bytes))],
+                vec![(
+                    win_locale::tr("专用 GPU 内存总量"),
+                    format_bytes(gpu.dedicated_total_bytes),
+                )],
                 false,
             ),
         ];

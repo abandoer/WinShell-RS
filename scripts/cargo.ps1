@@ -3,6 +3,14 @@
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 
+# Unit tests assert the source-language (Simplified Chinese) UI strings. Default
+# test runs to that language so they do not depend on the host Windows display
+# language (the English GitHub runner previously failed 59 localized tests).
+# An explicit WIN_SHELL_LANG still overrides for localization checks.
+if ($args.Count -gt 0 -and $args[0] -eq 'test' -and [string]::IsNullOrEmpty($env:WIN_SHELL_LANG)) {
+    $env:WIN_SHELL_LANG = 'zh-CN'
+}
+
 # The workspace uses the Rust 1.100.1 GNU toolchain (see rust-toolchain.toml and the
 # per-directory rustup override). `rustc --print sysroot` resolves the active
 # toolchain honouring both.

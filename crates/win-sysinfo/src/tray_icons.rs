@@ -51,8 +51,8 @@ use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW,
-    RegQueryValueExW, RegSetValueExW, REG_BINARY, REG_DWORD, REG_SZ, REG_VALUE_TYPE,
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_SET_VALUE, REG_BINARY, REG_DWORD, REG_SZ,
+    REG_VALUE_TYPE, RegCloseKey, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW,
 };
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
@@ -60,15 +60,15 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::Shell::{ExtractIconExW, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
 use windows::Win32::UI::WindowsAndMessaging::{
-    AllowSetForegroundWindow, CreateWindowExW, DI_NORMAL, DefWindowProcW, DeregisterShellHookWindow,
-    DestroyIcon, DestroyWindow, DispatchMessageW, DrawIconEx, FindWindowW,
-    GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowTextW,
-    GetWindowThreadProcessId, HICON, HWND_BROADCAST, IsWindow, MSG, PostMessageW,
-    PostQuitMessage, RegisterClassExW, RegisterShellHookWindow, RegisterWindowMessageW, SM_CXSCREEN,
-    SM_CXSMICON, SM_CYSCREEN, SPI_GETWORKAREA, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOZORDER,
+    AllowSetForegroundWindow, CreateWindowExW, DI_NORMAL, DefWindowProcW,
+    DeregisterShellHookWindow, DestroyIcon, DestroyWindow, DispatchMessageW, DrawIconEx,
+    FindWindowW, GetCursorPos, GetMessageW, GetSystemMetrics, GetWindowTextW,
+    GetWindowThreadProcessId, HICON, HWND_BROADCAST, IsWindow, MSG, PostMessageW, PostQuitMessage,
+    RegisterClassExW, RegisterShellHookWindow, RegisterWindowMessageW, SM_CXSCREEN, SM_CXSMICON,
+    SM_CYSCREEN, SPI_GETWORKAREA, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_NOZORDER,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetWindowPos, SystemParametersInfoW, TranslateMessage,
-    UnregisterClassW, WINDOW_EX_STYLE, WM_CLOSE, WM_COPYDATA, WM_DESTROY,
-    WNDCLASSEXW, WS_OVERLAPPED, WS_POPUP,
+    UnregisterClassW, WINDOW_EX_STYLE, WM_CLOSE, WM_COPYDATA, WM_DESTROY, WNDCLASSEXW,
+    WS_OVERLAPPED, WS_POPUP,
 };
 
 #[link(name = "user32")]
@@ -187,15 +187,31 @@ impl std::fmt::Display for TrayError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             TrayError::AlreadyExists => {
-                write!(f, "{}", win_locale::tr_format!("当前桌面已存在 Shell_TrayWnd（Explorer 正在运行），已跳过托盘协议监听"))
+                write!(
+                    f,
+                    "{}",
+                    win_locale::tr_format!(
+                        "当前桌面已存在 Shell_TrayWnd（Explorer 正在运行），已跳过托盘协议监听"
+                    )
+                )
             }
             TrayError::RegisterClassFailed(code) => {
-                write!(f, "{}", win_locale::tr_format!("注册 Shell_TrayWnd 窗口类失败（错误 {code}）"))
+                write!(
+                    f,
+                    "{}",
+                    win_locale::tr_format!("注册 Shell_TrayWnd 窗口类失败（错误 {code}）")
+                )
             }
             TrayError::CreateWindowFailed(code) => {
-                write!(f, "{}", win_locale::tr_format!("创建 Shell_TrayWnd 消息窗口失败（错误 {code}）"))
+                write!(
+                    f,
+                    "{}",
+                    win_locale::tr_format!("创建 Shell_TrayWnd 消息窗口失败（错误 {code}）")
+                )
             }
-            TrayError::Timeout => write!(f, "{}", win_locale::tr_format!("托盘协议监听线程启动超时")),
+            TrayError::Timeout => {
+                write!(f, "{}", win_locale::tr_format!("托盘协议监听线程启动超时"))
+            }
         }
     }
 }
@@ -785,11 +801,7 @@ fn shared_tray_slot_rects() -> &'static TraySlotRects {
     RECTS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-pub fn register_tray_slot_rect(
-    owner_hwnd: usize,
-    id: u32,
-    rect: (i32, i32, i32, i32),
-) {
+pub fn register_tray_slot_rect(owner_hwnd: usize, id: u32, rect: (i32, i32, i32, i32)) {
     let (l, t, r, b) = rect;
     if r <= l || b <= t {
         return;
@@ -900,13 +912,7 @@ fn taskbar_geometry_slot() -> &'static Mutex<Option<TrayTaskbarGeometry>> {
 /// uses `FindWindow("Shell_TrayWnd")` + `GetWindowRect` as a secondary taskbar
 /// check; keeping the window hidden and positioned at the taskbar strip matches
 /// Explorer without ever covering or stealing input from the real taskbar).
-pub fn register_tray_taskbar_geometry(
-    edge: i32,
-    left: i32,
-    top: i32,
-    right: i32,
-    bottom: i32,
-) {
+pub fn register_tray_taskbar_geometry(edge: i32, left: i32, top: i32, right: i32, bottom: i32) {
     if right <= left || bottom <= top {
         return;
     }
@@ -1063,9 +1069,8 @@ fn resolve_appbar_payload(atom: u16) -> *mut c_void {
     // a shared view owned by the shell mapping machinery, so unloading the
     // module after writing could invalidate it before shell32 consumes it.
     static SHCORE_MODULE: OnceLock<usize> = OnceLock::new();
-    let module = *SHCORE_MODULE.get_or_init(|| {
-        unsafe { LoadLibraryW(w!("shcore.dll").0) as usize }
-    }) as *mut c_void;
+    let module = *SHCORE_MODULE.get_or_init(|| unsafe { LoadLibraryW(w!("shcore.dll").0) as usize })
+        as *mut c_void;
     if module.is_null() {
         return std::ptr::null_mut();
     }
@@ -1267,8 +1272,7 @@ pub fn post_tray_mouse_move(entry: &TrayIconEntry, x: i32, y: i32) -> bool {
     if !unsafe { IsWindow(Some(hwnd)) }.as_bool() {
         return false;
     }
-    let (wparam, lparam) =
-        tray_callback_params(entry.version, entry.id, WM_MOUSEMOVE, x, y);
+    let (wparam, lparam) = tray_callback_params(entry.version, entry.id, WM_MOUSEMOVE, x, y);
     unsafe {
         PostMessageW(
             Some(hwnd),
@@ -1308,20 +1312,14 @@ fn render_icon_bgra_pixels(hicon: HICON, size: u32, fill_bgra: [u8; 4]) -> Optio
         }
         let bmi = dib_bmi(size, size);
         let mut bits: *mut c_void = std::ptr::null_mut();
-        let bmp: HBITMAP = match CreateDIBSection(
-            Some(hdc),
-            &bmi,
-            DIB_RGB_COLORS,
-            &mut bits,
-            None,
-            0,
-        ) {
-            Ok(b) if !b.is_invalid() && !bits.is_null() => b,
-            _ => {
-                let _ = DeleteDC(hdc);
-                return None;
-            }
-        };
+        let bmp: HBITMAP =
+            match CreateDIBSection(Some(hdc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+                Ok(b) if !b.is_invalid() && !bits.is_null() => b,
+                _ => {
+                    let _ = DeleteDC(hdc);
+                    return None;
+                }
+            };
         let old = SelectObject(hdc, HGDIOBJ(bmp.0));
         let pixel_count = (size as usize).saturating_mul(size as usize);
         let bytes = slice::from_raw_parts_mut(bits as *mut u8, pixel_count * 4);
@@ -1488,7 +1486,12 @@ fn guid_string_to_memory_bytes(text: &str) -> Option<[u8; 16]> {
         return None;
     }
     let hex_u32 = |s: &[u8]| -> Option<u32> {
-        Some(((hex_pair(s)? as u32) << 24) | ((hex_pair(&s[2..])? as u32) << 16) | ((hex_pair(&s[4..])? as u32) << 8) | (hex_pair(&s[6..])? as u32))
+        Some(
+            ((hex_pair(s)? as u32) << 24)
+                | ((hex_pair(&s[2..])? as u32) << 16)
+                | ((hex_pair(&s[4..])? as u32) << 8)
+                | (hex_pair(&s[6..])? as u32),
+        )
     };
     let hex_u16 = |s: &[u8]| -> Option<u16> {
         Some(((hex_pair(s)? as u16) << 8) | (hex_pair(&s[2..])? as u16))
@@ -1524,12 +1527,9 @@ fn expand_known_folder_path(raw: &str) -> String {
                 data1: u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
                 data2: u16::from_le_bytes([b[4], b[5]]),
                 data3: u16::from_le_bytes([b[6], b[7]]),
-                data4: [
-                    b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15],
-                ],
+                data4: [b[8], b[9], b[10], b[11], b[12], b[13], b[14], b[15]],
             };
-            if let Ok(pwstr) = unsafe { SHGetKnownFolderPath(&guid, KF_FLAG_DEFAULT, None) }
-            {
+            if let Ok(pwstr) = unsafe { SHGetKnownFolderPath(&guid, KF_FLAG_DEFAULT, None) } {
                 let base = unsafe { pwstr.to_string() }.unwrap_or_default();
                 unsafe { CoTaskMemFree(Some(pwstr.0 as *const c_void)) };
                 if !base.trim().is_empty() {
@@ -1542,7 +1542,9 @@ fn expand_known_folder_path(raw: &str) -> String {
         let base = if lower.contains("6d809377-6af0-444b-8957-a3773f02200e") {
             std::env::var("ProgramFiles").ok()
         } else if lower.contains("1ac14e77-02e7-4e5d-b744-2eb1ae5198b7") {
-            std::env::var("windir").ok().map(|w| format!("{w}\\System32"))
+            std::env::var("windir")
+                .ok()
+                .map(|w| format!("{w}\\System32"))
         } else if lower.contains("f38bf404-1d43-42f2-9305-67de0b28fc23") {
             std::env::var("windir").ok()
         } else {
@@ -1562,7 +1564,9 @@ struct RegistryKeyGuard(HKEY);
 impl Drop for RegistryKeyGuard {
     fn drop(&mut self) {
         if !self.0.is_invalid() {
-            unsafe { let _ = RegCloseKey(self.0); };
+            unsafe {
+                let _ = RegCloseKey(self.0);
+            };
         }
     }
 }
@@ -1603,7 +1607,11 @@ fn reg_value_string(key: HKEY, name: &str) -> Option<String> {
     let slice = &buf[..count];
     let end = slice.iter().position(|&c| c == 0).unwrap_or(slice.len());
     let text = String::from_utf16_lossy(&slice[..end]);
-    if text.trim().is_empty() { None } else { Some(text.trim().to_string()) }
+    if text.trim().is_empty() {
+        None
+    } else {
+        Some(text.trim().to_string())
+    }
 }
 
 fn reg_value_dword(key: HKEY, name: &str) -> Option<u32> {
@@ -1886,7 +1894,10 @@ pub fn set_tray_native_promoted(
 }
 
 fn write_promoted_dword(full_subkey: &str, promoted: bool) -> bool {
-    let sub_w: Vec<u16> = full_subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let sub_w: Vec<u16> = full_subkey
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
     let mut raw = HKEY::default();
     let rc = unsafe {
         RegOpenKeyExW(
@@ -1907,7 +1918,15 @@ fn write_promoted_dword(full_subkey: &str, promoted: bool) -> bool {
         .collect();
     let value: u32 = if promoted { 1 } else { 0 };
     let bytes = unsafe { std::slice::from_raw_parts(&value as *const u32 as *const u8, 4) };
-    let rc = unsafe { RegSetValueExW(guard.0, PCWSTR(name_w.as_ptr()), None, REG_DWORD, Some(bytes)) };
+    let rc = unsafe {
+        RegSetValueExW(
+            guard.0,
+            PCWSTR(name_w.as_ptr()),
+            None,
+            REG_DWORD,
+            Some(bytes),
+        )
+    };
     rc == ERROR_SUCCESS
 }
 
@@ -2021,7 +2040,10 @@ fn enrich_tray_entry_for_event(event: &TrayNotifyEvent) {
         record = lookup_registry_record(guid, &resolved_exe, id);
     }
     let resolved_tip = if need_tip {
-        let initial = record.as_ref().map(|r| r.initial_tip.as_str()).unwrap_or("");
+        let initial = record
+            .as_ref()
+            .map(|r| r.initial_tip.as_str())
+            .unwrap_or("");
         friendly_title_from_parts(&resolved_exe, initial)
     } else {
         String::new()
@@ -2163,7 +2185,10 @@ fn handle_payload(data: &[u8]) -> bool {
         let mut icons = shared_icons().lock().unwrap_or_else(|e| e.into_inner());
         let pruned = prune_stale_icons(&mut icons);
         if pruned > 0 {
-            tray_log(&format!("pruned={pruned} stale tray icons before event={}", event.message));
+            tray_log(&format!(
+                "pruned={pruned} stale tray icons before event={}",
+                event.message
+            ));
         }
         let applied = apply_tray_event(&mut icons, &event, png.clone());
         drop(icons);
@@ -2747,7 +2772,7 @@ mod tests {
     fn icon_handle_to_png_renders_real_pixels_without_white_square() {
         use windows::Win32::Graphics::Gdi::CreateBitmap;
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateIconIndirect, DestroyIcon as UiDestroyIcon, LoadIconW, ICONINFO, IDI_APPLICATION,
+            CreateIconIndirect, DestroyIcon as UiDestroyIcon, ICONINFO, IDI_APPLICATION, LoadIconW,
         };
 
         // Load standard system icon (works for mask/color icons).
@@ -2769,7 +2794,15 @@ mod tests {
             }
         }
         let mask_bits = vec![0u8; (size * size / 8) as usize];
-        let mask_bmp = unsafe { CreateBitmap(size as i32, size as i32, 1, 1, Some(mask_bits.as_ptr() as *const c_void)) };
+        let mask_bmp = unsafe {
+            CreateBitmap(
+                size as i32,
+                size as i32,
+                1,
+                1,
+                Some(mask_bits.as_ptr() as *const c_void),
+            )
+        };
         let info = ICONINFO {
             fIcon: true.into(),
             xHotspot: 0,
@@ -2788,7 +2821,10 @@ mod tests {
         assert_eq!(out.height, size);
         let center = ((size / 2 * size + size / 2) * 4) as usize;
         let px = &frame[center..center + 4];
-        assert!(px[0] > 240 && px[1] < 15 && px[2] < 15 && px[3] == 255, "expected red pixel, got {px:?}");
+        assert!(
+            px[0] > 240 && px[1] < 15 && px[2] < 15 && px[3] == 255,
+            "expected red pixel, got {px:?}"
+        );
 
         unsafe {
             let _ = UiDestroyIcon(hicon);
@@ -2800,15 +2836,27 @@ mod tests {
 
         // exe fallback extracts a real icon too.
         let notepad_png = icon_from_exe_to_png(r"C:\Windows\System32\notepad.exe");
-        assert!(notepad_png.is_some(), "notepad.exe fallback icon must exist");
+        assert!(
+            notepad_png.is_some(),
+            "notepad.exe fallback icon must exist"
+        );
     }
 
     #[test]
     fn guid_bytes_match_windows_guid_memory_layout() {
         let cases = [
-            ("{FBED1924-0F0E-4AE6-87D3-246DCD41EEE1}", "2419edfb0e0fe64a87d3246dcd41eee1"),
-            ("{3DE0B4EB-0B4E-4B01-830B-B505100E9F82}", "ebb4e03d4e0b014b830bb505100e9f82"),
-            ("{B4DC4F1F-85C1-4F15-8B1A-60CF5F1C4B3F}", "1f4fdcb4c185154f8b1a60cf5f1c4b3f"),
+            (
+                "{FBED1924-0F0E-4AE6-87D3-246DCD41EEE1}",
+                "2419edfb0e0fe64a87d3246dcd41eee1",
+            ),
+            (
+                "{3DE0B4EB-0B4E-4B01-830B-B505100E9F82}",
+                "ebb4e03d4e0b014b830bb505100e9f82",
+            ),
+            (
+                "{B4DC4F1F-85C1-4F15-8B1A-60CF5F1C4B3F}",
+                "1f4fdcb4c185154f8b1a60cf5f1c4b3f",
+            ),
         ];
         for (guid_str, expected_hex) in cases {
             let b = guid_string_to_memory_bytes(guid_str).expect("valid guid");
@@ -2852,7 +2900,8 @@ mod tests {
         assert!(unknown_id.is_none());
         // Synthetic / unrecorded non-zero GUID must still fall back to path+UID.
         let unrecorded_guid = Some([0xAB; 16]);
-        let fallback_uid = match_tray_registry_record(&records, unrecorded_guid, huorong_exe, 420).unwrap();
+        let fallback_uid =
+            match_tray_registry_record(&records, unrecorded_guid, huorong_exe, 420).unwrap();
         assert_eq!(fallback_uid.initial_tip, "火绒U盘防护");
 
         let tailscale_guid = guid_string_to_memory_bytes("{FBED1924-0F0E-4AE6-87D3-246DCD41EEE1}");
@@ -2860,7 +2909,10 @@ mod tests {
         assert!(ts.exe_path.ends_with("tailscale-ipn.exe"));
         if std::path::Path::new(&ts.exe_path).exists() {
             let title = friendly_title_from_parts(&ts.exe_path, "");
-            assert!(!title.is_empty() && !title.to_ascii_lowercase().ends_with(".exe"), "got {title}");
+            assert!(
+                !title.is_empty() && !title.to_ascii_lowercase().ends_with(".exe"),
+                "got {title}"
+            );
         }
         assert_eq!(
             first_nonempty_line("火绒安全软件\n版本号：6.0.9.5\n病毒库：2026-05-02"),
@@ -2904,7 +2956,11 @@ mod tests {
         // Child "111": Tailscale-like record with GUID and NO IsPromoted value.
         for (name, guid_opt, is_promoted_init) in [
             ("111", Some(ts_guid_str), None),
-            ("222", Some("{AAAAAAAA-1111-2222-3333-BBBBBBBBBBBB}"), Some(1u32)),
+            (
+                "222",
+                Some("{AAAAAAAA-1111-2222-3333-BBBBBBBBBBBB}"),
+                Some(1u32),
+            ),
         ] {
             let sub = format!("{root}\\{name}");
             let sub_w: Vec<u16> = sub.encode_utf16().chain(std::iter::once(0)).collect();
@@ -2929,9 +2985,8 @@ mod tests {
             let set_str = |k: HKEY, nm: &str, val: &str| {
                 let nm_w: Vec<u16> = nm.encode_utf16().chain(std::iter::once(0)).collect();
                 let v_w: Vec<u16> = val.encode_utf16().chain(std::iter::once(0)).collect();
-                let bytes = unsafe {
-                    std::slice::from_raw_parts(v_w.as_ptr() as *const u8, v_w.len() * 2)
-                };
+                let bytes =
+                    unsafe { std::slice::from_raw_parts(v_w.as_ptr() as *const u8, v_w.len() * 2) };
                 assert_eq!(
                     unsafe { RegSetValueExW(k, PCWSTR(nm_w.as_ptr()), None, REG_SZ, Some(bytes)) },
                     ERROR_SUCCESS
@@ -2940,7 +2995,10 @@ mod tests {
             set_str(g.0, "IconGuid", guid_opt.unwrap());
             set_str(g.0, "ExecutablePath", ts_exe);
             if let Some(p) = is_promoted_init {
-                let nm_w: Vec<u16> = "IsPromoted".encode_utf16().chain(std::iter::once(0)).collect();
+                let nm_w: Vec<u16> = "IsPromoted"
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect();
                 let bytes = unsafe { std::slice::from_raw_parts(&p as *const u32 as *const u8, 4) };
                 assert_eq!(
                     unsafe {
@@ -2965,43 +3023,75 @@ mod tests {
         assert!(write_promoted_dword(&sub222, false));
         let reread = load_notify_icon_records_from_key(&root);
         assert_eq!(
-            match_tray_registry_record(&reread, g2, "", 0).unwrap().promoted,
+            match_tray_registry_record(&reread, g2, "", 0)
+                .unwrap()
+                .promoted,
             Some(0u32)
         );
         assert!(write_promoted_dword(&sub222, true));
         let reread2 = load_notify_icon_records_from_key(&root);
         assert_eq!(
-            match_tray_registry_record(&reread2, g2, "", 0).unwrap().promoted,
+            match_tray_registry_record(&reread2, g2, "", 0)
+                .unwrap()
+                .promoted,
             Some(1u32)
         );
         // Never creates missing subkeys.
         assert!(!write_promoted_dword(&format!("{root}\\999"), true));
 
         let del_w: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
-        unsafe { let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(del_w.as_ptr())); };
+        unsafe {
+            let _ = RegDeleteTreeW(HKEY_CURRENT_USER, PCWSTR(del_w.as_ptr()));
+        };
     }
 
     #[test]
     fn empty_tip_and_owner_does_not_wipe_known_fields() {
         let mut icons = Vec::new();
-        let add = parse_tray_notify(&build_payload(NIM_ADD, 0x77, 5, NIF_TIP, 0x99, "Tailscale", 0)).unwrap();
+        let add = parse_tray_notify(&build_payload(
+            NIM_ADD,
+            0x77,
+            5,
+            NIF_TIP,
+            0x99,
+            "Tailscale",
+            0,
+        ))
+        .unwrap();
         assert!(apply_tray_event(&mut icons, &add, Some(vec![1, 2])));
         icons[0].owner_exe = r"C:\Program Files\Tailscale\tailscale-ipn.exe".to_string();
 
         // Re-ADD with empty szTip (app restart / re-register without tip).
-        let readd = parse_tray_notify(&build_payload(NIM_ADD, 0x77, 5, NIF_ICON, 0x99, "", 0)).unwrap();
+        let readd =
+            parse_tray_notify(&build_payload(NIM_ADD, 0x77, 5, NIF_ICON, 0x99, "", 0)).unwrap();
         assert!(apply_tray_event(&mut icons, &readd, None));
         assert_eq!(icons[0].tip, "Tailscale");
-        assert_eq!(icons[0].owner_exe, r"C:\Program Files\Tailscale\tailscale-ipn.exe");
-        assert!(icons[0].png.is_some(), "png preserved when NIM_ADD has no converted png");
+        assert_eq!(
+            icons[0].owner_exe,
+            r"C:\Program Files\Tailscale\tailscale-ipn.exe"
+        );
+        assert!(
+            icons[0].png.is_some(),
+            "png preserved when NIM_ADD has no converted png"
+        );
 
         // MODIFY NIF_TIP with empty string must not clear the friendly title either.
-        let mod_empty = parse_tray_notify(&build_payload(NIM_MODIFY, 0x77, 5, NIF_TIP, 0, "", 0)).unwrap();
+        let mod_empty =
+            parse_tray_notify(&build_payload(NIM_MODIFY, 0x77, 5, NIF_TIP, 0, "", 0)).unwrap();
         assert!(apply_tray_event(&mut icons, &mod_empty, None));
         assert_eq!(icons[0].tip, "Tailscale");
 
         // Non-empty real tip still updates normally.
-        let mod_real = parse_tray_notify(&build_payload(NIM_MODIFY, 0x77, 5, NIF_TIP, 0, "Tailscale 已连接", 0)).unwrap();
+        let mod_real = parse_tray_notify(&build_payload(
+            NIM_MODIFY,
+            0x77,
+            5,
+            NIF_TIP,
+            0,
+            "Tailscale 已连接",
+            0,
+        ))
+        .unwrap();
         assert!(apply_tray_event(&mut icons, &mod_real, None));
         assert_eq!(icons[0].tip, "Tailscale 已连接");
     }
@@ -3013,16 +3103,34 @@ mod tests {
             return; // Non-standard machine without Explorer tray settings.
         }
         let huorong_exe = r"C:\Program Files\Huorong\Sysdiag\bin\HipsTray.exe";
-        if records.iter().any(|r| r.exe_path.eq_ignore_ascii_case(huorong_exe)) {
+        if records
+            .iter()
+            .any(|r| r.exe_path.eq_ignore_ascii_case(huorong_exe))
+        {
             let rec = match_tray_registry_record(&records, None, huorong_exe, 421)
                 .expect("huorong UID=421 record");
-            assert!(rec.initial_tip.contains("火绒"), "unexpected tip {}", rec.initial_tip);
-            assert!(!expand_known_folder_path(r"{6D809377-6AF0-444B-8957-A3773F02200E}\Tailscale\tailscale-ipn.exe").contains('{'));
+            assert!(
+                rec.initial_tip.contains("火绒"),
+                "unexpected tip {}",
+                rec.initial_tip
+            );
+            assert!(
+                !expand_known_folder_path(
+                    r"{6D809377-6AF0-444B-8957-A3773F02200E}\Tailscale\tailscale-ipn.exe"
+                )
+                .contains('{')
+            );
         }
         let ts_guid = guid_string_to_memory_bytes("{FBED1924-0F0E-4AE6-87D3-246DCD41EEE1}");
         if records.iter().any(|r| r.guid == ts_guid) {
-            let rec = match_tray_registry_record(&records, ts_guid, "", 0).expect("tailscale record");
-            assert!(rec.exe_path.eq_ignore_ascii_case(r"C:\Program Files\Tailscale\tailscale-ipn.exe"), "expanded exe={}", rec.exe_path);
+            let rec =
+                match_tray_registry_record(&records, ts_guid, "", 0).expect("tailscale record");
+            assert!(
+                rec.exe_path
+                    .eq_ignore_ascii_case(r"C:\Program Files\Tailscale\tailscale-ipn.exe"),
+                "expanded exe={}",
+                rec.exe_path
+            );
         }
     }
 
@@ -3674,7 +3782,13 @@ mod tests {
     fn weixin_hicon_zero_alternation_drives_icon_blank_not_attention() {
         let mut icons = Vec::new();
         let add = parse_tray_notify(&build_payload(
-            NIM_ADD, 0x100, 0, NIF_ICON | NIF_TIP, 0x8001, "微信", 0x1234,
+            NIM_ADD,
+            0x100,
+            0,
+            NIF_ICON | NIF_TIP,
+            0x8001,
+            "微信",
+            0x1234,
         ))
         .unwrap();
         assert!(apply_tray_event(&mut icons, &add, Some(vec![1, 2, 3])));
@@ -3692,7 +3806,11 @@ mod tests {
             assert_eq!(icons[0].png.as_deref(), Some(cached_png.as_slice()));
             assert_eq!(icons[0].attention_at_ms, 12345);
 
-            let next_png = if cached_png == vec![1, 2, 3] { vec![4, 5, 6] } else { vec![1, 2, 3] };
+            let next_png = if cached_png == vec![1, 2, 3] {
+                vec![4, 5, 6]
+            } else {
+                vec![1, 2, 3]
+            };
             let show = parse_tray_notify(&build_payload(
                 NIM_MODIFY, 0x100, 0, NIF_ICON, 0x8001, "微信", 0x5678,
             ))
@@ -3736,7 +3854,7 @@ mod tests {
     fn post_tray_mouse_move_packs_v4_and_legacy_params() {
         use windows::Win32::System::LibraryLoader::GetModuleHandleW;
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, RegisterClassW, CS_HREDRAW, CS_VREDRAW, WINDOW_EX_STYLE,
+            CS_HREDRAW, CS_VREDRAW, CreateWindowExW, RegisterClassW, WINDOW_EX_STYLE,
         };
         let hinstance = unsafe { GetModuleHandleW(None) }.unwrap();
         let class_name: Vec<u16> = "WinShellMoveTestWnd\0".encode_utf16().collect();
@@ -3754,15 +3872,22 @@ mod tests {
                 windows::core::PCWSTR(class_name.as_ptr()),
                 windows::core::PCWSTR(class_name.as_ptr()),
                 WS_OVERLAPPED,
-                0, 0, 10, 10,
-                None, None,
+                0,
+                0,
+                10,
+                10,
+                None,
+                None,
                 Some(HINSTANCE(hinstance.0)),
                 None,
             )
         }
         .unwrap();
 
-        MOVE_TEST_RECEIVED.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        MOVE_TEST_RECEIVED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         let v4 = TrayIconEntry {
             version: 4,
             id: 0x42,
@@ -3784,25 +3909,40 @@ mod tests {
             unsafe {
                 let mut msg = MSG::default();
                 while windows::Win32::UI::WindowsAndMessaging::PeekMessageW(
-                    &mut msg, None, 0, 0,
+                    &mut msg,
+                    None,
+                    0,
+                    0,
                     windows::Win32::UI::WindowsAndMessaging::PM_REMOVE,
-                ).as_bool() {
+                )
+                .as_bool()
+                {
                     let _ = DispatchMessageW(&msg);
                 }
             }
-            received = MOVE_TEST_RECEIVED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+            received = MOVE_TEST_RECEIVED
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
             if received.len() >= 2 {
                 break;
             }
             thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(received.len(), 2, "expected v4 + legacy WM_MOUSEMOVE, got {received:?}");
+        assert_eq!(
+            received.len(),
+            2,
+            "expected v4 + legacy WM_MOUSEMOVE, got {received:?}"
+        );
         let (w4, l4) = (received[0].1, received[0].2);
         assert_eq!(w4 & 0xffff, (1500u16 as usize));
         assert_eq!(w4 >> 16, (1040u16 as usize));
         assert_eq!(l4 & 0xffff, WM_MOUSEMOVE as isize);
         assert_eq!((l4 >> 16) & 0xffff, 0x42);
-        assert_eq!((received[1].1, received[1].2), (0x77usize, WM_MOUSEMOVE as isize));
+        assert_eq!(
+            (received[1].1, received[1].2),
+            (0x77usize, WM_MOUSEMOVE as isize)
+        );
 
         // Missing callback or null owner must safely return false.
         let no_cb = TrayIconEntry {
@@ -3812,9 +3952,12 @@ mod tests {
         assert!(!post_tray_mouse_move(&no_cb, 1, 1));
 
         let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::DestroyWindow(hwnd) };
-        let _ = unsafe { windows::Win32::UI::WindowsAndMessaging::UnregisterClassW(
-            windows::core::PCWSTR(class_name.as_ptr()), Some(HINSTANCE(hinstance.0)),
-        ) };
+        let _ = unsafe {
+            windows::Win32::UI::WindowsAndMessaging::UnregisterClassW(
+                windows::core::PCWSTR(class_name.as_ptr()),
+                Some(HINSTANCE(hinstance.0)),
+            )
+        };
     }
 
     #[test]
@@ -3842,9 +3985,18 @@ mod tests {
         assert_eq!(&payload[0..12], &[0xAAu8; 12]);
         assert_eq!(u32::from_le_bytes(payload[12..16].try_into().unwrap()), 3);
         assert_eq!(i32::from_le_bytes(payload[16..20].try_into().unwrap()), 0);
-        assert_eq!(i32::from_le_bytes(payload[20..24].try_into().unwrap()), 1032);
-        assert_eq!(i32::from_le_bytes(payload[24..28].try_into().unwrap()), 1920);
-        assert_eq!(i32::from_le_bytes(payload[28..32].try_into().unwrap()), 1080);
+        assert_eq!(
+            i32::from_le_bytes(payload[20..24].try_into().unwrap()),
+            1032
+        );
+        assert_eq!(
+            i32::from_le_bytes(payload[24..28].try_into().unwrap()),
+            1920
+        );
+        assert_eq!(
+            i32::from_le_bytes(payload[28..32].try_into().unwrap()),
+            1080
+        );
         assert_eq!(&payload[32..40], &[0xAAu8; 8]);
         let mut too_small = [0u8; 31];
         assert!(!write_appbar_get_taskbar_pos(&mut too_small, &geometry));
@@ -3853,7 +4005,9 @@ mod tests {
     #[test]
     fn cached_icon_snapshot_requires_valid_png() {
         assert!(!valid_tray_png_snapshot(b""));
-        assert!(!valid_tray_png_snapshot(b"\x89PNG\r\n\x1a\nnot-a-png-at-all"));
+        assert!(!valid_tray_png_snapshot(
+            b"\x89PNG\r\n\x1a\nnot-a-png-at-all"
+        ));
         // Minimal synthetic PNG marker sequence with signature + IHDR + IEND.
         let mut png = Vec::new();
         png.extend_from_slice(b"\x89PNG\r\n\x1a\n");
@@ -3891,16 +4045,9 @@ mod tests {
         assert!(!icons[0].icon_blank);
         // Even if a later NIM_MODIFY carries NIF_ICON with hIcon = 0, a GUID
         // entry is never blanked out (Tailscale/walk icon-protocol behavior).
-        let mut modify = parse_tray_notify(&build_payload(
-            NIM_MODIFY,
-            0x70,
-            0,
-            NIF_ICON,
-            0x9002,
-            "",
-            0,
-        ))
-        .unwrap();
+        let mut modify =
+            parse_tray_notify(&build_payload(NIM_MODIFY, 0x70, 0, NIF_ICON, 0x9002, "", 0))
+                .unwrap();
         modify.guid = GUID;
         assert!(apply_tray_event(&mut icons, &modify, None));
         assert!(!icons[0].icon_blank);

@@ -21,7 +21,10 @@ use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
-use crate::backup::{BackupSnapshot, LoadBackupError, SavedValue, load_snapshot, save_snapshot};
+use crate::backup::{
+    BackupSnapshot, LoadBackupError, SavedValue, load_snapshot, save_snapshot,
+    validate_shell_snapshot_safety,
+};
 use crate::plan::{
     PlanFeatures, PlanOptions, PlannedValue, build_plan, build_plan_for, is_planned_target,
     plan_warnings_for,
@@ -159,8 +162,29 @@ pub fn default_backup_path(routing: &HiveRouting) -> PathBuf {
     }
 }
 
+/// Default backup resolved for a restore:
+/// - `WIN_SHELL_INSTALL_BACKUP` still overrides everything;
+/// - production prefers the ACL-protected ProgramData copy when present and
+///   falls back to the legacy `%LOCALAPPDATA%` path for pre-migration installs;
+/// - drill restores keep using the isolated drill backup.
+pub fn default_restore_backup_path(routing: &HiveRouting) -> Result<PathBuf, String> {
+    if std::env::var_os("WIN_SHELL_INSTALL_BACKUP").is_some_and(|value| !value.is_empty()) {
+        return Ok(default_backup_path(routing));
+    }
+    match routing {
+        HiveRouting::Production => {
+            crate::protected_backup::resolve_production_restore_backup_path()
+        }
+        HiveRouting::Drill { .. } => Ok(default_backup_path(routing)),
+    }
+}
+
 fn display_name(name: &str) -> &str {
-    if name.is_empty() { win_locale::tr("(默认)") } else { name }
+    if name.is_empty() {
+        win_locale::tr("(默认)")
+    } else {
+        name
+    }
 }
 
 fn effective_location(routing: &HiveRouting, entry: &PlannedValue) -> String {
@@ -179,9 +203,9 @@ fn effective_location(routing: &HiveRouting, entry: &PlannedValue) -> String {
 }
 
 fn block_real_apply<T>() -> Result<T, EngineError> {
-    err(
-        win_locale::tr("真实整壳安装/恢复在本阶段已被安全锁定：请使用演练模式（--drill-root <id>），或加 --dry-run 查看计划。"),
-    )
+    err(win_locale::tr(
+        "真实整壳安装/恢复在本阶段已被安全锁定：请使用演练模式（--drill-root <id>），或加 --dry-run 查看计划。",
+    ))
 }
 
 fn prune_empty_install_parents(routing: &HiveRouting) {
@@ -245,7 +269,9 @@ pub fn install_confirmed_production(
 /// though `Administrators` has FullControl in the ACL.
 fn ifeo_block_hint(subkey: &str, code: u32) -> &'static str {
     if code == 5 && subkey.contains("Image File Execution Options") {
-        win_locale::tr("（检测到 IFEO 写入被拒绝：可能是火绒 HipsDaemon、360 等安全软件的 HIPS 主动防御在拦截 Image File Execution Options 修改。请在安全软件中将本安装器/WinShell 目录加入信任或临时关闭注册表/IFEO 防护后重试；若仅 Shell 接管受阻，也可使用安装器 `--shell-no-ifeo` 跳过 explorer IFEO 的策略接管模式）")
+        win_locale::tr(
+            "（检测到 IFEO 写入被拒绝：可能是火绒 HipsDaemon、360 等安全软件的 HIPS 主动防御在拦截 Image File Execution Options 修改。请在安全软件中将本安装器/WinShell 目录加入信任或临时关闭注册表/IFEO 防护后重试；若仅 Shell 接管受阻，也可使用安装器 `--shell-no-ifeo` 跳过 explorer IFEO 的策略接管模式）",
+        )
     } else {
         ""
     }
@@ -299,7 +325,10 @@ fn install_impl(
                 entry.description
             ));
         }
-        lines.push(win_locale::tr_format!("[计划] 备份文件: {}", backup_path.display()));
+        lines.push(win_locale::tr_format!(
+            "[计划] 备份文件: {}",
+            backup_path.display()
+        ));
         for warning in &warnings {
             lines.push(win_locale::tr_format!("[警告] {warning}"));
         }
@@ -490,10 +519,12 @@ fn restore_impl(
             let name = display_name(&entry.name);
             return err(win_locale::tr_format!(
                 "备份文件损坏：包含不在整壳计划内的目标 {}（{}），未做任何修改。",
-                entry.subkey, name
+                entry.subkey,
+                name
             ));
         }
     }
+    validate_shell_snapshot_safety(&snapshot).map_err(EngineError)?;
 
     if dry_run {
         let mut lines = vec![win_locale::tr_format!(
@@ -515,7 +546,10 @@ fn restore_impl(
                 logical_location(routing, &entry.hive, &entry.subkey, &entry.name)
             ));
         }
-        lines.push(win_locale::tr_format!("[计划] 删除备份文件: {}", backup_path.display()));
+        lines.push(win_locale::tr_format!(
+            "[计划] 删除备份文件: {}",
+            backup_path.display()
+        ));
         return Ok(ApplyOutcome {
             dry_run: true,
             backup_path: backup_path.to_path_buf(),
@@ -553,7 +587,9 @@ fn restore_impl(
                 if !entry.existed {
                     if entry.key_existed {
                         if let Err(code) = base.ensure_key(&entry.subkey) {
-                            failures.push(win_locale::tr_format!("{location} 恢复空键失败（Win32 错误 {code}）"));
+                            failures.push(win_locale::tr_format!(
+                                "{location} 恢复空键失败（Win32 错误 {code}）"
+                            ));
                             continue;
                         }
                     } else {
@@ -570,7 +606,9 @@ fn restore_impl(
                     }
                 ));
             }
-            Err(code) => failures.push(win_locale::tr_format!("{location} 恢复失败（Win32 错误 {code}）")),
+            Err(code) => failures.push(win_locale::tr_format!(
+                "{location} 恢复失败（Win32 错误 {code}）"
+            )),
         }
     }
     if !failures.is_empty() {
@@ -585,7 +623,10 @@ fn restore_impl(
     // The drill container is intentionally left in its restored (prior) state
     // so the drill can inspect it; callers remove it with `cleanup_drill`.
     match std::fs::remove_file(backup_path) {
-        Ok(()) => lines.push(win_locale::tr_format!("{label} 已删除备份文件: {}", backup_path.display())),
+        Ok(()) => lines.push(win_locale::tr_format!(
+            "{label} 已删除备份文件: {}",
+            backup_path.display()
+        )),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             lines.push(win_locale::tr_format!("{label} 备份文件已不存在"));
         }
@@ -631,7 +672,10 @@ pub fn cleanup_drill(routing: &HiveRouting) -> Result<Vec<String>, EngineError> 
             base.prefix
         ))
     })?;
-    Ok(vec![win_locale::tr_format!("[演练] 已清理演练容器 HKCU\\{}", base.prefix)])
+    Ok(vec![win_locale::tr_format!(
+        "[演练] 已清理演练容器 HKCU\\{}",
+        base.prefix
+    )])
 }
 
 /// Read-only status of every planned target plus backup health.
@@ -656,7 +700,9 @@ pub fn status(
         match base.read(&entry.subkey, &entry.name) {
             Ok(Some(value)) => lines.push(format!("{location} = {}", value.display())),
             Ok(None) => lines.push(win_locale::tr_format!("{location} = （未设置）")),
-            Err(code) => lines.push(win_locale::tr_format!("{location} = （读取失败，Win32 错误 {code}）")),
+            Err(code) => lines.push(win_locale::tr_format!(
+                "{location} = （读取失败，Win32 错误 {code}）"
+            )),
         }
     }
     match load_snapshot(backup_path) {
@@ -667,9 +713,15 @@ pub fn status(
             snapshot.existing_count()
         )),
         Err(LoadBackupError::NotFound) => {
-            lines.push(win_locale::tr_format!("备份文件: {}（不存在）", backup_path.display()));
+            lines.push(win_locale::tr_format!(
+                "备份文件: {}（不存在）",
+                backup_path.display()
+            ));
         }
-        Err(error) => lines.push(win_locale::tr_format!("备份文件: {}（{error}）", backup_path.display())),
+        Err(error) => lines.push(win_locale::tr_format!(
+            "备份文件: {}（{error}）",
+            backup_path.display()
+        )),
     }
     for warning in plan_warnings_for(&options, PlanFeatures::all()) {
         lines.push(win_locale::tr_format!("[警告] {warning}"));
@@ -794,12 +846,8 @@ mod tests {
         )
         .unwrap();
         let old_app_path = RegValueData::Sz(r#""C:\old\explorer.exe""#.into());
-        base.write(
-            crate::plan::EXPLORER_APP_PATH_SUBKEY,
-            "",
-            &old_app_path,
-        )
-        .unwrap();
+        base.write(crate::plan::EXPLORER_APP_PATH_SUBKEY, "", &old_app_path)
+            .unwrap();
         let old_this_pc = RegValueData::Sz(r#""C:\old\open.exe" %1"#.into());
         base.write(
             crate::plan::THIS_PC_CLSID_OPEN_COMMAND_SUBKEY,
@@ -841,11 +889,7 @@ mod tests {
             .read(crate::plan::THIS_PC_CLSID_OPEN_COMMAND_SUBKEY, "")
             .unwrap()
             .unwrap();
-        assert!(
-            installed_this_pc
-                .display()
-                .contains("files --this-pc")
-        );
+        assert!(installed_this_pc.display().contains("files --this-pc"));
         let installed_ifeo = base
             .read(
                 r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\explorer.exe",

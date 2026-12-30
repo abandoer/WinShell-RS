@@ -2,7 +2,6 @@
 # the single-file component-selecting installer:
 #   dist\WinShell-Installer.exe        (latest alias)
 #   dist\WinShell-Installer-<version>.exe
-#   dist\WinShell-<version>.exe
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 Set-Location $root
@@ -74,15 +73,12 @@ New-Item -ItemType Directory -Force -Path $dist | Out-Null
 $built = Join-Path $root 'target\release\win-installer.exe'
 $output = Join-Path $dist 'WinShell-Installer.exe'
 $versionedInstaller = Join-Path $dist "WinShell-Installer-$version.exe"
-$versionedPackage = Join-Path $dist "WinShell-$version.exe"
 Copy-Item -LiteralPath $built -Destination $output -Force
 Copy-Item -LiteralPath $built -Destination $versionedInstaller -Force
-Copy-Item -LiteralPath $built -Destination $versionedPackage -Force
 $item = Get-Item -LiteralPath $versionedInstaller
 $hash = (Get-FileHash -LiteralPath $versionedInstaller -Algorithm SHA256).Hash
 Write-Host "Version: $version"
 Write-Host "Installer: $output"
 Write-Host "Versioned installer: $versionedInstaller"
-Write-Host "Versioned package: $versionedPackage"
 Write-Host "Size: $($item.Length) bytes"
 Write-Host "SHA256: $hash"

@@ -447,9 +447,9 @@ fn pick_target_monitor_at(
         return Some(monitor);
     }
     if let Some((x, y)) = cursor
-        && let Some(monitor) = monitors.iter().find(|m| {
-            x >= m.rect.left && x < m.rect.right && y >= m.rect.top && y < m.rect.bottom
-        })
+        && let Some(monitor) = monitors
+            .iter()
+            .find(|m| x >= m.rect.left && x < m.rect.right && y >= m.rect.top && y < m.rect.bottom)
     {
         return Some(monitor);
     }

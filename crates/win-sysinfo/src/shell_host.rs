@@ -16,19 +16,19 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
+use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{EnableWindow, IsWindowEnabled};
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallNextHookEx, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu,
     DestroyWindow, DispatchMessageW, EnumWindows, FindWindowW, GW_OWNER, GWL_EXSTYLE,
     GetClassNameW, GetCursorPos, GetMessageW, GetWindow, GetWindowLongW, GetWindowRect,
-    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HICON, IDI_APPLICATION, IMAGE_ICON, IsIconic,
-    IsWindow, IsWindowVisible, LR_DEFAULTSIZE, LR_SHARED, LoadIconW, LoadImageW, MF_SEPARATOR,
-    MF_STRING, MSLLHOOKSTRUCT, PostMessageW, RegisterClassW, SW_HIDE, SW_MINIMIZE, SW_RESTORE,
-    SW_SHOW, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, SetWindowsHookExW, ShowWindow,
+    GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId, HICON, IDI_APPLICATION,
+    IMAGE_ICON, IsIconic, IsWindow, IsWindowVisible, LR_DEFAULTSIZE, LR_SHARED, LoadIconW,
+    LoadImageW, MF_SEPARATOR, MF_STRING, MSLLHOOKSTRUCT, PostMessageW, RegisterClassW, SW_HIDE,
+    SW_MINIMIZE, SW_RESTORE, SW_SHOW, SWP_ASYNCWINDOWPOS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SWP_NOZORDER, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos, SetWindowsHookExW, ShowWindow,
     ShowWindowAsync, TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, UnhookWindowsHookEx,
     WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOW_EX_STYLE, WINDOW_STYLE, WM_CLOSE, WM_COMMAND, WM_KEYDOWN,
     WM_KEYUP, WM_LBUTTONUP, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW, WS_EX_TOOLWINDOW,
@@ -483,8 +483,7 @@ unsafe extern "system" fn collect_minimizable_window(hwnd: HWND, lparam: LPARAM)
             return BOOL(1);
         }
         if let Some(name) = process_exe_name(pid)
-            && (is_shell_owned_process(&name)
-                || is_internal_shell_window_title(hwnd, &name))
+            && (is_shell_owned_process(&name) || is_internal_shell_window_title(hwnd, &name))
         {
             return BOOL(1);
         }
@@ -1338,7 +1337,9 @@ unsafe fn create_tray_window(register_icon: bool) -> Option<HWND> {
         hIcon: icon,
         ..Default::default()
     };
-    let tip: Vec<u16> = win_locale::tr("win-start 开始菜单").encode_utf16().collect();
+    let tip: Vec<u16> = win_locale::tr("win-start 开始菜单")
+        .encode_utf16()
+        .collect();
     let count = tip.len().min(nid.szTip.len() - 1);
     nid.szTip[..count].copy_from_slice(&tip[..count]);
     let added = unsafe { Shell_NotifyIconW(NIM_ADD, &nid) }.as_bool();

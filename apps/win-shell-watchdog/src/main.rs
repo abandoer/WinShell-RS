@@ -183,13 +183,18 @@ fn parse_args(args: &[String]) -> Result<WdArgs, String> {
         return Err(win_locale::tr("缺少必填参数 --pid <pid>").to_string());
     }
     if parsed.window_sec == 0 {
-        return Err(win_locale::tr("--window-sec 必须大于 0（0 秒窗口会导致无限重启）").to_string());
+        return Err(
+            win_locale::tr("--window-sec 必须大于 0（0 秒窗口会导致无限重启）").to_string(),
+        );
     }
     if let Some(root) = &parsed.drill_root {
         RegistryBase::hkcu_drill(root)
             .map_err(|message| win_locale::tr_format!("--drill-root 非法：{message}"))?;
         if parsed.confirm_production_restore {
-            return Err(win_locale::tr("--confirm-production-restore 不能与 --drill-root 同时使用").to_string());
+            return Err(win_locale::tr(
+                "--confirm-production-restore 不能与 --drill-root 同时使用",
+            )
+            .to_string());
         }
     }
     Ok(parsed)
@@ -226,7 +231,9 @@ fn finish_production_restore(args: &WdArgs, logger: &Logger) -> i32 {
     let explorer = match std::env::var_os("SystemRoot").filter(|value| !value.is_empty()) {
         Some(root) => PathBuf::from(root).join("explorer.exe"),
         None => {
-            logger.log(win_locale::tr("explorer action=launch_failed launched=false error=\"SystemRoot 缺失\""));
+            logger.log(win_locale::tr(
+                "explorer action=launch_failed launched=false error=\"SystemRoot 缺失\"",
+            ));
             return 1;
         }
     };

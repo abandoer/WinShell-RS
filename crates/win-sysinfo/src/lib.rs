@@ -71,7 +71,11 @@ pub fn app_args() -> Vec<String> {
         path.file_name()
             .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case(WIN_SHELL_EXE))
     });
-    if single_exe { app_args_from(args) } else { args }
+    if single_exe {
+        app_args_from(args)
+    } else {
+        args
+    }
 }
 
 #[link(name = "ntdll")]
@@ -149,7 +153,10 @@ pub fn process_args(pid: u32) -> Option<Vec<String>> {
         let command_line = String::from_utf16_lossy(unsafe {
             std::slice::from_raw_parts(info.buffer, (info.length as usize) / 2)
         });
-        let wide: Vec<u16> = command_line.encode_utf16().chain(std::iter::once(0)).collect();
+        let wide: Vec<u16> = command_line
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect();
         let mut argc = 0i32;
         let argv = unsafe { CommandLineToArgvW(PCWSTR(wide.as_ptr()), &mut argc) };
         if argv.is_null() {
@@ -185,10 +192,7 @@ pub fn current_user_shell_policy() -> Option<String> {
         .encode_utf16()
         .chain(std::iter::once(0))
         .collect();
-    let name: Vec<u16> = "Shell"
-        .encode_utf16()
-        .chain(std::iter::once(0))
-        .collect();
+    let name: Vec<u16> = "Shell".encode_utf16().chain(std::iter::once(0)).collect();
     let mut buf = vec![0u16; 512];
     let mut size = (buf.len() * size_of::<u16>()) as u32;
     let rc = unsafe {
@@ -217,9 +221,8 @@ pub fn current_user_shell_policy() -> Option<String> {
 /// example `taskmgr.exe`) from `HKCU\...\App Paths\<exe_name>`.
 pub fn current_user_app_path(exe_name: &str) -> Option<String> {
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
-    let subkey_text = format!(
-        "Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{exe_name}"
-    );
+    let subkey_text =
+        format!("Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\{exe_name}");
     let subkey: Vec<u16> = subkey_text
         .encode_utf16()
         .chain(std::iter::once(0))

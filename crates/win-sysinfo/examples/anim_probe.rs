@@ -6,7 +6,7 @@
 use std::io::Write;
 use std::time::{Duration, Instant};
 
-use windows::core::PCWSTR;
+use win_sysinfo::shell_windows::ScreenRect;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, GetDC, GetPixel, HGDIOBJ,
@@ -15,12 +15,11 @@ use windows::Win32::Graphics::Gdi::{
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetForegroundWindow,
-    GetWindowRect, IsIconic, IsZoomed, PeekMessageW,
-    RegisterClassW, SetForegroundWindow, ShowWindow, TranslateMessage, WNDCLASSW, WM_PAINT,
-    WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE, SW_MAXIMIZE, SW_MINIMIZE, SW_SHOW,
-    PM_REMOVE, MSG,
+    GetWindowRect, IsIconic, IsZoomed, MSG, PM_REMOVE, PeekMessageW, RegisterClassW, SW_MAXIMIZE,
+    SW_MINIMIZE, SW_SHOW, SetForegroundWindow, ShowWindow, TranslateMessage, WM_PAINT, WNDCLASSW,
+    WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
-use win_sysinfo::shell_windows::ScreenRect;
+use windows::core::PCWSTR;
 
 struct Reporter {
     path: String,
@@ -175,11 +174,9 @@ fn main() {
         hwnd
     };
     pump(400);
-    rep.log(format!(
-        "INITIAL {} fg_is_probe={}",
-        state(hwnd),
-        unsafe { GetForegroundWindow() == hwnd }
-    ));
+    rep.log(format!("INITIAL {} fg_is_probe={}", state(hwnd), unsafe {
+        GetForegroundWindow() == hwnd
+    }));
 
     // Phase 1: normal window via taskbar route.
     win_sysinfo::window_anim::remember_window_snapshot(hwnd.0 as isize);

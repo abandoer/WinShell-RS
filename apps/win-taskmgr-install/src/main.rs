@@ -23,15 +23,14 @@ use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
 use windows::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_CREATE_SUB_KEY, KEY_READ, KEY_SET_VALUE,
-    REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RegCloseKey,
-    RegCreateKeyExW, RegDeleteKeyW, RegDeleteValueW, RegOpenKeyExW, RegQueryInfoKeyW,
-    RegQueryValueExW, RegSetValueExW,
+    REG_EXPAND_SZ, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RegCloseKey, RegCreateKeyExW,
+    RegDeleteKeyW, RegDeleteValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW,
+    RegSetValueExW,
 };
 
 const IFEO_SUBKEY: &str =
     r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\taskmgr.exe";
-const APP_PATH_SUBKEY: &str =
-    r"Software\Microsoft\Windows\CurrentVersion\App Paths\taskmgr.exe";
+const APP_PATH_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\App Paths\taskmgr.exe";
 const IFEO_VALUE_NAME: &str = "Debugger";
 const TASKMGR_BACKUP_HEADER_V2: &str = "WINSHELL_TASKMGR_BACKUP_V2";
 
@@ -241,14 +240,8 @@ fn backup_path() -> PathBuf {
 
 #[derive(Debug, PartialEq, Eq)]
 enum Backup {
-    Legacy {
-        existed: bool,
-        debugger: String,
-    },
-    PerUser {
-        existed: bool,
-        app_path: String,
-    },
+    Legacy { existed: bool, debugger: String },
+    PerUser { existed: bool, app_path: String },
 }
 
 fn encode_backup(backup: &Backup) -> String {
@@ -452,10 +445,10 @@ fn files_identical(left: &Path, right: &Path) -> Result<bool, String> {
     if left_meta.len() != right_meta.len() {
         return Ok(false);
     }
-    let left_bytes =
-        std::fs::read(left).map_err(|err| win_locale::tr_format!("读取 {} 失败：{err}", left.display()))?;
-    let right_bytes =
-        std::fs::read(right).map_err(|err| win_locale::tr_format!("读取 {} 失败：{err}", right.display()))?;
+    let left_bytes = std::fs::read(left)
+        .map_err(|err| win_locale::tr_format!("读取 {} 失败：{err}", left.display()))?;
+    let right_bytes = std::fs::read(right)
+        .map_err(|err| win_locale::tr_format!("读取 {} 失败：{err}", right.display()))?;
     Ok(left_bytes == right_bytes)
 }
 
@@ -471,7 +464,10 @@ fn install_launcher_copy(target_exe: &Path) -> Result<PathBuf, String> {
         )
     })?;
     if !source_meta.is_file() {
-        return Err(win_locale::tr_format!("任务管理器入口来源不是普通文件：{}", source.display()));
+        return Err(win_locale::tr_format!(
+            "任务管理器入口来源不是普通文件：{}",
+            source.display()
+        ));
     }
     let dest = launcher_path_for(target_exe);
     match std::fs::metadata(&dest) {
@@ -509,7 +505,10 @@ fn install_launcher_copy(target_exe: &Path) -> Result<PathBuf, String> {
     }
     if let Err(err) = std::fs::rename(&temp, &dest) {
         let _ = std::fs::remove_file(&temp);
-        return Err(win_locale::tr_format!("写入任务管理器入口 {} 失败：{err}", dest.display()));
+        return Err(win_locale::tr_format!(
+            "写入任务管理器入口 {} 失败：{err}",
+            dest.display()
+        ));
     }
     Ok(dest)
 }
@@ -553,67 +552,124 @@ fn cleanup_stale_global_ifeo() -> Result<bool, String> {
 }
 
 fn print_status() {
-    println!("{}", win_locale::tr_format!("按用户 App Paths 注册表路径: HKCU\\{}", APP_PATH_SUBKEY));
+    println!(
+        "{}",
+        win_locale::tr_format!("按用户 App Paths 注册表路径: HKCU\\{}", APP_PATH_SUBKEY)
+    );
     let mut points_to_ours = false;
     match read_sz_from(HKEY_CURRENT_USER, APP_PATH_SUBKEY, "") {
         Ok(Some(value)) => {
             println!("{}", win_locale::tr_format!("当前 App Paths: {}", value));
             points_to_ours = app_path_points_to_launcher(&value);
-            println!("{}", win_locale::tr_format!(
-                "是否指向 win-taskmgr-launcher: {}",
-                if points_to_ours {
-                    win_locale::tr("是")
-                } else {
-                    win_locale::tr("否（可能是其他程序）")
-                }
-            ));
+            println!(
+                "{}",
+                win_locale::tr_format!(
+                    "是否指向 win-taskmgr-launcher: {}",
+                    if points_to_ours {
+                        win_locale::tr("是")
+                    } else {
+                        win_locale::tr("否（可能是其他程序）")
+                    }
+                )
+            );
         }
-        Ok(None) => println!("{}", win_locale::tr_format!("当前 App Paths: （未设置，taskmgr.exe 使用系统默认）")),
-        Err(code) => println!("{}", win_locale::tr_format!("读取 App Paths 失败: Win32 错误 {}", code)),
+        Ok(None) => println!(
+            "{}",
+            win_locale::tr_format!("当前 App Paths: （未设置，taskmgr.exe 使用系统默认）")
+        ),
+        Err(code) => println!(
+            "{}",
+            win_locale::tr_format!("读取 App Paths 失败: Win32 错误 {}", code)
+        ),
     }
-    println!("{}", win_locale::tr_format!("旧版全机 IFEO 注册表路径: HKLM\\{}", IFEO_SUBKEY));
+    println!(
+        "{}",
+        win_locale::tr_format!("旧版全机 IFEO 注册表路径: HKLM\\{}", IFEO_SUBKEY)
+    );
     match read_sz_from(HKEY_LOCAL_MACHINE, IFEO_SUBKEY, IFEO_VALUE_NAME) {
         Ok(Some(value)) => {
             println!("{}", win_locale::tr_format!("当前旧版 Debugger: {}", value));
             if debugger_points_to_taskmgr(&value) {
-                println!("{}", win_locale::tr_format!("警告：仍存在指向 WinShell 的旧版全机 IFEO，运行 install/uninstall 可清理。"));
+                println!(
+                    "{}",
+                    win_locale::tr_format!(
+                        "警告：仍存在指向 WinShell 的旧版全机 IFEO，运行 install/uninstall 可清理。"
+                    )
+                );
             }
         }
-        Ok(None) => println!("{}", win_locale::tr_format!("当前旧版 Debugger: （未设置）")),
-        Err(13) => println!("{}", win_locale::tr_format!("当前旧版 Debugger: （非字符串值，已忽略）")),
-        Err(code) => println!("{}", win_locale::tr_format!("读取旧版 Debugger 失败: Win32 错误 {}", code)),
+        Ok(None) => println!(
+            "{}",
+            win_locale::tr_format!("当前旧版 Debugger: （未设置）")
+        ),
+        Err(13) => println!(
+            "{}",
+            win_locale::tr_format!("当前旧版 Debugger: （非字符串值，已忽略）")
+        ),
+        Err(code) => println!(
+            "{}",
+            win_locale::tr_format!("读取旧版 Debugger 失败: Win32 错误 {}", code)
+        ),
     }
     let backup = backup_path();
     match read_backup_state(&backup) {
         Ok(Some(Backup::PerUser { existed, app_path })) if existed => {
-            println!("{}", win_locale::tr_format!("备份文件: {}（原 App Paths = {}）", backup.display(), app_path));
+            println!(
+                "{}",
+                win_locale::tr_format!(
+                    "备份文件: {}（原 App Paths = {}）",
+                    backup.display(),
+                    app_path
+                )
+            );
         }
         Ok(Some(Backup::PerUser { .. })) => {
-            println!("{}", win_locale::tr_format!("备份文件: {}（原状态：未设置 App Paths）", backup.display()));
+            println!(
+                "{}",
+                win_locale::tr_format!(
+                    "备份文件: {}（原状态：未设置 App Paths）",
+                    backup.display()
+                )
+            );
         }
         Ok(Some(Backup::Legacy { existed, debugger })) if existed => {
-            println!("{}", win_locale::tr_format!(
-                "备份文件: {}（旧版 IFEO 备份，原 Debugger = {}）",
-                backup.display(),
-                debugger
-            ));
+            println!(
+                "{}",
+                win_locale::tr_format!(
+                    "备份文件: {}（旧版 IFEO 备份，原 Debugger = {}）",
+                    backup.display(),
+                    debugger
+                )
+            );
         }
         Ok(Some(Backup::Legacy { .. })) => {
-            println!("{}", win_locale::tr_format!(
-                "备份文件: {}（旧版 IFEO 备份，原状态：未设置 Debugger）",
-                backup.display()
-            ));
+            println!(
+                "{}",
+                win_locale::tr_format!(
+                    "备份文件: {}（旧版 IFEO 备份，原状态：未设置 Debugger）",
+                    backup.display()
+                )
+            );
         }
         Ok(None) => {
-            println!("{}", win_locale::tr_format!("备份文件: {}（不存在）", backup.display()));
+            println!(
+                "{}",
+                win_locale::tr_format!("备份文件: {}（不存在）", backup.display())
+            );
             if points_to_ours {
-                println!("{}", win_locale::tr_format!(
-                    "警告：当前 App Paths 指向 win-taskmgr-launcher，但原始备份不存在；uninstall 将拒绝自动删除无法确认来源的值。"
-                ));
+                println!(
+                    "{}",
+                    win_locale::tr_format!(
+                        "警告：当前 App Paths 指向 win-taskmgr-launcher，但原始备份不存在；uninstall 将拒绝自动删除无法确认来源的值。"
+                    )
+                );
             }
         }
         Err(message) => {
-            println!("{}", win_locale::tr_format!("备份文件: {}（不可用：{}）", backup.display(), message));
+            println!(
+                "{}",
+                win_locale::tr_format!("备份文件: {}（不可用：{}）", backup.display(), message)
+            );
         }
     }
     let target = default_target_exe();
@@ -621,22 +677,34 @@ fn print_status() {
         .parent()
         .unwrap_or_else(|| Path::new("."))
         .join("win-shell-launcher.exe");
-    println!("{}", win_locale::tr_format!(
-        "默认目标 exe: {}（{}），launcher: {}（{}）",
-        target.display(),
-        if target.exists() { win_locale::tr("存在") } else { win_locale::tr("不存在") },
-        launcher_source.display(),
-        if launcher_source.exists() {
-            win_locale::tr("存在")
-        } else {
-            win_locale::tr("不存在")
-        }
-    ));
+    println!(
+        "{}",
+        win_locale::tr_format!(
+            "默认目标 exe: {}（{}），launcher: {}（{}）",
+            target.display(),
+            if target.exists() {
+                win_locale::tr("存在")
+            } else {
+                win_locale::tr("不存在")
+            },
+            launcher_source.display(),
+            if launcher_source.exists() {
+                win_locale::tr("存在")
+            } else {
+                win_locale::tr("不存在")
+            }
+        )
+    );
 }
 
 fn print_admin_hint(code: u32) {
     if code == 5 {
-        println!("{}", win_locale::tr_format!("错误 5（拒绝访问）：请以管理员身份运行本工具（右键 → 以管理员身份运行）。"));
+        println!(
+            "{}",
+            win_locale::tr_format!(
+                "错误 5（拒绝访问）：请以管理员身份运行本工具（右键 → 以管理员身份运行）。"
+            )
+        );
     } else {
         println!("{}", win_locale::tr_format!("失败：Win32 错误 {}", code));
     }
@@ -669,12 +737,7 @@ fn print_op_error(err: &OpError) {
 /// Generic per-user install routine (generic over registry root so tests can
 /// exercise it against a throwaway HKCU key). Never overwrites an existing
 /// backup and rolls the new backup/launcher back if writing App Paths fails.
-fn do_install(
-    root: HKEY,
-    subkey: &str,
-    target_exe: &Path,
-    backup: &Path,
-) -> Result<(), OpError> {
+fn do_install(root: HKEY, subkey: &str, target_exe: &Path, backup: &Path) -> Result<(), OpError> {
     ensure_backup_absent(backup)?;
     ensure_writable_key(root, subkey).map_err(OpError::win32)?;
     let previous = match read_sz_from(root, subkey, "") {
@@ -746,11 +809,7 @@ fn do_install(
 /// Generic per-user uninstall routine. A corrupted backup, or a missing backup
 /// with App Paths pointing to a third-party program, aborts without changing
 /// the registry or deleting the backup file.
-fn do_uninstall_per_user(
-    root: HKEY,
-    subkey: &str,
-    backup: &Path,
-) -> Result<String, OpError> {
+fn do_uninstall_per_user(root: HKEY, subkey: &str, backup: &Path) -> Result<String, OpError> {
     let saved = match read_backup_state(backup).map_err(OpError::Refused)? {
         Some(Backup::PerUser { existed, app_path }) => Some((existed, app_path)),
         Some(Backup::Legacy { .. }) => {
@@ -775,10 +834,10 @@ fn do_uninstall_per_user(
         match current.as_deref() {
             None => {
                 delete_if_empty(root, subkey);
-                return Ok(
-                    win_locale::tr("未找到备份文件，当前也未设置 App Paths；无需恢复，taskmgr.exe 保持系统默认。")
-                        .to_string(),
-                );
+                return Ok(win_locale::tr(
+                    "未找到备份文件，当前也未设置 App Paths；无需恢复，taskmgr.exe 保持系统默认。",
+                )
+                .to_string());
             }
             Some(value) if app_path_points_to_launcher(value) => {
                 delete_value_from(root, subkey, "").map_err(OpError::win32)?;
@@ -859,31 +918,55 @@ fn install(exe_arg: Option<String>) -> i32 {
         .map(PathBuf::from)
         .unwrap_or_else(default_target_exe);
     if !target.exists() {
-        println!("{}", win_locale::tr_format!("目标 win-shell.exe 不存在: {}", target.display()));
+        println!(
+            "{}",
+            win_locale::tr_format!("目标 win-shell.exe 不存在: {}", target.display())
+        );
         return 1;
     }
     if !target.is_file() {
-        println!("{}", win_locale::tr_format!("目标不是可执行文件: {}", target.display()));
+        println!(
+            "{}",
+            win_locale::tr_format!("目标不是可执行文件: {}", target.display())
+        );
         return 1;
     }
     let target = std::fs::canonicalize(&target).unwrap_or(target);
     if let Err(message) = cleanup_stale_global_ifeo() {
-        println!("{}", win_locale::tr_format!("{}；请以管理员身份运行本工具清理旧版全机 IFEO 后重试。", message));
+        println!(
+            "{}",
+            win_locale::tr_format!(
+                "{}；请以管理员身份运行本工具清理旧版全机 IFEO 后重试。",
+                message
+            )
+        );
         return 1;
     }
     let backup = backup_path();
     match do_install(HKEY_CURRENT_USER, APP_PATH_SUBKEY, &target, &backup) {
         Ok(()) => {
-            println!("{}", win_locale::tr_format!("已保存原状态备份: {}", backup.display()));
-            println!("{}", win_locale::tr_format!(
-                "已设置按用户 App Paths = {}",
-                launcher_path_for(&target).display()
-            ));
-            println!("{}", win_locale::tr_format!(
-                "现在当前用户通过开始菜单、运行或 ShellExecute 打开 taskmgr.exe 将启动 {} taskmgr。",
-                target.display()
-            ));
-            println!("{}", win_locale::tr_format!("恢复默认：运行 `win-taskmgr-install uninstall`。"));
+            println!(
+                "{}",
+                win_locale::tr_format!("已保存原状态备份: {}", backup.display())
+            );
+            println!(
+                "{}",
+                win_locale::tr_format!(
+                    "已设置按用户 App Paths = {}",
+                    launcher_path_for(&target).display()
+                )
+            );
+            println!(
+                "{}",
+                win_locale::tr_format!(
+                    "现在当前用户通过开始菜单、运行或 ShellExecute 打开 taskmgr.exe 将启动 {} taskmgr。",
+                    target.display()
+                )
+            );
+            println!(
+                "{}",
+                win_locale::tr_format!("恢复默认：运行 `win-taskmgr-install uninstall`。")
+            );
             0
         }
         Err(err) => {
@@ -901,13 +984,8 @@ fn uninstall() -> i32 {
             1
         }
         Ok(Some(Backup::Legacy { existed, debugger })) => {
-            match do_uninstall_legacy(
-                HKEY_LOCAL_MACHINE,
-                IFEO_SUBKEY,
-                &backup,
-                existed,
-                &debugger,
-            ) {
+            match do_uninstall_legacy(HKEY_LOCAL_MACHINE, IFEO_SUBKEY, &backup, existed, &debugger)
+            {
                 Ok(message) => {
                     println!("{}", message);
                     0
@@ -923,7 +1001,13 @@ fn uninstall() -> i32 {
                 Ok(message) => {
                     println!("{}", message);
                     if let Err(err) = cleanup_stale_global_ifeo() {
-                        println!("{}", win_locale::tr_format!("提示：{}；请以管理员身份重试清理旧版全机 IFEO。", err));
+                        println!(
+                            "{}",
+                            win_locale::tr_format!(
+                                "提示：{}；请以管理员身份重试清理旧版全机 IFEO。",
+                                err
+                            )
+                        );
                         return 1;
                     }
                     0
@@ -947,7 +1031,13 @@ fn uninstall() -> i32 {
                     Ok(message) => {
                         println!("{}", message);
                         if let Err(err) = cleanup_stale_global_ifeo() {
-                            println!("{}", win_locale::tr_format!("提示：{}；请以管理员身份重试清理旧版全机 IFEO。", err));
+                            println!(
+                                "{}",
+                                win_locale::tr_format!(
+                                    "提示：{}；请以管理员身份重试清理旧版全机 IFEO。",
+                                    err
+                                )
+                            );
                             return 1;
                         }
                         0
@@ -962,23 +1052,25 @@ fn uninstall() -> i32 {
                 // no-backup legacy cleanup path for pre-0.3.6 installs.
                 match read_sz_from(HKEY_LOCAL_MACHINE, IFEO_SUBKEY, IFEO_VALUE_NAME) {
                     Ok(None) => {
-                        println!("{}", win_locale::tr_format!(
-                            "未找到备份文件，当前也未设置 App Paths / 旧版 Debugger；无需恢复，taskmgr.exe 保持系统默认。"
-                        ));
+                        println!(
+                            "{}",
+                            win_locale::tr_format!(
+                                "未找到备份文件，当前也未设置 App Paths / 旧版 Debugger；无需恢复，taskmgr.exe 保持系统默认。"
+                            )
+                        );
                         0
                     }
                     Ok(Some(value)) if debugger_points_to_taskmgr(&value) => {
-                        match delete_value_from(
-                            HKEY_LOCAL_MACHINE,
-                            IFEO_SUBKEY,
-                            IFEO_VALUE_NAME,
-                        ) {
+                        match delete_value_from(HKEY_LOCAL_MACHINE, IFEO_SUBKEY, IFEO_VALUE_NAME) {
                             Ok(_) => {
                                 delete_if_empty(HKEY_LOCAL_MACHINE, IFEO_SUBKEY);
-                                println!("{}", win_locale::tr_format!(
-                                    "未找到备份文件；当前旧版 Debugger 指向 WinShell（{}），已删除该接管值。",
-                                    value
-                                ));
+                                println!(
+                                    "{}",
+                                    win_locale::tr_format!(
+                                        "未找到备份文件；当前旧版 Debugger 指向 WinShell（{}），已删除该接管值。",
+                                        value
+                                    )
+                                );
                                 0
                             }
                             Err(code) => {
@@ -988,14 +1080,22 @@ fn uninstall() -> i32 {
                         }
                     }
                     Ok(Some(value)) => {
-                        println!("{}", win_locale::tr_format!(
-                            "未找到备份文件，且当前旧版 Debugger 指向其他程序（{}）；为避免误删第三方调试器设置，已中止，注册表和备份均未修改。",
-                            value
-                        ));
+                        println!(
+                            "{}",
+                            win_locale::tr_format!(
+                                "未找到备份文件，且当前旧版 Debugger 指向其他程序（{}）；为避免误删第三方调试器设置，已中止，注册表和备份均未修改。",
+                                value
+                            )
+                        );
                         1
                     }
                     Err(13) => {
-                        println!("{}", win_locale::tr_format!("未找到备份文件；旧版 Debugger 不是字符串值，已忽略。"));
+                        println!(
+                            "{}",
+                            win_locale::tr_format!(
+                                "未找到备份文件；旧版 Debugger 不是字符串值，已忽略。"
+                            )
+                        );
                         0
                     }
                     Err(code) => {
@@ -1059,33 +1159,48 @@ mod tests {
             existed: false,
             app_path: String::new(),
         };
-        assert_eq!(parse_backup(&encode_backup(&absent)), Some(Backup::PerUser {
-            existed: false,
-            app_path: String::new()
-        }));
+        assert_eq!(
+            parse_backup(&encode_backup(&absent)),
+            Some(Backup::PerUser {
+                existed: false,
+                app_path: String::new()
+            })
+        );
         let legacy = Backup::Legacy {
             existed: true,
             debugger: r#""C:\Old\debugger.exe" --flag"#.to_string(),
         };
-        assert_eq!(parse_backup(&encode_backup(&legacy)), Some(Backup::Legacy {
-            existed: true,
-            debugger: r#""C:\Old\debugger.exe" --flag"#.to_string()
-        }));
+        assert_eq!(
+            parse_backup(&encode_backup(&legacy)),
+            Some(Backup::Legacy {
+                existed: true,
+                debugger: r#""C:\Old\debugger.exe" --flag"#.to_string()
+            })
+        );
         let legacy_absent = Backup::Legacy {
             existed: false,
             debugger: String::new(),
         };
-        assert_eq!(parse_backup(&encode_backup(&legacy_absent)), Some(Backup::Legacy {
-            existed: false,
-            debugger: String::new()
-        }));
+        assert_eq!(
+            parse_backup(&encode_backup(&legacy_absent)),
+            Some(Backup::Legacy {
+                existed: false,
+                debugger: String::new()
+            })
+        );
         // Corrupted backups must be rejected rather than treated as "not existed".
         assert_eq!(parse_backup("garbage"), None);
         assert_eq!(parse_backup("debugger_existed=2\ndebugger=\n"), None);
-        assert_eq!(parse_backup("debugger_existed=0\ndebugger=unexpected\n"), None);
+        assert_eq!(
+            parse_backup("debugger_existed=0\ndebugger=unexpected\n"),
+            None
+        );
         assert_eq!(parse_backup("debugger_existed=1\n"), None);
         assert_eq!(parse_backup("debugger_existed=1\ndebugger=\n"), None);
-        assert_eq!(parse_backup("debugger_existed=1\ndebugger=x\nextra=1\n"), None);
+        assert_eq!(
+            parse_backup("debugger_existed=1\ndebugger=x\nextra=1\n"),
+            None
+        );
         assert_eq!(
             parse_backup("WINSHELL_TASKMGR_BACKUP_V2\napp_path_existed=0\napp_path=x\n"),
             None
@@ -1104,7 +1219,11 @@ mod tests {
     #[test]
     fn registry_round_trip_under_hkcu_test_key() {
         let subkey = format!(r"Software\win-shell-rs-selftest-{}", std::process::id());
-        assert!(read_sz_from(HKEY_CURRENT_USER, &subkey, "").unwrap().is_none());
+        assert!(
+            read_sz_from(HKEY_CURRENT_USER, &subkey, "")
+                .unwrap()
+                .is_none()
+        );
         write_sz_to(
             HKEY_CURRENT_USER,
             &subkey,
@@ -1127,7 +1246,11 @@ mod tests {
         );
         assert_eq!(delete_value_from(HKEY_CURRENT_USER, &subkey, ""), Ok(true));
         assert_eq!(delete_value_from(HKEY_CURRENT_USER, &subkey, ""), Ok(false));
-        assert!(read_sz_from(HKEY_CURRENT_USER, &subkey, "").unwrap().is_none());
+        assert!(
+            read_sz_from(HKEY_CURRENT_USER, &subkey, "")
+                .unwrap()
+                .is_none()
+        );
 
         // Sibling values must keep the key alive: RegDeleteKeyW alone would
         // remove the whole key and any other values stored there.
@@ -1162,7 +1285,10 @@ mod tests {
                 &mut reopened,
             )
         };
-        assert_eq!(rc, ERROR_SUCCESS, "key with sibling value must not be deleted");
+        assert_eq!(
+            rc, ERROR_SUCCESS,
+            "key with sibling value must not be deleted"
+        );
         let key = RegKey(reopened);
         let path_name = wide("Path");
         assert_eq!(
@@ -1293,10 +1419,7 @@ mod tests {
             Some(launcher_quoted.as_str())
         );
         assert!(launcher_alias.is_file());
-        assert_eq!(
-            std::fs::read(&launcher_alias).unwrap(),
-            b"fake-launcher"
-        );
+        assert_eq!(std::fs::read(&launcher_alias).unwrap(), b"fake-launcher");
         assert_eq!(
             read_backup_state(&env.backup).unwrap(),
             Some(Backup::PerUser {
@@ -1429,8 +1552,7 @@ mod tests {
                 .as_deref(),
             Some(own.as_str())
         );
-        let message =
-            do_uninstall_per_user(HKEY_CURRENT_USER, &env.subkey, &env.backup).unwrap();
+        let message = do_uninstall_per_user(HKEY_CURRENT_USER, &env.subkey, &env.backup).unwrap();
         assert!(message.contains("已删除该接管值"), "{message}");
         assert!(
             read_sz_from(HKEY_CURRENT_USER, &env.subkey, "")

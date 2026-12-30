@@ -246,7 +246,10 @@ impl TaskManagerApp {
             table.refresh(cx);
             cx.notify();
         });
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(win_locale::t("搜索名称或 PID", "Search name or PID")));
+        let search = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(win_locale::t("搜索名称或 PID", "Search name or PID"))
+        });
         let new_task_open = initial_new_task.is_some();
         let new_task = cx.new(|cx| {
             let mut state = InputState::new(window, cx)
@@ -643,7 +646,8 @@ impl TaskManagerApp {
         {
             self.pending_kill = None;
             self.action_message = Some(ActionMessage {
-                text: win_locale::tr_format!("无法结束受系统保护的进程 {} (PID {})", name, pids[0]).into(),
+                text: win_locale::tr_format!("无法结束受系统保护的进程 {} (PID {})", name, pids[0])
+                    .into(),
                 is_error: true,
             });
             self.schedule_message_auto_clear(cx);
@@ -693,12 +697,14 @@ impl TaskManagerApp {
             }
         } else if total > 1 {
             ActionMessage {
-                text: win_locale::tr_format!("已结束 “{}” 的 {} 个进程", pending.name, total).into(),
+                text: win_locale::tr_format!("已结束 “{}” 的 {} 个进程", pending.name, total)
+                    .into(),
                 is_error: false,
             }
         } else {
             ActionMessage {
-                text: win_locale::tr_format!("已结束 {} (PID {})", pending.name, pending.pids[0]).into(),
+                text: win_locale::tr_format!("已结束 {} (PID {})", pending.name, pending.pids[0])
+                    .into(),
                 is_error: false,
             }
         });
@@ -732,12 +738,18 @@ impl TaskManagerApp {
                 }
             }
         }
-        let action = if enable { win_locale::tr("开启") } else { win_locale::tr("关闭") };
+        let action = if enable {
+            win_locale::tr("开启")
+        } else {
+            win_locale::tr("关闭")
+        };
         self.action_message = Some(match first_error {
             Some((pid, code)) if ok == 0 => ActionMessage {
                 text: win_locale::tr_format!(
                     "无法{}效率模式 (PID {})：错误 {}（可能需要管理员身份，或进程受保护）",
-                    action, pid, code
+                    action,
+                    pid,
+                    code
                 )
                 .into(),
                 is_error: true,
@@ -745,14 +757,23 @@ impl TaskManagerApp {
             Some((pid, code)) => ActionMessage {
                 text: win_locale::tr_format!(
                     "已为 {} 个进程{}效率模式，PID {} 失败：错误 {}",
-                    ok, action, pid, code
+                    ok,
+                    action,
+                    pid,
+                    code
                 )
                 .into(),
                 is_error: true,
             },
             None => ActionMessage {
                 text: if pids.len() > 1 {
-                    win_locale::tr_format!("已为 “{}” 的 {} 个进程{}效率模式", pids.len(), ok, action).into()
+                    win_locale::tr_format!(
+                        "已为 “{}” 的 {} 个进程{}效率模式",
+                        pids.len(),
+                        ok,
+                        action
+                    )
+                    .into()
                 } else {
                     win_locale::tr_format!("已{}效率模式 (PID {})", action, pids[0]).into()
                 },
@@ -814,7 +835,8 @@ impl TaskManagerApp {
             Page::Processes | Page::Details => {
                 win_locale::tr_format!(
                     "{} 个进程 · {} 个线程",
-                    self.process_count, self.thread_count
+                    self.process_count,
+                    self.thread_count
                 )
             }
             Page::Performance => {
@@ -913,9 +935,12 @@ impl TaskManagerApp {
                             .child(win_locale::tr("任")),
                     )
                     .child(
-                        h_flex()
-                            .items_center()
-                            .child(div().text_base().font_semibold().child(win_locale::t("任务管理器", "Task Manager"))),
+                        h_flex().items_center().child(
+                            div()
+                                .text_base()
+                                .font_semibold()
+                                .child(win_locale::t("任务管理器", "Task Manager")),
+                        ),
                     ),
             );
 
@@ -1120,7 +1145,8 @@ impl TaskManagerApp {
                 win_locale::tr("详细信息"),
                 win_locale::tr_format!(
                     "显示 {} / {} 个 · 点击列头任意位置排序，右键打开菜单",
-                    filtered, total
+                    filtered,
+                    total
                 ),
                 has_selection,
                 false,
@@ -1293,7 +1319,12 @@ impl TaskManagerApp {
                     .items_center()
                     .border_b_1()
                     .border_color(p.border)
-                    .child(div().text_sm().font_semibold().child(win_locale::tr("启动应用")))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .child(win_locale::tr("启动应用")),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -1446,12 +1477,14 @@ impl TaskManagerApp {
                                     let path_for_props = menu_path.clone();
                                     menu = menu
                                         .item(PopupMenuItem::separator())
-                                        .item(PopupMenuItem::new(win_locale::tr("打开文件所在位置")).on_click(
-                                            move |_, _, _cx: &mut App| {
-                                                let _ =
-                                                    win_sysinfo::open_file_location(&path_for_open);
-                                            },
-                                        ))
+                                        .item(
+                                            PopupMenuItem::new(win_locale::tr("打开文件所在位置"))
+                                                .on_click(move |_, _, _cx: &mut App| {
+                                                    let _ = win_sysinfo::open_file_location(
+                                                        &path_for_open,
+                                                    );
+                                                }),
+                                        )
                                         .item(PopupMenuItem::new(win_locale::tr("属性")).on_click(
                                             move |_, _, _cx: &mut App| {
                                                 let _ = win_sysinfo::show_properties(
@@ -1513,7 +1546,11 @@ impl TaskManagerApp {
                                     .flex_shrink_0()
                                     .text_xs()
                                     .text_color(rgb(p.text_muted))
-                                    .child(if app.enabled { win_locale::tr("未测量") } else { win_locale::tr("无") }),
+                                    .child(if app.enabled {
+                                        win_locale::tr("未测量")
+                                    } else {
+                                        win_locale::tr("无")
+                                    }),
                             )
                     })),
             )
@@ -1525,7 +1562,11 @@ impl TaskManagerApp {
     // -----------------------------------------------------------------------
 
     fn startup_toggle_label(enabled: bool) -> &'static str {
-        if enabled { win_locale::tr("禁用") } else { win_locale::tr("启用") }
+        if enabled {
+            win_locale::tr("禁用")
+        } else {
+            win_locale::tr("启用")
+        }
     }
 
     fn startup_icon_path(app: &StartupApp) -> String {
@@ -2043,7 +2084,8 @@ impl TaskManagerApp {
                     .iter()
                     .position(|item| item.name == service.name);
                 self.action_message = Some(ActionMessage {
-                    text: win_locale::tr_format!("已{}服务 “{}”", verb, service.display_name).into(),
+                    text: win_locale::tr_format!("已{}服务 “{}”", verb, service.display_name)
+                        .into(),
                     is_error: false,
                 });
             }
@@ -2059,7 +2101,10 @@ impl TaskManagerApp {
                 self.action_message = Some(ActionMessage {
                     text: win_locale::tr_format!(
                         "无法{}服务 “{}”：错误 {}（{}）",
-                        verb, service.display_name, code, detail
+                        verb,
+                        service.display_name,
+                        code,
+                        detail
                     )
                     .into(),
                     is_error: true,
@@ -2095,7 +2140,12 @@ impl TaskManagerApp {
                     .items_center()
                     .border_b_1()
                     .border_color(p.border)
-                    .child(div().text_sm().font_semibold().child(win_locale::tr("服务")))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_semibold()
+                            .child(win_locale::tr("服务")),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -2153,9 +2203,24 @@ impl TaskManagerApp {
                     .border_color(p.border)
                     .text_xs()
                     .text_color(rgb(p.text_muted))
-                    .child(div().w(px(240.)).flex_shrink_0().child(win_locale::tr("显示名称")))
-                    .child(div().w(px(180.)).flex_shrink_0().child(win_locale::tr("服务名称")))
-                    .child(div().w(px(90.)).flex_shrink_0().child(win_locale::tr("状态")))
+                    .child(
+                        div()
+                            .w(px(240.))
+                            .flex_shrink_0()
+                            .child(win_locale::tr("显示名称")),
+                    )
+                    .child(
+                        div()
+                            .w(px(180.))
+                            .flex_shrink_0()
+                            .child(win_locale::tr("服务名称")),
+                    )
+                    .child(
+                        div()
+                            .w(px(90.))
+                            .flex_shrink_0()
+                            .child(win_locale::tr("状态")),
+                    )
                     .child(div().w(px(70.)).flex_shrink_0().text_right().child("PID")),
             )
             .child(
@@ -2167,7 +2232,9 @@ impl TaskManagerApp {
                     .when(self.services.is_empty(), |d| {
                         d.child(div().p_6().text_sm().text_color(rgb(p.text_muted)).child(
                             match self.services_error {
-                                Some(code) => win_locale::tr_format!("无法读取系统服务（错误 {}）", code),
+                                Some(code) => {
+                                    win_locale::tr_format!("无法读取系统服务（错误 {}）", code)
+                                }
                                 None => win_locale::tr("没有可显示的服务。").to_string(),
                             },
                         ))
@@ -2272,13 +2339,31 @@ impl TaskManagerApp {
             ),
         ];
         let behavior_rows = vec![
-            (win_locale::tr("结束任务确认"), win_locale::tr("开启（支持整组应用）").to_string()),
-            (win_locale::tr("默认排序"), win_locale::tr("内存占用从高到低").to_string()),
-            (win_locale::tr("进程分组"), win_locale::tr("按应用合并进程").to_string()),
-            (win_locale::tr("应用历史记录"), win_locale::tr("保存在本机").to_string()),
-            (win_locale::tr("全局热键"), win_locale::tr("Ctrl+Shift+Esc 打开任务管理器").to_string()),
+            (
+                win_locale::tr("结束任务确认"),
+                win_locale::tr("开启（支持整组应用）").to_string(),
+            ),
+            (
+                win_locale::tr("默认排序"),
+                win_locale::tr("内存占用从高到低").to_string(),
+            ),
+            (
+                win_locale::tr("进程分组"),
+                win_locale::tr("按应用合并进程").to_string(),
+            ),
+            (
+                win_locale::tr("应用历史记录"),
+                win_locale::tr("保存在本机").to_string(),
+            ),
+            (
+                win_locale::tr("全局热键"),
+                win_locale::tr("Ctrl+Shift+Esc 打开任务管理器").to_string(),
+            ),
         ];
-        let about_rows = vec![(win_locale::tr("版本"), env!("CARGO_PKG_VERSION").to_string())];
+        let about_rows = vec![(
+            win_locale::tr("版本"),
+            env!("CARGO_PKG_VERSION").to_string(),
+        )];
 
         v_flex()
             .id("settings-scroll")
@@ -2462,9 +2547,9 @@ impl TaskManagerApp {
             .border_b_1()
             .border_color(p.border)
             .child(div().text_sm().text_color(rgb(p.warning)).child("⚠"))
-            .child(div().flex_1().min_w_0().text_sm().child(
-                win_locale::tr("要删除所有应用使用历史记录吗？累计的 CPU 时间与磁盘 I/O 将清零，此操作无法撤销。"),
-            ))
+            .child(div().flex_1().min_w_0().text_sm().child(win_locale::tr(
+                "要删除所有应用使用历史记录吗？累计的 CPU 时间与磁盘 I/O 将清零，此操作无法撤销。",
+            )))
             .child(
                 Button::new("cancel-delete-history")
                     .compact()
@@ -2582,11 +2667,15 @@ impl TaskManagerApp {
                                 });
                             this.action_message = Some(match result {
                                 Ok(()) => ActionMessage {
-                                    text: win_locale::tr("已请求管理员权限，授权后将重新打开任务管理器").into(),
+                                    text: win_locale::tr(
+                                        "已请求管理员权限，授权后将重新打开任务管理器",
+                                    )
+                                    .into(),
                                     is_error: false,
                                 },
                                 Err(code) => ActionMessage {
-                                    text: win_locale::tr_format!("无法请求管理员权限：错误 {code}").into(),
+                                    text: win_locale::tr_format!("无法请求管理员权限：错误 {code}")
+                                        .into(),
                                     is_error: true,
                                 },
                             });
@@ -2619,7 +2708,12 @@ impl TaskManagerApp {
             .bg(bar_bg)
             .border_b_1()
             .border_color(p.border)
-            .child(div().text_sm().text_color(rgb(p.accent)).child(win_locale::tr("新建任务")))
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(rgb(p.accent))
+                    .child(win_locale::tr("新建任务")),
+            )
             .child(
                 div().flex_1().min_w_0().child(
                     Input::new(&self.new_task)
@@ -2744,11 +2838,21 @@ impl TaskManagerApp {
 
 pub fn run() {
     let startup_args: Vec<String> = win_sysinfo::app_args();
-    if startup_args.iter().skip(1).any(|arg| arg == "--help" || arg == "-h") {
-        println!("{}", win_locale::tr_format!("win-shell.exe taskmgr — 任务管理器"));
-        println!("{}", win_locale::tr_format!(
-            "用法: win-shell.exe taskmgr [--page processes|performance|app-history|startup|users|details|services|settings] [--new-task <命令>]"
-        ));
+    if startup_args
+        .iter()
+        .skip(1)
+        .any(|arg| arg == "--help" || arg == "-h")
+    {
+        println!(
+            "{}",
+            win_locale::tr_format!("win-shell.exe taskmgr — 任务管理器")
+        );
+        println!(
+            "{}",
+            win_locale::tr_format!(
+                "用法: win-shell.exe taskmgr [--page processes|performance|app-history|startup|users|details|services|settings] [--new-task <命令>]"
+            )
+        );
         return;
     }
     // Single-instance Task Manager: a second launch (e.g. Ctrl+Shift+Esc via

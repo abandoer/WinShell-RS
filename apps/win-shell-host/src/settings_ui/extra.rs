@@ -741,7 +741,11 @@ pub(super) fn read_sharing_state() -> SharingState {
         .unwrap_or(false);
     state.detail = win_locale::tr_format!(
         "服务器服务 (LanmanServer)：{}",
-        if server { win_locale::tr("正在运行") } else { win_locale::tr("已停止") }
+        if server {
+            win_locale::tr("正在运行")
+        } else {
+            win_locale::tr("已停止")
+        }
     );
     state
 }

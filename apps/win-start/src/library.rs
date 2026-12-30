@@ -271,7 +271,11 @@ fn is_internal_shell_target(target: &Path) -> bool {
         .is_some_and(|name| {
             matches!(
                 name.to_ascii_lowercase().as_str(),
-                "win-shell.exe" | "win-files.exe" | "win-taskmgr.exe" | "win-start.exe" | "win-shell-host.exe"
+                "win-shell.exe"
+                    | "win-files.exe"
+                    | "win-taskmgr.exe"
+                    | "win-start.exe"
+                    | "win-shell-host.exe"
             )
         })
 }

@@ -107,7 +107,9 @@ pub fn set_radio_enabled(kind: RadioKindId, enabled: bool) -> Result<bool, Strin
         let change = radio.SetStateAsync(target).map_err(|err| err.to_string())?;
         let access = change.join().map_err(|err| err.to_string())?;
         if access != windows::Devices::Radios::RadioAccessStatus::Allowed {
-            return Err(win_locale::tr_format!("系统拒绝切换无线设备状态：{access:?}"));
+            return Err(win_locale::tr_format!(
+                "系统拒绝切换无线设备状态：{access:?}"
+            ));
         }
     }
     if !found {

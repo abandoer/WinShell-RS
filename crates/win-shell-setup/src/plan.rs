@@ -177,7 +177,9 @@ pub fn build_plan_for(options: &PlanOptions, features: PlanFeatures) -> Vec<Plan
                 subkey: shell_key.clone(),
                 name: String::new(),
                 data: RegValueData::Sz(FOLDER_VERB_KEY.to_string()),
-                description: win_locale::tr_format!("{class} 文件夹默认打开动词切换为 {FOLDER_VERB_KEY}"),
+                description: win_locale::tr_format!(
+                    "{class} 文件夹默认打开动词切换为 {FOLDER_VERB_KEY}"
+                ),
             });
             let verb_key = format!(r"{shell_key}\{FOLDER_VERB_KEY}");
             plan.push(PlannedValue {
@@ -192,7 +194,9 @@ pub fn build_plan_for(options: &PlanOptions, features: PlanFeatures) -> Vec<Plan
                 subkey: format!(r"{verb_key}\command"),
                 name: String::new(),
                 data: RegValueData::Sz(format!("{files} files --path \"%1\"")),
-                description: win_locale::tr_format!("{class} 文件夹打开路由到 win-shell files --path"),
+                description: win_locale::tr_format!(
+                    "{class} 文件夹打开路由到 win-shell files --path"
+                ),
             });
         }
 
@@ -210,7 +214,8 @@ pub fn build_plan_for(options: &PlanOptions, features: PlanFeatures) -> Vec<Plan
             subkey: format!(r"{background_verb}\command"),
             name: String::new(),
             data: RegValueData::Sz(format!("{files} files --path \"%V\"")),
-            description: win_locale::tr("文件夹空白处右键打开路由到 win-shell files --path").to_string(),
+            description: win_locale::tr("文件夹空白处右键打开路由到 win-shell files --path")
+                .to_string(),
         });
     }
 
@@ -222,7 +227,10 @@ pub fn build_plan_for(options: &PlanOptions, features: PlanFeatures) -> Vec<Plan
             subkey: r"Software\Microsoft\Windows\CurrentVersion\Policies\System".to_string(),
             name: "Shell".to_string(),
             data: RegValueData::Sz(host.clone()),
-            description: win_locale::tr("当前用户登录 Shell 切换为 win-shell.exe（默认 host 模式）").to_string(),
+            description: win_locale::tr(
+                "当前用户登录 Shell 切换为 win-shell.exe（默认 host 模式）",
+            )
+            .to_string(),
         });
 
         if features.explorer_routing {
@@ -262,8 +270,7 @@ pub fn build_plan_for(options: &PlanOptions, features: PlanFeatures) -> Vec<Plan
 /// Machine-wide shell entries written by 0.3.3/0.3.4 only. Backups made by
 /// those versions still carry them; restore must accept the entries to put the
 /// original values back (see [`is_planned_target`]).
-const LEGACY_WINLOGON_SHELL_SUBKEY: &str =
-    r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
+const LEGACY_WINLOGON_SHELL_SUBKEY: &str = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
 const LEGACY_EXPLORER_IFEO_SUBKEY: &str =
     r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\explorer.exe";
 
@@ -311,7 +318,10 @@ pub fn plan_warnings_for(options: &PlanOptions, features: PlanFeatures) -> Vec<S
     for name in names {
         let path = options.exe_dir.join(name);
         if !path.is_file() {
-            warnings.push(win_locale::tr_format!("缺少目标可执行文件：{}", path.display()));
+            warnings.push(win_locale::tr_format!(
+                "缺少目标可执行文件：{}",
+                path.display()
+            ));
         }
     }
     warnings
@@ -418,10 +428,12 @@ mod tests {
                 && entry.data == host)
         );
         assert!(
-            shell.iter().any(|entry| entry.subkey == EXPLORER_APP_PATH_SUBKEY
-                && entry.hive == Hive::Hkcu
-                && entry.name.is_empty()
-                && entry.data == launcher)
+            shell
+                .iter()
+                .any(|entry| entry.subkey == EXPLORER_APP_PATH_SUBKEY
+                    && entry.hive == Hive::Hkcu
+                    && entry.name.is_empty()
+                    && entry.data == launcher)
         );
         assert!(
             shell
@@ -432,15 +444,13 @@ mod tests {
                             r#""C:\WinShell\win-shell.exe" files --this-pc"#.to_string()
                         ))
         );
-        assert!(
-            shell
-                .iter()
-                .any(|entry| entry.subkey == RECYCLE_BIN_CLSID_OPEN_COMMAND_SUBKEY
-                    && entry.data
-                        == RegValueData::Sz(
-                            r#""C:\WinShell\win-shell.exe" files --recycle-bin"#.to_string()
-                        ))
-        );
+        assert!(shell.iter().any(
+            |entry| entry.subkey == RECYCLE_BIN_CLSID_OPEN_COMMAND_SUBKEY
+                && entry.data
+                    == RegValueData::Sz(
+                        r#""C:\WinShell\win-shell.exe" files --recycle-bin"#.to_string()
+                    )
+        ));
         assert!(shell.iter().all(|entry| entry.hive == Hive::Hkcu));
 
         let policy_shell = build_plan_for(&options, PlanFeatures::shell_policy_only());
@@ -465,8 +475,7 @@ mod tests {
     fn machine_wide_legacy_entries_are_no_longer_planned_but_stay_restorable() {
         let plan = build_plan(&PlanOptions::new(r"C:\WinShell"));
         let winlogon = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
-        let explorer_ifeo =
-            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\explorer.exe";
+        let explorer_ifeo = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\explorer.exe";
         assert!(
             !plan
                 .iter()
@@ -501,7 +510,11 @@ mod tests {
         let warnings = plan_warnings(&options);
         assert_eq!(warnings.len(), 2);
         assert!(warnings[0].contains("win-shell.exe"));
-        assert!(warnings.iter().any(|line| line.contains("win-shell-launcher.exe")));
+        assert!(
+            warnings
+                .iter()
+                .any(|line| line.contains("win-shell-launcher.exe"))
+        );
         // File-manager-only takeover must not demand shell/launcher files.
         let files_only = plan_warnings_for(&options, PlanFeatures::file_manager_only());
         assert_eq!(files_only.len(), 1);

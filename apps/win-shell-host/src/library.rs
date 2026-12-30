@@ -222,7 +222,8 @@ where
         }
         let parsing = virtual_desktop_parsing_name(item.clsid);
         let fallback = if item.clsid == CLSID_USER_FILES {
-            std::env::var("USERNAME").unwrap_or_else(|_| win_locale::tr(item.fallback_name).to_string())
+            std::env::var("USERNAME")
+                .unwrap_or_else(|_| win_locale::tr(item.fallback_name).to_string())
         } else {
             win_locale::tr(item.fallback_name).to_string()
         };
@@ -1054,7 +1055,10 @@ pub fn is_internal_shell_tray_entry(entry: &win_sysinfo::tray_icons::TrayIconEnt
     // `owner_exe` could not be resolved: the standalone Start host's icon tip.
     exe.is_empty()
         && (entry.tip.trim().starts_with("win-start 开始菜单")
-            || entry.tip.trim().starts_with(win_locale::tr("win-start 开始菜单")))
+            || entry
+                .tip
+                .trim()
+                .starts_with(win_locale::tr("win-start 开始菜单")))
 }
 
 /// Filters and stably sorts tray icons for either the taskbar area
@@ -1235,8 +1239,8 @@ mod tests {
             0x44,
             0,
             Some([
-                0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa,
-                0xaa, 0xaa, 0xaa,
+                0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa,
+                0xaa, 0xaa,
             ]),
             "C:\\definitely-missing-tray-app.exe",
         );

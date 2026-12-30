@@ -34,11 +34,11 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HWND_NOTOPMOST, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, IsZoomed, MF_SEPARATOR,
     MF_STRING, PostMessageW, SM_CXSCREEN, SM_CYSCREEN, SPI_GETWORKAREA, SW_HIDE, SW_MINIMIZE,
     SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER,
-    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SwitchToThisWindow, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
-    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, SystemParametersInfoW,
-    TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOWPOS, WM_CLOSE, WM_NCDESTROY, WM_NULL,
-    WM_WINDOWPOSCHANGING, WNDPROC, WS_CAPTION, WS_CHILD, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
+    SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+    SetForegroundWindow, SetWindowLongPtrW, SetWindowPos, ShowWindowAsync, SwitchToThisWindow,
+    SystemParametersInfoW, TPM_NONOTIFY, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOWPOS, WM_CLOSE,
+    WM_NCDESTROY, WM_NULL, WM_WINDOWPOSCHANGING, WNDPROC, WS_CAPTION, WS_CHILD, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -1369,7 +1369,9 @@ pub fn end_task_for_window(hwnd: isize) -> Result<String, String> {
             pid,
         )
     }
-    .map_err(|err| win_locale::tr_format!("无法打开目标应用进程（错误 {}）", err.code().0 as u32))?;
+    .map_err(|err| {
+        win_locale::tr_format!("无法打开目标应用进程（错误 {}）", err.code().0 as u32)
+    })?;
     let mut buffer = vec![0u16; 32768];
     let mut size = buffer.len() as u32;
     let query = unsafe {
@@ -1396,7 +1398,9 @@ pub fn end_task_for_window(hwnd: isize) -> Result<String, String> {
             .any(|protected| image_name.eq_ignore_ascii_case(protected))
     {
         let _ = unsafe { windows::Win32::Foundation::CloseHandle(process) };
-        return Err(win_locale::tr_format!("为保护系统，不允许结束 {image_name}"));
+        return Err(win_locale::tr_format!(
+            "为保护系统，不允许结束 {image_name}"
+        ));
     }
     let terminated = unsafe { TerminateProcess(process, 1) };
     if let Err(err) = terminated {
@@ -1409,7 +1413,9 @@ pub fn end_task_for_window(hwnd: isize) -> Result<String, String> {
     let wait = unsafe { WaitForSingleObject(process, 2000) };
     let _ = unsafe { windows::Win32::Foundation::CloseHandle(process) };
     if wait != WAIT_OBJECT_0 {
-        return Err(win_locale::tr_format!("已请求结束 {image_name}，但进程未在 2 秒内退出"));
+        return Err(win_locale::tr_format!(
+            "已请求结束 {image_name}，但进程未在 2 秒内退出"
+        ));
     }
     Ok(image_name)
 }

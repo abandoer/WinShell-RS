@@ -714,7 +714,9 @@ pub fn export_shelf_item(
     move_file: bool,
 ) -> Result<PathBuf, String> {
     let source = Path::new(&item.path);
-    let name = source.file_name().ok_or_else(|| win_locale::tr("无效路径").to_string())?;
+    let name = source
+        .file_name()
+        .ok_or_else(|| win_locale::tr("无效路径").to_string())?;
     fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
     let mut dest = dest_dir.join(name);
     let mut index = 1u32;

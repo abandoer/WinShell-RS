@@ -273,11 +273,7 @@ impl SettingsPage {
             | Self::Accessibility
             | Self::Privacy
             | Self::Update => vec![(None, self.title())],
-            Self::About
-            | Self::Display
-            | Self::Sound
-            | Self::Storage
-            | Self::PowerBattery => {
+            Self::About | Self::Display | Self::Sound | Self::Storage | Self::PowerBattery => {
                 vec![(Some(parent), parent.title()), (None, self.title())]
             }
             Self::DisplayAdvanced => vec![
@@ -288,7 +284,9 @@ impl SettingsPage {
             Self::Taskbar | Self::Background => {
                 vec![(Some(parent), parent.title()), (None, self.title())]
             }
-            Self::NetworkSharing | Self::NetworkAdvanced | Self::Firewall
+            Self::NetworkSharing
+            | Self::NetworkAdvanced
+            | Self::Firewall
             | Self::InternetOptions => {
                 vec![(Some(parent), parent.title()), (None, self.title())]
             }
@@ -1043,7 +1041,8 @@ impl HardwareSnapshot {
         let cpu_key = windows::core::w!("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0");
         let cpu_name =
             reg_sz(cpu_key, windows::core::w!("ProcessorNameString")).unwrap_or_else(|| {
-                std::env::var("PROCESSOR_IDENTIFIER").unwrap_or_else(|_| win_locale::tr("未知处理器").into())
+                std::env::var("PROCESSOR_IDENTIFIER")
+                    .unwrap_or_else(|_| win_locale::tr("未知处理器").into())
             });
         let cpu_base_mhz =
             reg_dword_in(HKEY_LOCAL_MACHINE, cpu_key, windows::core::w!("~MHz")).unwrap_or(0);
@@ -1577,7 +1576,9 @@ impl SettingsApp {
         palette: ShellPalette,
         page: SettingsPage,
     ) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(win_locale::t("查找设置", "Find a setting")));
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(win_locale::t("查找设置", "Find a setting"))
+        });
         let _search_sub = cx.subscribe(&search, |this, input, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
                 this.query = input.read(cx).value().to_string();
@@ -1591,7 +1592,8 @@ impl SettingsApp {
             .iter()
             .position(|monitor| monitor.primary)
             .unwrap_or(0);
-        let computer_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| win_locale::tr("此电脑").into());
+        let computer_name =
+            std::env::var("COMPUTERNAME").unwrap_or_else(|_| win_locale::tr("此电脑").into());
         let model_name = {
             let bios = windows::core::w!("HARDWARE\\DESCRIPTION\\System\\BIOS");
             reg_sz(bios, windows::core::w!("SystemProductName"))
@@ -2172,7 +2174,12 @@ impl SettingsApp {
                         .with_size(px(17.0))
                         .text_color(text),
                 )
-                .child(div().text_size(px(12.5)).text_color(text).child(win_locale::t("设置", "Settings")))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(text)
+                        .child(win_locale::t("设置", "Settings")),
+                )
         } else {
             back.px(px(6.0))
                 .child(
@@ -2181,7 +2188,12 @@ impl SettingsApp {
                         .with_size(px(17.0))
                         .text_color(back_muted),
                 )
-                .child(div().text_size(px(12.5)).text_color(muted).child(win_locale::t("设置", "Settings")))
+                .child(
+                    div()
+                        .text_size(px(12.5))
+                        .text_color(muted)
+                        .child(win_locale::t("设置", "Settings")),
+                )
         };
 
         div()
@@ -2315,8 +2327,18 @@ impl SettingsApp {
                     .flex_1()
                     .min_w(px(0.0))
                     .gap(px(2.0))
-                    .child(div().text_size(px(13.5)).text_color(text).child(win_locale::tr(row.title)))
-                    .child(div().text_size(px(11.5)).text_color(muted).child(win_locale::tr(row.desc))),
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .text_color(text)
+                            .child(win_locale::tr(row.title)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .text_color(muted)
+                            .child(win_locale::tr(row.desc)),
+                    ),
             )
             .child(
                 Icon::default()
@@ -2571,7 +2593,8 @@ impl SettingsApp {
             if ghz > 0.0 {
                 win_locale::tr_format!(
                     "{ghz:.2} GHz · {} 核 {} 线程",
-                    self.hardware.cpu_cores, self.hardware.cpu_logical
+                    self.hardware.cpu_cores,
+                    self.hardware.cpu_logical
                 )
             } else {
                 win_locale::tr("处理器").into()
@@ -2581,7 +2604,8 @@ impl SettingsApp {
             let slots = if self.hardware.memory_slots_total > 0 {
                 win_locale::tr_format!(
                     " · {}/{} 插槽",
-                    self.hardware.memory_slots_used, self.hardware.memory_slots_total
+                    self.hardware.memory_slots_used,
+                    self.hardware.memory_slots_total
                 )
             } else {
                 String::new()
@@ -2656,7 +2680,9 @@ impl SettingsApp {
             return div()
                 .text_size(px(12.0))
                 .text_color(self.muted_color())
-                .child(win_locale::tr("未找到系统主题文件，可在“背景”页选择系统壁纸。"))
+                .child(win_locale::tr(
+                    "未找到系统主题文件，可在“背景”页选择系统壁纸。",
+                ))
                 .into_any_element();
         }
         let mut grid = v_flex().w_full().gap(px(8.0));
@@ -2706,11 +2732,13 @@ impl SettingsApp {
                                         ));
                                         if let Err(code) = win_sysinfo::open_path(&click_file) {
                                             settings_log(&format!("theme=apply-failed err={code}"));
-                                            this.status =
-                                                Some(win_locale::tr_format!("无法应用主题（错误 {code}）"));
+                                            this.status = Some(win_locale::tr_format!(
+                                                "无法应用主题（错误 {code}）"
+                                            ));
                                         } else {
-                                            this.status =
-                                                Some(win_locale::tr_format!("正在应用主题：{click_name}"));
+                                            this.status = Some(win_locale::tr_format!(
+                                                "正在应用主题：{click_name}"
+                                            ));
                                             if click_light {
                                                 this.theme_light = true;
                                             }
@@ -2848,8 +2876,8 @@ impl SettingsApp {
                 self.windows.version_line()
             )
         };
-        let wireless_name =
-            std::env::var("WIN_SHELL_NETWORK_SSID").unwrap_or_else(|_| win_locale::tr("网络和 Internet").into());
+        let wireless_name = std::env::var("WIN_SHELL_NETWORK_SSID")
+            .unwrap_or_else(|_| win_locale::tr("网络和 Internet").into());
 
         let hero = h_flex()
             .w_full()
@@ -2885,7 +2913,8 @@ impl SettingsApp {
                             .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
                                 settings_log("home=rename-pc cmd=SystemPropertiesComputerName.exe");
                                 Act::Cmd("SystemPropertiesComputerName.exe").run();
-                                this.status = Some(win_locale::tr("已打开系统属性以重命名这台电脑").into());
+                                this.status =
+                                    Some(win_locale::tr("已打开系统属性以重命名这台电脑").into());
                                 cx.notify();
                             }))
                             .child(win_locale::tr("重命名")),
@@ -3061,7 +3090,11 @@ impl SettingsApp {
             reco_card = reco_card.child(row);
         }
 
-        let current_mode = if self.theme_light { win_locale::tr("浅色") } else { win_locale::tr("深色") };
+        let current_mode = if self.theme_light {
+            win_locale::tr("浅色")
+        } else {
+            win_locale::tr("深色")
+        };
         let color_mode_row = if self.uses_split_theme_modes() {
             // Windows 10 has independent Windows / app color modes; keep both
             // real registry values visible and independently switchable.
@@ -3110,7 +3143,12 @@ impl SettingsApp {
                     v_flex()
                         .flex_1()
                         .gap(px(1.0))
-                        .child(div().text_size(px(13.0)).text_color(text).child(win_locale::tr("选择模式")))
+                        .child(
+                            div()
+                                .text_size(px(13.0))
+                                .text_color(text)
+                                .child(win_locale::tr("选择模式")),
+                        )
                         .child(
                             div()
                                 .text_size(px(11.0))
@@ -3200,7 +3238,10 @@ impl SettingsApp {
         let mut device_rows = v_flex().w_full().gap(px(0.0));
         let specs: [(&'static str, String); 4] = [
             (win_locale::tr("处理器"), self.hardware.cpu_short()),
-            (win_locale::tr("机带 RAM"), format_gib(self.hardware.memory_total)),
+            (
+                win_locale::tr("机带 RAM"),
+                format_gib(self.hardware.memory_total),
+            ),
             (win_locale::tr("图形卡"), self.hardware.primary_gpu()),
             (
                 win_locale::tr("存储"),
@@ -3428,7 +3469,11 @@ impl SettingsApp {
                     .items_center()
                     .text_size(px(12.0))
                     .text_color(text)
-                    .child(if light { win_locale::tr("浅色") } else { win_locale::tr("深色") }),
+                    .child(if light {
+                        win_locale::tr("浅色")
+                    } else {
+                        win_locale::tr("深色")
+                    }),
             )
             .into_any_element()
     }
@@ -3456,7 +3501,11 @@ impl SettingsApp {
         } else {
             win_locale::tr("应用模式")
         };
-        let mode_label = if light { win_locale::tr("浅色") } else { win_locale::tr("深色") };
+        let mode_label = if light {
+            win_locale::tr("浅色")
+        } else {
+            win_locale::tr("深色")
+        };
         settings_log(&format!(
             "toggle=theme-scope value={value_name} mode={} ok={ok}",
             if light { "light" } else { "dark" }
@@ -3486,7 +3535,11 @@ impl SettingsApp {
         ));
         self.status = Some(win_locale::tr_format!(
             "已切换到{}模式",
-            if light { win_locale::tr("浅色") } else { win_locale::tr("深色") }
+            if light {
+                win_locale::tr("浅色")
+            } else {
+                win_locale::tr("深色")
+            }
         ));
         cx.notify();
     }
@@ -3511,7 +3564,9 @@ impl SettingsApp {
             ));
             self.status = Some(win_locale::tr_format!(
                 "强调色已更新为 #{:02X}{:02X}{:02X}",
-                color[0], color[1], color[2]
+                color[0],
+                color[1],
+                color[2]
             ));
         } else {
             settings_log("accent=set error=registry-write-failed");
@@ -3711,7 +3766,9 @@ impl SettingsApp {
         if ok {
             self.storage_cleanup_days = next;
             settings_log(&format!("storage-sense=cleanup-days value={next}"));
-            self.status = Some(win_locale::tr_format!("存储感知将在临时文件超过 {next} 天后清理"));
+            self.status = Some(win_locale::tr_format!(
+                "存储感知将在临时文件超过 {next} 天后清理"
+            ));
         } else {
             settings_log("storage-sense=cleanup-days error=registry-write-failed");
             self.status = Some(win_locale::tr("无法写入存储感知清理计划").into());
@@ -3750,7 +3807,11 @@ impl SettingsApp {
             settings_log(&format!("toggle=show-seconds value={next}"));
             self.status = Some(win_locale::tr_format!(
                 "系统时钟显示秒：{}",
-                if next { win_locale::tr("已开启") } else { win_locale::tr("已关闭") }
+                if next {
+                    win_locale::tr("已开启")
+                } else {
+                    win_locale::tr("已关闭")
+                }
             ));
         } else {
             settings_log("toggle=show-seconds error=registry-write-failed");
@@ -3769,7 +3830,11 @@ impl SettingsApp {
         if ok {
             self.taskbar_align_left = next_left;
             broadcast_setting_change("TraySettings");
-            let label = if next_left { win_locale::tr("左对齐") } else { win_locale::tr("居中") };
+            let label = if next_left {
+                win_locale::tr("左对齐")
+            } else {
+                win_locale::tr("居中")
+            };
             settings_log(&format!("toggle=taskbar-align value={label}"));
             self.status = Some(win_locale::tr_format!("任务栏对齐方式：{label}"));
         } else {
@@ -3818,7 +3883,11 @@ impl SettingsApp {
             settings_log(&format!("toggle=taskbar-taskview visible={next}"));
             self.status = Some(win_locale::tr_format!(
                 "任务视图：{}",
-                if next { win_locale::tr("已开启") } else { win_locale::tr("已关闭") }
+                if next {
+                    win_locale::tr("已开启")
+                } else {
+                    win_locale::tr("已关闭")
+                }
             ));
         } else {
             settings_log("toggle=taskbar-taskview error=registry-write-failed");
@@ -3866,7 +3935,11 @@ impl SettingsApp {
             settings_log(&format!("toggle=taskbar-flashing visible={next}"));
             self.status = Some(win_locale::tr_format!(
                 "任务栏应用闪烁：{}",
-                if next { win_locale::tr("已开启") } else { win_locale::tr("已关闭") }
+                if next {
+                    win_locale::tr("已开启")
+                } else {
+                    win_locale::tr("已关闭")
+                }
             ));
         } else {
             settings_log("toggle=taskbar-flashing error=registry-write-failed");
@@ -3888,7 +3961,11 @@ impl SettingsApp {
             settings_log(&format!("toggle=taskbar-show-desktop visible={next}"));
             self.status = Some(win_locale::tr_format!(
                 "单击任务栏角显示桌面：{}",
-                if next { win_locale::tr("已开启") } else { win_locale::tr("已关闭") }
+                if next {
+                    win_locale::tr("已开启")
+                } else {
+                    win_locale::tr("已关闭")
+                }
             ));
         } else {
             settings_log("toggle=taskbar-show-desktop error=registry-write-failed");
@@ -4030,7 +4107,11 @@ impl SettingsApp {
             settings_log(&format!("toggle=taskbar-badges visible={next}"));
             self.status = Some(win_locale::tr_format!(
                 "任务栏应用徽章：{}",
-                if next { win_locale::tr("已开启") } else { win_locale::tr("已关闭") }
+                if next {
+                    win_locale::tr("已开启")
+                } else {
+                    win_locale::tr("已关闭")
+                }
             ));
         } else {
             settings_log("toggle=taskbar-badges error=registry-write-failed");
@@ -4052,7 +4133,11 @@ impl SettingsApp {
             settings_log(&format!("toggle=taskbar-all-monitors enabled={next}"));
             self.status = Some(win_locale::tr_format!(
                 "在所有显示器上显示任务栏：{}",
-                if next { win_locale::tr("已开启") } else { win_locale::tr("已关闭") }
+                if next {
+                    win_locale::tr("已开启")
+                } else {
+                    win_locale::tr("已关闭")
+                }
             ));
         } else {
             settings_log("toggle=taskbar-all-monitors error=registry-write-failed");
@@ -4076,7 +4161,10 @@ impl SettingsApp {
                 next.registry_value(),
                 next.label()
             ));
-            self.status = Some(win_locale::tr_format!("多个显示器上的任务栏应用：{}", next.label()));
+            self.status = Some(win_locale::tr_format!(
+                "多个显示器上的任务栏应用：{}",
+                next.label()
+            ));
         } else {
             settings_log("cycle=multi-monitor-taskbar-apps error=registry-write-failed");
             self.status = Some(win_locale::tr("无法写入多显示器任务栏应用设置").into());
@@ -4099,7 +4187,10 @@ impl SettingsApp {
                 next.label(),
                 next.registry_value()
             ));
-            self.status = Some(win_locale::tr_format!("显示更小的应用图标：{}", next.label()));
+            self.status = Some(win_locale::tr_format!(
+                "显示更小的应用图标：{}",
+                next.label()
+            ));
         } else {
             settings_log("cycle=taskbar-icon-size error=registry-write-failed");
             self.status = Some(win_locale::tr("无法写入任务栏图标大小设置").into());
@@ -4120,7 +4211,11 @@ impl SettingsApp {
             settings_log(&format!("toggle=game-mode value={next}"));
             self.status = Some(win_locale::tr_format!(
                 "游戏模式：{}",
-                if next { win_locale::tr("已开启") } else { win_locale::tr("已关闭") }
+                if next {
+                    win_locale::tr("已开启")
+                } else {
+                    win_locale::tr("已关闭")
+                }
             ));
         } else {
             settings_log("toggle=game-mode error=registry-write-failed");
@@ -4147,7 +4242,11 @@ impl SettingsApp {
                 self.status = Some(win_locale::tr_format!(
                     "{}已{}",
                     kind.label(),
-                    if on { win_locale::tr("开启") } else { win_locale::tr("关闭") }
+                    if on {
+                        win_locale::tr("开启")
+                    } else {
+                        win_locale::tr("关闭")
+                    }
                 ));
             }
             Err(err) => {
@@ -4532,7 +4631,10 @@ impl SettingsApp {
             (win_locale::tr("设备 ID"), windows.machine_guid.clone()),
             (win_locale::tr("产品 ID"), windows.product_id.clone()),
             (win_locale::tr("系统类型"), arch_label.to_string()),
-            (win_locale::tr("笔和触控"), win_locale::tr("没有笔或触控输入").to_string()),
+            (
+                win_locale::tr("笔和触控"),
+                win_locale::tr("没有笔或触控输入").to_string(),
+            ),
         ];
         for (label, value) in device_lines {
             device_info = device_info.child(self.info_line(label, value));
@@ -4618,7 +4720,8 @@ impl SettingsApp {
                             .hover(move |style| style.bg(card_hover))
                             .on_click(cx.listener(|this, _: &ClickEvent, _window, cx| {
                                 Act::Cmd("SystemPropertiesComputerName.exe").run();
-                                this.status = Some(win_locale::tr("已打开系统属性以重命名这台电脑").into());
+                                this.status =
+                                    Some(win_locale::tr("已打开系统属性以重命名这台电脑").into());
                                 cx.notify();
                             }))
                             .text_size(px(12.0))
@@ -4820,7 +4923,9 @@ impl SettingsApp {
                 div()
                     .text_size(px(12.5))
                     .text_color(muted)
-                    .child(win_locale::tr("选择显示器以查看其分辨率、缩放比例和排列方式。")),
+                    .child(win_locale::tr(
+                        "选择显示器以查看其分辨率、缩放比例和排列方式。",
+                    )),
             )
             .child(
                 v_flex()
@@ -4881,7 +4986,9 @@ impl SettingsApp {
                 div()
                     .text_size(px(12.5))
                     .text_color(muted)
-                    .child(win_locale::tr("调整系统主音量和静音状态；点击音量合成器可按应用调节音量。")),
+                    .child(win_locale::tr(
+                        "调整系统主音量和静音状态；点击音量合成器可按应用调节音量。",
+                    )),
             );
         if audio.is_some() {
             page = page
@@ -4921,7 +5028,9 @@ impl SettingsApp {
                     .border_color(border)
                     .text_size(px(12.5))
                     .text_color(text)
-                    .child(win_locale::tr("未检测到默认音频输出设备，请检查扬声器或耳机连接后重试。")),
+                    .child(win_locale::tr(
+                        "未检测到默认音频输出设备，请检查扬声器或耳机连接后重试。",
+                    )),
             );
         }
         page.child(self.render_rows_list(SettingsPage::Sound, cx))
@@ -4987,10 +5096,17 @@ impl SettingsApp {
             .border_1()
             .border_color(border)
             .child(self.card_title(win_locale::tr("强调色")))
-            .child(div().text_size(px(11.5)).text_color(muted).child(win_locale::tr_format!(
-                "选择 Windows 强调色并立即写入 DWM 设置（当前 #{:02X}{:02X}{:02X}）。",
-                self.accent_rgb[0], self.accent_rgb[1], self.accent_rgb[2]
-            )))
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .text_color(muted)
+                    .child(win_locale::tr_format!(
+                        "选择 Windows 强调色并立即写入 DWM 设置（当前 #{:02X}{:02X}{:02X}）。",
+                        self.accent_rgb[0],
+                        self.accent_rgb[1],
+                        self.accent_rgb[2]
+                    )),
+            )
             .child(swatches)
             .into_any_element()
     }
@@ -5228,7 +5344,9 @@ impl SettingsApp {
             )
         } else {
             match &wifi {
-                Some(radio) if radio.on => win_locale::tr("Wi-Fi 已开启，网络适配器由 Windows 管理").into(),
+                Some(radio) if radio.on => {
+                    win_locale::tr("Wi-Fi 已开启，网络适配器由 Windows 管理").into()
+                }
                 Some(_) => win_locale::tr("Wi-Fi 已关闭，开启后连接无线网络").into(),
                 None => win_locale::tr("未检测到已连接的网络适配器").into(),
             }
@@ -5345,7 +5463,11 @@ impl SettingsApp {
                             div()
                                 .text_size(px(11.5))
                                 .text_color(if connected { accent } else { muted })
-                                .child(if connected { win_locale::tr("已连接") } else { win_locale::tr("未连接") }),
+                                .child(if connected {
+                                    win_locale::tr("已连接")
+                                } else {
+                                    win_locale::tr("未连接")
+                                }),
                         ),
                 );
             }
@@ -5386,7 +5508,9 @@ impl SettingsApp {
                 div()
                     .text_size(px(12.5))
                     .text_color(muted)
-                    .child(win_locale::tr("管理蓝牙开关、配对设备和打印机；关闭蓝牙后其他设备将无法发现此电脑。")),
+                    .child(win_locale::tr(
+                        "管理蓝牙开关、配对设备和打印机；关闭蓝牙后其他设备将无法发现此电脑。",
+                    )),
             );
         if let Some(radio) = bt {
             let on = radio.on;
@@ -5409,7 +5533,9 @@ impl SettingsApp {
                 div()
                     .text_size(px(12.5))
                     .text_color(muted)
-                    .child(win_locale::tr("未检测到蓝牙无线电；仍可通过设备管理器查看蓝牙适配器。")),
+                    .child(win_locale::tr(
+                        "未检测到蓝牙无线电；仍可通过设备管理器查看蓝牙适配器。",
+                    )),
             );
         }
         page.child(self.render_rows_list(SettingsPage::Bluetooth, cx))
@@ -5523,7 +5649,9 @@ impl SettingsApp {
                             div()
                                 .text_size(px(11.5))
                                 .text_color(muted)
-                                .child(win_locale::tr("选择任务栏停靠屏幕边缘；切换后任务栏和开始菜单随位置更新")),
+                                .child(win_locale::tr(
+                                    "选择任务栏停靠屏幕边缘；切换后任务栏和开始菜单随位置更新",
+                                )),
                         ),
                 ),
             )
@@ -5616,9 +5744,18 @@ impl SettingsApp {
                             .text_size(px(11.0))
                             .text_color(if visible { rgb(0xffffff) } else { text })
                             .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                this.toggle_other_tray_icon(key.clone(), click_label.clone(), visible, cx);
+                                this.toggle_other_tray_icon(
+                                    key.clone(),
+                                    click_label.clone(),
+                                    visible,
+                                    cx,
+                                );
                             }))
-                            .child(if visible { win_locale::tr("开") } else { win_locale::tr("关") }),
+                            .child(if visible {
+                                win_locale::tr("开")
+                            } else {
+                                win_locale::tr("关")
+                            }),
                     );
                 if index + 1 < self.tray_snapshot.len() {
                     row = row.border_b_1().border_color(border);
@@ -5976,7 +6113,9 @@ impl SettingsApp {
                 div()
                     .text_size(px(12.5))
                     .text_color(muted)
-                    .child(win_locale::tr("管理游戏模式和游戏控制器；Xbox Game Bar 由原 Windows 游戏服务提供。")),
+                    .child(win_locale::tr(
+                        "管理游戏模式和游戏控制器；Xbox Game Bar 由原 Windows 游戏服务提供。",
+                    )),
             )
             .child(self.render_toggle_row(
                 cx,
@@ -6189,7 +6328,8 @@ impl SettingsApp {
         } else if paused {
             win_locale::tr_format!("更新已暂停，暂停截止时间：{}", update.pause_until)
         } else {
-            win_locale::tr("系统会定期检查并安装更新；点击“检查更新”立即请求 Windows 更新扫描。").to_string()
+            win_locale::tr("系统会定期检查并安装更新；点击“检查更新”立即请求 Windows 更新扫描。")
+                .to_string()
         };
         let note = if update.checked_note.is_empty() {
             String::new()
@@ -6232,11 +6372,13 @@ impl SettingsApp {
                             .text_color(text)
                             .child(win_locale::tr("Windows 更新")),
                     )
-                    .child(div().text_size(px(12.0)).text_color(muted).child(win_locale::tr_format!(
-                        "{} · 内部版本 {}",
-                        self.windows.product_name,
-                        self.windows.version_line()
-                    )))
+                    .child(div().text_size(px(12.0)).text_color(muted).child(
+                        win_locale::tr_format!(
+                            "{} · 内部版本 {}",
+                            self.windows.product_name,
+                            self.windows.version_line()
+                        ),
+                    ))
                     .child(
                         div()
                             .text_size(px(11.5))
@@ -6271,10 +6413,10 @@ impl SettingsApp {
                         settings_log(&format!("update=check result={result:?}"));
                         this.extra.update.checking = result.is_ok();
                         this.extra.update.checked_note = match result {
-                            Ok(()) => {
-                                win_locale::tr("已请求 Windows 更新立即扫描；后台服务完成检查后状态会自动刷新。")
-                                    .into()
-                            }
+                            Ok(()) => win_locale::tr(
+                                "已请求 Windows 更新立即扫描；后台服务完成检查后状态会自动刷新。",
+                            )
+                            .into(),
                             Err(code) => win_locale::tr_format!(
                                 "无法启动更新扫描（错误 {code}）；请确认 Windows 更新服务已启用。"
                             ),
@@ -6306,12 +6448,16 @@ impl SettingsApp {
                         settings_log(&format!("update=pause paused={paused} result={result:?}"));
                         this.status = Some(match (&result, paused) {
                             (Ok(()), true) => {
-                                win_locale::tr("已请求恢复 Windows 更新；如出现 UAC 提示请确认。").into()
+                                win_locale::tr("已请求恢复 Windows 更新；如出现 UAC 提示请确认。")
+                                    .into()
                             }
                             (Ok(()), false) => {
-                                win_locale::tr("已请求暂停更新 1 周；如出现 UAC 提示请确认后生效。").into()
+                                win_locale::tr("已请求暂停更新 1 周；如出现 UAC 提示请确认后生效。")
+                                    .into()
                             }
-                            (Err(code), _) => win_locale::tr_format!("无法更改暂停状态（错误 {code}）。"),
+                            (Err(code), _) => {
+                                win_locale::tr_format!("无法更改暂停状态（错误 {code}）。")
+                            }
                         });
                         this.refresh_extra_delayed(3, cx);
                         cx.notify();
@@ -6506,9 +6652,12 @@ impl SettingsApp {
             .w_full()
             .gap(px(12.0))
             .child(
-                div().text_size(px(12.5)).text_color(muted).child(
-                    win_locale::tr("列出 Windows 更新代理返回的最近更新记录，包含更新编号、类型和安装日期。"),
-                ),
+                div()
+                    .text_size(px(12.5))
+                    .text_color(muted)
+                    .child(win_locale::tr(
+                        "列出 Windows 更新代理返回的最近更新记录，包含更新编号、类型和安装日期。",
+                    )),
             )
             .child(list)
             .child(h_flex().w_full().gap(px(8.0)).child(self.text_button(
@@ -6646,31 +6795,44 @@ impl SettingsApp {
             IC_STORAGE,
             win_locale::tr("存储感知"),
             if self.storage_sense_enabled {
-                win_locale::tr("已开启：Windows 会在磁盘空间不足或按计划自动清理临时文件与回收站过期项目").into()
+                win_locale::tr(
+                    "已开启：Windows 会在磁盘空间不足或按计划自动清理临时文件与回收站过期项目",
+                )
+                .into()
             } else {
                 win_locale::tr("已关闭：不会自动清理临时文件与回收站过期项目").into()
             },
             self.storage_sense_enabled,
             |this, cx| this.toggle_storage_sense(cx),
         ))
-        .child(self.render_pill_row(
-            cx,
-            "settings-storage-cleanup-days",
-            IC_STORAGE,
-            win_locale::tr("临时文件清理期限"),
-            win_locale::tr("Windows 自动清理临时文件前保留的天数；点击切换（1/7/14/30/60/90 天）").into(),
-            win_locale::tr_format!("{} 天", self.storage_cleanup_days),
-            |this, cx| this.cycle_storage_cleanup_days(cx),
-        ))
-        .child(self.render_pill_row(
-            cx,
-            "settings-storage-recycle-days",
-            IC_STORAGE,
-            win_locale::tr("回收站保留期限"),
-            win_locale::tr("回收站中的项目自动清理前保留的天数；点击切换（1/7/14/30/60/90 天）").into(),
-            win_locale::tr_format!("{} 天", self.storage_recycle_days),
-            |this, cx| this.cycle_storage_recycle_days(cx),
-        ))
+        .child(
+            self.render_pill_row(
+                cx,
+                "settings-storage-cleanup-days",
+                IC_STORAGE,
+                win_locale::tr("临时文件清理期限"),
+                win_locale::tr(
+                    "Windows 自动清理临时文件前保留的天数；点击切换（1/7/14/30/60/90 天）",
+                )
+                .into(),
+                win_locale::tr_format!("{} 天", self.storage_cleanup_days),
+                |this, cx| this.cycle_storage_cleanup_days(cx),
+            ),
+        )
+        .child(
+            self.render_pill_row(
+                cx,
+                "settings-storage-recycle-days",
+                IC_STORAGE,
+                win_locale::tr("回收站保留期限"),
+                win_locale::tr(
+                    "回收站中的项目自动清理前保留的天数；点击切换（1/7/14/30/60/90 天）",
+                )
+                .into(),
+                win_locale::tr_format!("{} 天", self.storage_recycle_days),
+                |this, cx| this.cycle_storage_recycle_days(cx),
+            ),
+        )
         .child(self.render_rows_list(SettingsPage::Storage, cx))
         .into_any_element()
     }
@@ -6783,7 +6945,9 @@ impl SettingsApp {
                 div()
                     .text_size(px(12.5))
                     .text_color(muted)
-                    .child(win_locale::tr("选择 Windows 内置壁纸作为桌面背景；更改会立即应用到桌面并持久保存。")),
+                    .child(win_locale::tr(
+                        "选择 Windows 内置壁纸作为桌面背景；更改会立即应用到桌面并持久保存。",
+                    )),
             )
             .child(list)
             .into_any_element()
@@ -6862,7 +7026,9 @@ impl SettingsApp {
                                 this.extra.power = info;
                                 this.status = Some(match result {
                                     Ok(()) => win_locale::tr_format!("已切换到电源计划：{label}"),
-                                    Err(code) => win_locale::tr_format!("切换电源计划失败（错误 {code}）"),
+                                    Err(code) => {
+                                        win_locale::tr_format!("切换电源计划失败（错误 {code}）")
+                                    }
                                 });
                                 cx.notify();
                             });
@@ -6881,7 +7047,11 @@ impl SettingsApp {
                         div()
                             .text_size(px(12.0))
                             .text_color(if active { accent } else { muted })
-                            .child(if active { win_locale::tr("当前使用") } else { win_locale::tr("切换") }),
+                            .child(if active {
+                                win_locale::tr("当前使用")
+                            } else {
+                                win_locale::tr("切换")
+                            }),
                     ),
             );
         }
@@ -6994,15 +7164,17 @@ impl SettingsApp {
                             .flex_1()
                             .min_w(px(0.0))
                             .gap(px(2.0))
-                            .child(div().text_size(px(13.5)).text_color(text).child(win_locale::tr_format!(
-                                "显示器 {} · {}",
-                                index + 1,
-                                if monitor.primary {
-                                    win_locale::tr("主显示器")
-                                } else {
-                                    win_locale::tr("扩展显示器")
-                                }
-                            )))
+                            .child(div().text_size(px(13.5)).text_color(text).child(
+                                win_locale::tr_format!(
+                                    "显示器 {} · {}",
+                                    index + 1,
+                                    if monitor.primary {
+                                        win_locale::tr("主显示器")
+                                    } else {
+                                        win_locale::tr("扩展显示器")
+                                    }
+                                ),
+                            ))
                             .child(div().text_size(px(11.5)).text_color(muted).child(desc)),
                     ),
             );
@@ -7110,7 +7282,11 @@ impl SettingsApp {
                 win_locale::tr_format!(
                     "{} · 允许此电脑发现其他设备并被发现",
                     if sharing.discovery_known {
-                        if discovery { win_locale::tr("已启用") } else { win_locale::tr("已关闭") }
+                        if discovery {
+                            win_locale::tr("已启用")
+                        } else {
+                            win_locale::tr("已关闭")
+                        }
                     } else {
                         win_locale::tr("状态读取中")
                     }
@@ -7123,7 +7299,9 @@ impl SettingsApp {
                         !discovery
                     ));
                     this.status = Some(match result {
-                        Ok(()) => win_locale::tr("已提交网络发现更改；如出现 UAC 提示请确认后生效").into(),
+                        Ok(()) => {
+                            win_locale::tr("已提交网络发现更改；如出现 UAC 提示请确认后生效").into()
+                        }
                         Err(code) => win_locale::tr_format!("更改网络发现失败（错误 {code}）"),
                     });
                     this.refresh_extra_delayed(2, cx);
@@ -7155,43 +7333,55 @@ impl SettingsApp {
                         !file_sharing
                     ));
                     this.status = Some(match result {
-                        Ok(()) => win_locale::tr("已提交文件和打印机共享更改；如出现 UAC 提示请确认后生效").into(),
+                        Ok(()) => win_locale::tr(
+                            "已提交文件和打印机共享更改；如出现 UAC 提示请确认后生效",
+                        )
+                        .into(),
                         Err(code) => win_locale::tr_format!("更改共享设置失败（错误 {code}）"),
                     });
                     this.refresh_extra_delayed(2, cx);
                     cx.notify();
                 },
             ))
-            .child(self.render_toggle_row(
-                cx,
-                "settings-sharing-public",
-                IC_GLOBE,
-                win_locale::tr("公用文件夹共享"),
-                (if sharing.public_folder_known {
+            .child(
+                self.render_toggle_row(
+                    cx,
+                    "settings-sharing-public",
+                    IC_GLOBE,
+                    win_locale::tr("公用文件夹共享"),
+                    (if sharing.public_folder_known {
                         if public_folder {
                             win_locale::tr("已启用 · 允许同一网络中的用户访问公用文件夹")
                         } else {
                             win_locale::tr("已关闭 · 同一网络中的用户无法访问公用文件夹")
                         }
                     } else {
-                        win_locale::tr("当前网络配置文件不可用，公用文件夹共享由网络配置文件类型决定")
+                        win_locale::tr(
+                            "当前网络配置文件不可用，公用文件夹共享由网络配置文件类型决定",
+                        )
                     })
                     .to_string(),
-                public_folder,
-                move |this, cx| {
-                    let result = extra::set_sharing_flag("public_folder", !public_folder);
-                    settings_log(&format!(
-                        "sharing=public_folder target={} result={result:?}",
-                        !public_folder
-                    ));
-                    this.status = Some(match result {
-                        Ok(()) => win_locale::tr("已提交公用文件夹共享更改；如出现 UAC 提示请确认后生效").into(),
-                        Err(code) => win_locale::tr_format!("更改公用文件夹共享失败（错误 {code}）"),
-                    });
-                    this.refresh_extra_delayed(2, cx);
-                    cx.notify();
-                },
-            ));
+                    public_folder,
+                    move |this, cx| {
+                        let result = extra::set_sharing_flag("public_folder", !public_folder);
+                        settings_log(&format!(
+                            "sharing=public_folder target={} result={result:?}",
+                            !public_folder
+                        ));
+                        this.status = Some(match result {
+                            Ok(()) => win_locale::tr(
+                                "已提交公用文件夹共享更改；如出现 UAC 提示请确认后生效",
+                            )
+                            .into(),
+                            Err(code) => {
+                                win_locale::tr_format!("更改公用文件夹共享失败（错误 {code}）")
+                            }
+                        });
+                        this.refresh_extra_delayed(2, cx);
+                        cx.notify();
+                    },
+                ),
+            );
         if !sharing.detail.is_empty() {
             page = page.child(
                 div()
@@ -7282,7 +7472,11 @@ impl SettingsApp {
             let detail = win_locale::tr_format!(
                 "{} · {} · IPv4 {} · IPv6 {} · 链接速度 {}",
                 win_sysinfo::perf::localize_adapter_kind(&adapter.kind),
-                if adapter.up { win_locale::tr("已连接") } else { win_locale::tr("已断开") },
+                if adapter.up {
+                    win_locale::tr("已连接")
+                } else {
+                    win_locale::tr("已断开")
+                },
                 if adapter.ipv4.is_empty() {
                     win_locale::tr("未分配")
                 } else {
@@ -7344,7 +7538,9 @@ impl SettingsApp {
                 div()
                     .text_size(px(12.5))
                     .text_color(muted)
-                    .child(win_locale::tr("显示系统采样的网络适配器、IP 地址和链接速度；刷新会重新采样。")),
+                    .child(win_locale::tr(
+                        "显示系统采样的网络适配器、IP 地址和链接速度；刷新会重新采样。",
+                    )),
             )
             .child(list)
             .child(
@@ -7363,7 +7559,8 @@ impl SettingsApp {
                                     .await;
                                 let _ = this.update(cx, |this, cx| {
                                     this.hardware = hardware;
-                                    this.status = Some(win_locale::tr("已刷新网络适配器列表").into());
+                                    this.status =
+                                        Some(win_locale::tr("已刷新网络适配器列表").into());
                                     cx.notify();
                                 });
                             })
@@ -7433,9 +7630,15 @@ impl SettingsApp {
                         this.status = Some(match result {
                             Ok(()) => win_locale::tr_format!(
                                 "已请求{}防火墙；如出现 UAC 提示请确认后生效",
-                                if enabled { win_locale::tr("关闭") } else { win_locale::tr("启用") }
+                                if enabled {
+                                    win_locale::tr("关闭")
+                                } else {
+                                    win_locale::tr("启用")
+                                }
                             ),
-                            Err(code) => win_locale::tr_format!("无法更改防火墙状态（错误 {code}）"),
+                            Err(code) => {
+                                win_locale::tr_format!("无法更改防火墙状态（错误 {code}）")
+                            }
                         });
                         this.refresh_extra_delayed(3, cx);
                         cx.notify();
@@ -7452,11 +7655,21 @@ impl SettingsApp {
                             .min_w(px(0.0))
                             .gap(px(2.0))
                             .child(div().text_size(px(13.5)).text_color(text).child(title))
-                            .child(div().text_size(px(11.5)).text_color(muted).child(win_locale::tr_format!(
-                                "当前{} · 点击{}",
-                                if enabled { win_locale::tr("已启用") } else { win_locale::tr("已关闭") },
-                                if enabled { win_locale::tr("关闭") } else { win_locale::tr("启用") }
-                            ))),
+                            .child(div().text_size(px(11.5)).text_color(muted).child(
+                                win_locale::tr_format!(
+                                    "当前{} · 点击{}",
+                                    if enabled {
+                                        win_locale::tr("已启用")
+                                    } else {
+                                        win_locale::tr("已关闭")
+                                    },
+                                    if enabled {
+                                        win_locale::tr("关闭")
+                                    } else {
+                                        win_locale::tr("启用")
+                                    }
+                                ),
+                            )),
                     )
                     .child(
                         div()
@@ -7468,7 +7681,11 @@ impl SettingsApp {
                             .items_center()
                             .text_size(px(11.5))
                             .text_color(if enabled { rgb(0xffffff) } else { text })
-                            .child(if enabled { win_locale::tr("已启用") } else { win_locale::tr("已关闭") }),
+                            .child(if enabled {
+                                win_locale::tr("已启用")
+                            } else {
+                                win_locale::tr("已关闭")
+                            }),
                     ),
             );
         }
@@ -7625,7 +7842,9 @@ impl SettingsApp {
         }
         for (index, app) in apps.iter().enumerate() {
             let detail = match (app.version.is_empty(), app.publisher.is_empty()) {
-                (false, false) => win_locale::tr_format!("版本 {} · {}", app.version, app.publisher),
+                (false, false) => {
+                    win_locale::tr_format!("版本 {} · {}", app.version, app.publisher)
+                }
                 (false, true) => win_locale::tr_format!("版本 {}", app.version),
                 (true, false) => app.publisher.clone(),
                 (true, true) => win_locale::tr("桌面应用").to_string(),
@@ -7689,7 +7908,8 @@ impl SettingsApp {
                                     ));
                                 }
                             });
-                            this.status = Some(win_locale::tr_format!("已启动“{app_name}”的卸载程序"));
+                            this.status =
+                                Some(win_locale::tr_format!("已启动“{app_name}”的卸载程序"));
                             cx.notify();
                         }))
                         .child(win_locale::tr("卸载")),
@@ -7833,7 +8053,10 @@ impl SettingsApp {
             Err(code) => {
                 self.status = Some(format!(
                     "{}{}",
-                    win_locale::t("保存应用语言失败，错误码：", "Failed to save app language, error "),
+                    win_locale::t(
+                        "保存应用语言失败，错误码：",
+                        "Failed to save app language, error "
+                    ),
                     code
                 ));
             }
@@ -7845,7 +8068,11 @@ impl SettingsApp {
         use win_locale::{Language, current, preference, t};
         let muted = self.muted_color();
         let language = self.extra.language.clone();
-        let joiner = if current() == Language::ZhCn { "；" } else { "; " };
+        let joiner = if current() == Language::ZhCn {
+            "；"
+        } else {
+            "; "
+        };
         let windows_languages = win_locale::windows_preferred_languages();
         let windows_languages_text = if windows_languages.is_empty() {
             t("未读取到语言列表", "No preferred languages found").to_string()
@@ -7884,15 +8111,17 @@ impl SettingsApp {
             format!("{} → {}", primary_font, fallbacks.join(", "))
         };
         let installed_font_count = win_locale::installed_font_families().len();
-        let mut choices = h_flex().w_full().gap(px(8.0)).flex_wrap().child(
-            self.text_button(
+        let mut choices = h_flex()
+            .w_full()
+            .gap(px(8.0))
+            .flex_wrap()
+            .child(self.text_button(
                 cx,
                 "settings-language-auto",
                 t("跟随 Windows（推荐）", "Follow Windows (recommended)"),
                 pref_lang.is_none(),
                 |this, _window, cx| this.apply_app_language(win_locale::PREF_AUTO, cx),
-            ),
-        );
+            ));
         for lang in Language::ALL {
             let code = lang.code();
             let selected = pref_lang.is_some_and(|current| current == lang);
@@ -8009,7 +8238,9 @@ impl SettingsApp {
                 div()
                     .text_size(px(12.5))
                     .text_color(muted)
-                    .child(win_locale::tr("管理高对比度，并启动 Windows 自带的放大镜、屏幕键盘和讲述人。")),
+                    .child(win_locale::tr(
+                        "管理高对比度，并启动 Windows 自带的放大镜、屏幕键盘和讲述人。",
+                    )),
             )
             .child(self.render_toggle_row(
                 cx,
@@ -8029,7 +8260,14 @@ impl SettingsApp {
                     let ok = extra::set_high_contrast(!high_contrast);
                     this.extra.high_contrast = extra::read_high_contrast();
                     this.status = Some(if ok {
-                        win_locale::tr_format!("已{}高对比度", if !high_contrast { win_locale::tr("启用") } else { win_locale::tr("关闭") })
+                        win_locale::tr_format!(
+                            "已{}高对比度",
+                            if !high_contrast {
+                                win_locale::tr("启用")
+                            } else {
+                                win_locale::tr("关闭")
+                            }
+                        )
                     } else {
                         win_locale::tr("更改高对比度失败").into()
                     });
@@ -8156,7 +8394,9 @@ impl SettingsApp {
                         div()
                             .text_size(px(12.5))
                             .text_color(muted)
-                            .child(win_locale::tr("管理日期和时间、区域格式、输入法和键盘布局。")),
+                            .child(win_locale::tr(
+                                "管理日期和时间、区域格式、输入法和键盘布局。",
+                            )),
                     )
                     .child(summary)
                     .child(rows)
@@ -8273,35 +8513,49 @@ fn page_keywords(page: SettingsPage) -> &'static str {
     match page {
         SettingsPage::Home => win_locale::tr("home 主页 首页"),
         SettingsPage::System => win_locale::tr("system 系统 设备"),
-        SettingsPage::Display => win_locale::tr("display screen resolution 屏幕 显示 分辨率 缩放 亮度"),
+        SettingsPage::Display => {
+            win_locale::tr("display screen resolution 屏幕 显示 分辨率 缩放 亮度")
+        }
         SettingsPage::Sound => win_locale::tr("sound audio volume speaker 声音 音量 声音输出 静音"),
-        SettingsPage::Taskbar => {
-            win_locale::tr("taskbar 任务栏 时钟 显示秒 对齐方式 左对齐 居中 搜索 任务视图 位置 底部 顶部 左侧 右侧 闪烁 显示桌面 任务栏大小 自动隐藏 隐藏任务栏 徽章 小图标 多显示器 所有显示器 多个显示器上的任务栏应用 多显示器应用 所有任务栏 主任务栏和窗口所在的任务栏 仅窗口所在的任务栏 合并 任务栏按钮 隐藏标签 标签 从不 已满时 主屏 其他任务栏 托盘 通知区域 图标 共享任何窗口 共享窗口 share")
-        }
-        SettingsPage::OtherTrayIcons => {
-            win_locale::tr("other tray icons 其他系统托盘图标 托盘图标 通知区域 后台应用 溢出区 隐藏图标")
-        }
+        SettingsPage::Taskbar => win_locale::tr(
+            "taskbar 任务栏 时钟 显示秒 对齐方式 左对齐 居中 搜索 任务视图 位置 底部 顶部 左侧 右侧 闪烁 显示桌面 任务栏大小 自动隐藏 隐藏任务栏 徽章 小图标 多显示器 所有显示器 多个显示器上的任务栏应用 多显示器应用 所有任务栏 主任务栏和窗口所在的任务栏 仅窗口所在的任务栏 合并 任务栏按钮 隐藏标签 标签 从不 已满时 主屏 其他任务栏 托盘 通知区域 图标 共享任何窗口 共享窗口 share",
+        ),
+        SettingsPage::OtherTrayIcons => win_locale::tr(
+            "other tray icons 其他系统托盘图标 托盘图标 通知区域 后台应用 溢出区 隐藏图标",
+        ),
         SettingsPage::About => win_locale::tr("about system info 系统信息 关于 设备信息"),
-        SettingsPage::Storage => {
-            win_locale::tr("storage disk drive space cleanup storage sense 存储 磁盘 空间 清理 临时文件 存储感知 自动清理")
-        }
+        SettingsPage::Storage => win_locale::tr(
+            "storage disk drive space cleanup storage sense 存储 磁盘 空间 清理 临时文件 存储感知 自动清理",
+        ),
         SettingsPage::Bluetooth => win_locale::tr("bluetooth device devices 蓝牙 设备 打印机"),
-        SettingsPage::Network => {
-            win_locale::tr("network internet wifi wlan ethernet 网络 网络和internet 无线 无线网 互联网 wi-fi")
-        }
-        SettingsPage::Personalization => {
-            win_locale::tr("personalization theme background color accent transparency 个性化 主题 背景 颜色 壁纸 强调色 透明效果 透明")
-        }
+        SettingsPage::Network => win_locale::tr(
+            "network internet wifi wlan ethernet 网络 网络和internet 无线 无线网 互联网 wi-fi",
+        ),
+        SettingsPage::Personalization => win_locale::tr(
+            "personalization theme background color accent transparency 个性化 主题 背景 颜色 壁纸 强调色 透明效果 透明",
+        ),
         SettingsPage::Apps => win_locale::tr("apps applications programs 应用 软件 安装 卸载 启动"),
-        SettingsPage::Accounts => win_locale::tr("account accounts user profile 账户 账号 用户 你的信息"),
-        SettingsPage::TimeLanguage => win_locale::tr("time language date region keyboard 时间 语言 日期 区域 键盘"),
+        SettingsPage::Accounts => {
+            win_locale::tr("account accounts user profile 账户 账号 用户 你的信息")
+        }
+        SettingsPage::TimeLanguage => {
+            win_locale::tr("time language date region keyboard 时间 语言 日期 区域 键盘")
+        }
         SettingsPage::Gaming => win_locale::tr("gaming game mode controller 游戏 游戏模式"),
         SettingsPage::Accessibility => win_locale::tr("accessibility ease 辅助 辅助功能"),
-        SettingsPage::Privacy => win_locale::tr("privacy security defender firewall 隐私 安全 安全中心"),
-        SettingsPage::Update => win_locale::tr("update windowsupdate 更新 系统更新 检查更新 暂停更新"),
+        SettingsPage::Privacy => {
+            win_locale::tr("privacy security defender firewall 隐私 安全 安全中心")
+        }
+        SettingsPage::Update => {
+            win_locale::tr("update windowsupdate 更新 系统更新 检查更新 暂停更新")
+        }
         SettingsPage::Background => win_locale::tr("background wallpaper 背景 壁纸 桌面背景"),
-        SettingsPage::PowerBattery => win_locale::tr("power battery 电源 电池 电源计划 节能 平衡 高性能"),
-        SettingsPage::DisplayAdvanced => win_locale::tr("display advanced 高级显示 显示器 分辨率 缩放"),
+        SettingsPage::PowerBattery => {
+            win_locale::tr("power battery 电源 电池 电源计划 节能 平衡 高性能")
+        }
+        SettingsPage::DisplayAdvanced => {
+            win_locale::tr("display advanced 高级显示 显示器 分辨率 缩放")
+        }
         SettingsPage::NetworkSharing => {
             win_locale::tr("network sharing center 网络和共享中心 共享 网络发现 文件共享")
         }
@@ -8309,11 +8563,21 @@ fn page_keywords(page: SettingsPage) -> &'static str {
             win_locale::tr("advanced network adapters 高级网络设置 适配器 ip 链接速度")
         }
         SettingsPage::Firewall => win_locale::tr("firewall defender 防火墙 域 专用 公用"),
-        SettingsPage::InternetOptions => win_locale::tr("internet options proxy 代理 自动配置脚本 internet"),
-        SettingsPage::InstalledApps => win_locale::tr("installed apps uninstall 已安装的应用 卸载 程序"),
-        SettingsPage::DefaultApps => win_locale::tr("default apps association 默认应用 文件类型 关联"),
-        SettingsPage::LanguageRegion => win_locale::tr("language region keyboard 语言 区域 键盘 输入法"),
-        SettingsPage::UpdateHistory => win_locale::tr("update history hotfix 更新历史记录 更新 安装"),
+        SettingsPage::InternetOptions => {
+            win_locale::tr("internet options proxy 代理 自动配置脚本 internet")
+        }
+        SettingsPage::InstalledApps => {
+            win_locale::tr("installed apps uninstall 已安装的应用 卸载 程序")
+        }
+        SettingsPage::DefaultApps => {
+            win_locale::tr("default apps association 默认应用 文件类型 关联")
+        }
+        SettingsPage::LanguageRegion => {
+            win_locale::tr("language region keyboard 语言 区域 键盘 输入法")
+        }
+        SettingsPage::UpdateHistory => {
+            win_locale::tr("update history hotfix 更新历史记录 更新 安装")
+        }
     }
 }
 
@@ -8376,8 +8640,16 @@ fn search_hits(query: &str) -> Vec<(&'static str, &'static str, Act)> {
             win_locale::tr("个性化"),
             Act::Page(SettingsPage::Personalization),
         ),
-        (win_locale::tr("主音量"), win_locale::tr("系统 · 声音"), Act::Page(SettingsPage::Sound)),
-        (win_locale::tr("亮度"), win_locale::tr("系统 · 屏幕"), Act::Page(SettingsPage::Display)),
+        (
+            win_locale::tr("主音量"),
+            win_locale::tr("系统 · 声音"),
+            Act::Page(SettingsPage::Sound),
+        ),
+        (
+            win_locale::tr("亮度"),
+            win_locale::tr("系统 · 屏幕"),
+            Act::Page(SettingsPage::Display),
+        ),
         (
             win_locale::tr("系统时钟显示秒"),
             win_locale::tr("个性化 · 任务栏"),
@@ -8423,7 +8695,11 @@ fn search_hits(query: &str) -> Vec<(&'static str, &'static str, Act)> {
             win_locale::tr("个性化 · 任务栏"),
             Act::Page(SettingsPage::OtherTrayIcons),
         ),
-        (win_locale::tr("游戏模式"), win_locale::tr("游戏"), Act::Page(SettingsPage::Gaming)),
+        (
+            win_locale::tr("游戏模式"),
+            win_locale::tr("游戏"),
+            Act::Page(SettingsPage::Gaming),
+        ),
         (
             win_locale::tr("设备信息"),
             win_locale::tr("系统 · 系统信息"),

@@ -101,7 +101,6 @@ pub const FOCUS_ORDER: [i32; 18] = [
 const BM_GETCHECK_MSG: u32 = 0x00F0;
 const BST_CHECKED: isize = 1;
 
-
 pub const APP_TITLE_DISPLAY: &str = concat!("WinShell-RS 安装器 v", env!("CARGO_PKG_VERSION"));
 
 fn component_title_en(tag: &str) -> &'static str {
@@ -119,7 +118,9 @@ fn component_desc_en(tag: &str) -> &'static str {
         "taskmgr" => "8 pages including processes, performance, startup apps, users and services",
         "start" => "Search, pinned tiles, recommended, all apps and Win key launch",
         "host" => "Includes File Explorer, Start menu and shell helper/recovery tools",
-        _ => "Task Manager takeover, shell routing and one-click recovery scripts (does not change the system automatically)",
+        _ => {
+            "Task Manager takeover, shell routing and one-click recovery scripts (does not change the system automatically)"
+        }
     }
 }
 
@@ -2169,7 +2170,10 @@ fn paint_text(
     let subtitle_w = (l.lw - 86.0 - 154.0 - 12.0).max(220.0);
     t(
         fonts.subtitle,
-        win_locale::t("选择组件 · 安装后立即接管系统 · 安装前自动创建还原点", "Choose components · Take over the system after install · Restore point created first"),
+        win_locale::t(
+            "选择组件 · 安装后立即接管系统 · 安装前自动创建还原点",
+            "Choose components · Take over the system after install · Restore point created first",
+        ),
         86.0,
         43.0,
         subtitle_w,
@@ -2203,7 +2207,10 @@ fn paint_text(
     );
     t(
         fonts.small,
-        win_locale::t("组件将复制到此文件夹，可自定义路径", "Components are copied into this folder; the path can be customized"),
+        win_locale::t(
+            "组件将复制到此文件夹，可自定义路径",
+            "Components are copied into this folder; the path can be customized",
+        ),
         l.dir_hint.x,
         l.dir_hint.y,
         l.dir_hint.w,
@@ -2241,7 +2248,11 @@ fn paint_text(
     let selected_count = checked.iter().filter(|c| **c).count();
     t(
         fonts.small_bold,
-        &win_locale::tf("已选 {} / 5", "{} selected / 5", &[&selected_count.to_string()]),
+        &win_locale::tf(
+            "已选 {} / 5",
+            "{} selected / 5",
+            &[&selected_count.to_string()],
+        ),
         l.comp_card.right() - 130.0,
         l.comp_card.y + 11.0,
         112.0,
@@ -2315,12 +2326,18 @@ fn paint_text(
         (
             l.desktop_row,
             win_locale::t("不创建桌面快捷方式", "No desktop shortcuts"),
-            win_locale::t("安装后直接接管系统，不生成额外图标", "Takes over the shell directly after install; no extra icons"),
+            win_locale::t(
+                "安装后直接接管系统，不生成额外图标",
+                "Takes over the shell directly after install; no extra icons",
+            ),
         ),
         (
             l.start_row,
             win_locale::t("不添加额外应用入口", "No extra app entries"),
-            win_locale::t("不列入开始菜单/任务管理器应用列表", "Not listed in Start or Task Manager app lists"),
+            win_locale::t(
+                "不列入开始菜单/任务管理器应用列表",
+                "Not listed in Start or Task Manager app lists",
+            ),
         ),
     ] {
         t(
@@ -2348,7 +2365,10 @@ fn paint_text(
     // Restore point info card.
     t(
         fonts.info_title,
-        win_locale::t("安装前自动创建还原点", "System restore point is created automatically before install"),
+        win_locale::t(
+            "安装前自动创建还原点",
+            "System restore point is created automatically before install",
+        ),
         l.info_card.x + 54.0,
         l.info_card.y + 14.0,
         l.info_card.w - 66.0,
@@ -2358,7 +2378,10 @@ fn paint_text(
     );
     t(
         fonts.small,
-        win_locale::t("需要管理员授权（UAC）", "Administrator authorization (UAC) required"),
+        win_locale::t(
+            "需要管理员授权（UAC）",
+            "Administrator authorization (UAC) required",
+        ),
         l.info_card.x + 54.0,
         l.info_card.y + 33.0,
         l.info_card.w - 66.0,
@@ -2368,7 +2391,10 @@ fn paint_text(
     );
     t(
         fonts.info_body,
-        win_locale::t("还原点失败即中止安装。接管需 UAC 授权，失败自动回滚；卸载自动恢复原系统设置。", "Install aborts if restore-point creation fails. Takeover requires UAC and rolls back on failure; uninstall restores the original system settings."),
+        win_locale::t(
+            "还原点创建失败时会询问继续或取消安装。接管需 UAC 授权，失败自动回滚；卸载自动恢复原系统设置。",
+            "If restore-point creation fails, you will be asked whether to continue or cancel. Takeover requires UAC and rolls back on failure; uninstall restores the original system settings.",
+        ),
         l.info_card.x + 18.0,
         l.info_card.y + 58.0,
         l.info_card.w - 36.0,
@@ -2396,7 +2422,10 @@ fn paint_text(
     // System takeover card.
     t(
         fonts.section,
-        win_locale::t("安装后立即接管 Windows 功能", "Take over Windows features immediately after install"),
+        win_locale::t(
+            "安装后立即接管 Windows 功能",
+            "Take over Windows features immediately after install",
+        ),
         l.takeover_card.x + 18.0,
         l.takeover_card.y + 7.0,
         280.0,
@@ -2406,7 +2435,10 @@ fn paint_text(
     );
     t(
         fonts.small,
-        win_locale::t("默认全选 · 可逐项关闭 · UAC 授权失败自动回滚", "All selected by default · Toggle individually · Rolls back on UAC failure"),
+        win_locale::t(
+            "默认全选 · 可逐项关闭 · UAC 授权失败自动回滚",
+            "All selected by default · Toggle individually · Rolls back on UAC failure",
+        ),
         l.takeover_card.right() - 360.0,
         l.takeover_card.y + 7.0,
         342.0,
@@ -2425,7 +2457,11 @@ fn paint_text(
                 crate::takeover::TakeoverFeature::FileManager,
                 crate::takeover::TakeoverFeature::TaskManager,
             ][i];
-            (feature.title(), feature.description(), win_locale::t("接管", "Takeover"))
+            (
+                feature.title(),
+                feature.description(),
+                win_locale::t("接管", "Takeover"),
+            )
         } else {
             let service = [
                 crate::takeover::OptionalService::WSearch,
@@ -2433,7 +2469,11 @@ fn paint_text(
                 crate::takeover::OptionalService::DiagTrack,
                 crate::takeover::OptionalService::WerSvc,
             ][i - 3];
-            (service.title(), service.description(), win_locale::t("停用", "Disable"))
+            (
+                service.title(),
+                service.description(),
+                win_locale::t("停用", "Disable"),
+            )
         };
         let title_color = if on { (27, 37, 50) } else { (152, 163, 177) };
         let desc_color = if on { (98, 112, 130) } else { (171, 180, 191) };

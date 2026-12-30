@@ -46,13 +46,15 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::{
     CW_USEDEFAULT, CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow,
     DispatchMessageW, GWLP_USERDATA, GWLP_WNDPROC, GetCursorPos, GetDlgItem, GetMessageW,
-    GetParent, GetWindowLongPtrW, GetWindowTextW, HMENU, IDC_ARROW, IDC_HAND, LoadCursorW,
-    LoadIconW, MSG, MoveWindow, PostMessageW, PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW,
-    SendMessageW, SetCursor, SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow,
-    TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE, WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT,
-    WM_SETCURSOR, WM_SETFOCUS, WM_SIZE, WNDCLASS_STYLES, WNDCLASSW, WNDPROC,
+    GetParent, GetWindowLongPtrW, GetWindowTextW, HMENU, IDC_ARROW, IDC_HAND, IDYES, LoadCursorW,
+    LoadIconW, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MSG, MessageBoxW, MoveWindow, PostMessageW,
+    PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW, SendMessageW, SetCursor, SetWindowLongPtrW,
+    SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WINDOW_STYLE,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_KEYDOWN, WM_KILLFOCUS, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_LBUTTONUP, WM_MOUSEMOVE, WM_PAINT, WM_SETCURSOR, WM_SETFOCUS, WM_SIZE, WNDCLASS_STYLES,
+    WNDCLASSW, WNDPROC,
 };
+use windows::core::PCWSTR;
 
 const APP_TITLE: &str = APP_TITLE_DISPLAY;
 const WINDOW_CLASS: &str = "WinShellRsInstallerWindow";
@@ -97,7 +99,7 @@ fn wide(text: &str) -> Vec<u16> {
 }
 
 fn usage() -> String {
-    win_locale::tr_format!(
+    let mut text = win_locale::tr_format!(
         "{APP_TITLE}\n\n\
 用法：\n  \
 win-installer.exe                                     打开图形界面按需勾选组件（安装/卸载）\n  \
@@ -128,7 +130,11 @@ win-installer.exe --help                              显示本帮助\n\n\
   卸载需要安装目录中存在安装清单（.winshell-install-manifest.tsv）。\n\
   只删除清单记录且 SHA-256 未被修改的文件，以及目标匹配的快捷方式；\n\
   被修改的文件和非本安装器创建的快捷方式会保留并提示。\n"
-    )
+    );
+    text.push_str(&win_locale::tr_format!(
+        "\n静默安装还原点选项：\n  --allow-no-restore-point  无法创建系统还原点时仍继续静默安装（默认取消安装，不写入任何文件）\n"
+    ));
+    text
 }
 
 fn components_text(components: &[ComponentId]) -> String {
@@ -158,46 +164,67 @@ fn run_uninstall_cli(dir: &str, requested: &[ComponentId], remove_all: bool) -> 
                 return 1;
             }
         };
-    println!("{}", win_locale::tr_format!("卸载完成：{}", summary.install_dir.display()));
-    println!("{}", win_locale::tr_format!(
-        "已移除组件：{}",
-        components_text(&summary.target_components)
-    ));
-    println!("{}", win_locale::tr_format!(
-        "剩余组件：{}",
-        components_text(&summary.remaining_components)
-    ));
-    println!("{}", win_locale::tr_format!(
-        "已移除文件（{}）：{}",
-        summary.removed_files.len(),
-        if summary.removed_files.is_empty() {
-            win_locale::tr("无").to_string()
-        } else {
-            summary.removed_files.join(", ")
-        }
-    ));
-    println!("{}", win_locale::tr_format!(
-        "已移除快捷方式（{}）：{}",
-        summary.removed_shortcuts.len(),
-        if summary.removed_shortcuts.is_empty() {
-            win_locale::tr("无").to_string()
-        } else {
-            summary.removed_shortcuts.join("；")
-        }
-    ));
+    println!(
+        "{}",
+        win_locale::tr_format!("卸载完成：{}", summary.install_dir.display())
+    );
+    println!(
+        "{}",
+        win_locale::tr_format!(
+            "已移除组件：{}",
+            components_text(&summary.target_components)
+        )
+    );
+    println!(
+        "{}",
+        win_locale::tr_format!(
+            "剩余组件：{}",
+            components_text(&summary.remaining_components)
+        )
+    );
+    println!(
+        "{}",
+        win_locale::tr_format!(
+            "已移除文件（{}）：{}",
+            summary.removed_files.len(),
+            if summary.removed_files.is_empty() {
+                win_locale::tr("无").to_string()
+            } else {
+                summary.removed_files.join(", ")
+            }
+        )
+    );
+    println!(
+        "{}",
+        win_locale::tr_format!(
+            "已移除快捷方式（{}）：{}",
+            summary.removed_shortcuts.len(),
+            if summary.removed_shortcuts.is_empty() {
+                win_locale::tr("无").to_string()
+            } else {
+                summary.removed_shortcuts.join("；")
+            }
+        )
+    );
     if !summary.skipped_files.is_empty() {
-        println!("{}", win_locale::tr_format!(
-            "已保留文件（{}）：{}",
-            summary.skipped_files.len(),
-            summary.skipped_files.join("；")
-        ));
+        println!(
+            "{}",
+            win_locale::tr_format!(
+                "已保留文件（{}）：{}",
+                summary.skipped_files.len(),
+                summary.skipped_files.join("；")
+            )
+        );
     }
     if !summary.skipped_shortcuts.is_empty() {
-        println!("{}", win_locale::tr_format!(
-            "已保留快捷方式（{}）：{}",
-            summary.skipped_shortcuts.len(),
-            summary.skipped_shortcuts.join("；")
-        ));
+        println!(
+            "{}",
+            win_locale::tr_format!(
+                "已保留快捷方式（{}）：{}",
+                summary.skipped_shortcuts.len(),
+                summary.skipped_shortcuts.join("；")
+            )
+        );
     }
     if summary.manifest_removed {
         println!("{}", win_locale::tr_format!("安装清单已删除"));
@@ -206,16 +233,19 @@ fn run_uninstall_cli(dir: &str, requested: &[ComponentId], remove_all: bool) -> 
         println!("{}", win_locale::tr_format!("空安装目录已删除"));
     }
     if !summary.takeover_restored.is_empty() {
-        println!("{}", win_locale::tr_format!(
-            "已恢复原系统设置：{}（{}）",
-            summary
-                .takeover_restored
-                .iter()
-                .map(|action| action.label())
-                .collect::<Vec<_>>()
-                .join("、"),
-            summary.takeover_message
-        ));
+        println!(
+            "{}",
+            win_locale::tr_format!(
+                "已恢复原系统设置：{}（{}）",
+                summary
+                    .takeover_restored
+                    .iter()
+                    .map(|action| action.label())
+                    .collect::<Vec<_>>()
+                    .join("、"),
+                summary.takeover_message
+            )
+        );
     }
     0
 }
@@ -233,11 +263,14 @@ fn run_cli(args: &[String]) -> Option<i32> {
             .iter()
             .flat_map(|id| id.files().iter().copied())
             .collect();
-        println!("{}", win_locale::tr_format!(
-            "嵌入 payload：{}/{} 个文件",
-            payload::payload_count(),
-            expected_files.len()
-        ));
+        println!(
+            "{}",
+            win_locale::tr_format!(
+                "嵌入 payload：{}/{} 个文件",
+                payload::payload_count(),
+                expected_files.len()
+            )
+        );
         for id in ALL_COMPONENTS {
             let mark = if payload::has_payload(id.files()[0]) {
                 win_locale::tr("已嵌入")
@@ -256,19 +289,24 @@ fn run_cli(args: &[String]) -> Option<i32> {
     let mut takeover_csv: Option<String> = None;
     let mut services_csv: Option<String> = None;
     let mut shell_no_ifeo = false;
+    let mut allow_no_restore_point = false;
     let mut index = 0usize;
     while index < args.len() {
         match args[index].as_str() {
             "--silent" => silent = true,
             "--uninstall" => uninstall_mode = true,
             "--shell-no-ifeo" => shell_no_ifeo = true,
+            "--allow-no-restore-point" => allow_no_restore_point = true,
             // Kept as accepted no-op flags for scripts written for older
             // versions: installing never creates shortcuts now.
             "--no-desktop" | "--desktop" | "--no-startmenu" | "--startmenu" => {}
             "--components" => {
                 index += 1;
                 let Some(value) = args.get(index) else {
-                    eprintln!("{}", win_locale::tr_format!("错误：--components 缺少参数值"));
+                    eprintln!(
+                        "{}",
+                        win_locale::tr_format!("错误：--components 缺少参数值")
+                    );
                     return Some(2);
                 };
                 components_csv = Some(value.clone());
@@ -292,7 +330,10 @@ fn run_cli(args: &[String]) -> Option<i32> {
             "--disable-services" => {
                 index += 1;
                 let Some(value) = args.get(index) else {
-                    eprintln!("{}", win_locale::tr_format!("错误：--disable-services 缺少参数值"));
+                    eprintln!(
+                        "{}",
+                        win_locale::tr_format!("错误：--disable-services 缺少参数值")
+                    );
                     return Some(2);
                 };
                 services_csv = Some(value.clone());
@@ -318,9 +359,12 @@ fn run_cli(args: &[String]) -> Option<i32> {
             Some(csv) => match selected_from_csv(csv) {
                 Ok(selected) if !selected.is_empty() => (selected, false),
                 Ok(_) => {
-                    eprintln!("{}", win_locale::tr_format!(
-                        "错误：至少需要指定一个要卸载的组件（或省略 --components 表示全部已安装组件）"
-                    ));
+                    eprintln!(
+                        "{}",
+                        win_locale::tr_format!(
+                            "错误：至少需要指定一个要卸载的组件（或省略 --components 表示全部已安装组件）"
+                        )
+                    );
                     return Some(2);
                 }
                 Err(err) => {
@@ -332,12 +376,18 @@ fn run_cli(args: &[String]) -> Option<i32> {
         return Some(run_uninstall_cli(&dir, &requested, remove_all));
     }
     if !silent {
-        eprintln!("{}", win_locale::tr_format!("错误：命令行安装模式需要显式指定 --silent\n"));
+        eprintln!(
+            "{}",
+            win_locale::tr_format!("错误：命令行安装模式需要显式指定 --silent\n")
+        );
         eprintln!("{}", usage());
         return Some(2);
     }
     let Some(csv) = components_csv else {
-        eprintln!("{}", win_locale::tr_format!("错误：--silent 模式需要 --components <列表>"));
+        eprintln!(
+            "{}",
+            win_locale::tr_format!("错误：--silent 模式需要 --components <列表>")
+        );
         return Some(2);
     };
     let selected = match selected_from_csv(&csv) {
@@ -370,6 +420,19 @@ fn run_cli(args: &[String]) -> Option<i32> {
                 println!("{msg}");
             }
         },
+        |reason| {
+            if allow_no_restore_point {
+                true
+            } else {
+                eprintln!(
+                    "{}",
+                    win_locale::tr_format!(
+                        "未能创建系统还原点：{reason}；已取消安装，未写入任何文件。如确认无需还原点，可在命令行添加 --allow-no-restore-point 后重试，或在图形界面中选择继续安装。"
+                    )
+                );
+                false
+            }
+        },
     ) {
         Ok(outcome) => outcome,
         Err(err) => {
@@ -379,35 +442,72 @@ fn run_cli(args: &[String]) -> Option<i32> {
     };
     match outcome.restore_point_skip {
         Some(RestorePointSkipReason::TestMode) => {
-            println!("{}", win_locale::tr_format!("系统还原点：测试模式已跳过（仅用于自动化验证）"));
+            println!(
+                "{}",
+                win_locale::tr_format!("系统还原点：测试模式已跳过（仅用于自动化验证）")
+            );
         }
         Some(RestorePointSkipReason::SystemRestoreUnavailable) => {
-            println!("{}", win_locale::tr_format!(
-                "系统还原点：{}（此系统未提供 Windows 系统还原，安装已继续）",
-                outcome.restore_point.description
-            ));
+            println!(
+                "{}",
+                win_locale::tr_format!(
+                    "系统还原点：{}（此系统未提供 Windows 系统还原，安装已继续）",
+                    outcome.restore_point.description
+                )
+            );
+        }
+        Some(RestorePointSkipReason::CreationFailed) => {
+            println!(
+                "{}",
+                win_locale::tr_format!(
+                    "系统还原点：未创建（已选择继续安装）{}",
+                    outcome.restore_point.description
+                )
+            );
+            if let Some(warning) = &outcome.restore_point.warning {
+                println!("{}", win_locale::tr_format!("还原点提示：{warning}"));
+            }
         }
         None => {
-            println!("{}", win_locale::tr_format!(
-                "系统还原点：#{} {}",
-                outcome.restore_point.sequence_number, outcome.restore_point.description
-            ));
+            println!(
+                "{}",
+                win_locale::tr_format!(
+                    "系统还原点：#{} {}",
+                    outcome.restore_point.sequence_number,
+                    outcome.restore_point.description
+                )
+            );
             if let Some(warning) = &outcome.restore_point.warning {
                 println!("{}", win_locale::tr_format!("还原点提示：{warning}"));
             }
         }
     }
     let summary = &outcome.summary;
-    println!("{}", win_locale::tr_format!("安装完成：{}", summary.install_dir.display()));
-    println!("{}", win_locale::tr_format!("组件：{}", components_text(&outcome.manifest.components)));
-    println!("{}", win_locale::tr_format!("文件：{}", summary.files.join(", ")));
+    println!(
+        "{}",
+        win_locale::tr_format!("安装完成：{}", summary.install_dir.display())
+    );
+    println!(
+        "{}",
+        win_locale::tr_format!("组件：{}", components_text(&outcome.manifest.components))
+    );
+    println!(
+        "{}",
+        win_locale::tr_format!("文件：{}", summary.files.join(", "))
+    );
     if summary.removed_legacy_shortcuts > 0 {
-        println!("{}", win_locale::tr_format!(
-            "快捷方式：不创建（已清理旧版快捷方式 {} 个）",
-            summary.removed_legacy_shortcuts
-        ));
+        println!(
+            "{}",
+            win_locale::tr_format!(
+                "快捷方式：不创建（已清理旧版快捷方式 {} 个）",
+                summary.removed_legacy_shortcuts
+            )
+        );
     } else {
-        println!("{}", win_locale::tr_format!("快捷方式：不创建（组件作为系统功能直接接管使用）"));
+        println!(
+            "{}",
+            win_locale::tr_format!("快捷方式：不创建（组件作为系统功能直接接管使用）")
+        );
     }
     if let Some(takeover_summary) = &outcome.takeover_summary {
         println!("{}", win_locale::tr_format!("系统接管：{takeover_summary}"));
@@ -614,7 +714,10 @@ unsafe fn add_control(
             hwnd
         }
         Err(err) => {
-            eprintln!("{}", win_locale::tr_format!("创建控件失败：{class:?} / {text:?}: {err}"));
+            eprintln!(
+                "{}",
+                win_locale::tr_format!("创建控件失败：{class:?} / {text:?}: {err}")
+            );
             HWND::default()
         }
     }
@@ -642,21 +745,42 @@ unsafe fn build_ui(parent: HWND, hinstance: HINSTANCE) {
 
     // Offscreen native controls preserve every automation ID and message path;
     // the visible interface is painted by ui::paint().
-    add("STATIC", win_locale::t("安装 WinShell-RS 组件", "Install WinShell-RS components"), STATIC_STYLE, ID_TITLE);
     add(
         "STATIC",
-        win_locale::t("按需勾选要安装的组件，安装前自动创建系统还原点；安装后默认立即接管 Shell/文件管理器/任务管理器与可选服务，卸载时自动恢复。", "Select only the components you need; a system restore point is created before install; Shell/File Explorer/Task Manager and optional services are taken over immediately by default and restored on uninstall."),
+        win_locale::t("安装 WinShell-RS 组件", "Install WinShell-RS components"),
+        STATIC_STYLE,
+        ID_TITLE,
+    );
+    add(
+        "STATIC",
+        win_locale::t(
+            "按需勾选要安装的组件，安装前自动创建系统还原点；安装后默认立即接管 Shell/文件管理器/任务管理器与可选服务，卸载时自动恢复。",
+            "Select only the components you need; a system restore point is created before install; Shell/File Explorer/Task Manager and optional services are taken over immediately by default and restored on uninstall.",
+        ),
         STATIC_STYLE,
         ID_SUBTITLE,
     );
-    add("STATIC", win_locale::t("安装目录：", "Install folder:"), STATIC_STYLE, ID_DIR_LABEL);
     add(
         "STATIC",
-        win_locale::t("说明：安装前自动创建系统还原点（需管理员授权）；安装后可立即接管系统功能，卸载自动恢复原设置并仅移除未修改文件。", "Note: a system restore point is created before install (requires administrator authorization); system features can be taken over immediately after install, and uninstall restores original settings and removes only unmodified files."),
+        win_locale::t("安装目录：", "Install folder:"),
+        STATIC_STYLE,
+        ID_DIR_LABEL,
+    );
+    add(
+        "STATIC",
+        win_locale::t(
+            "说明：安装前自动创建系统还原点（需管理员授权）；安装后可立即接管系统功能，卸载自动恢复原设置并仅移除未修改文件。",
+            "Note: a system restore point is created before install (requires administrator authorization); system features can be taken over immediately after install, and uninstall restores original settings and removes only unmodified files.",
+        ),
         STATIC_STYLE,
         ID_DIR_NOTE,
     );
-    add("BUTTON", win_locale::t("浏览…", "Browse…"), BUTTON_STYLE, ID_BROWSE);
+    add(
+        "BUTTON",
+        win_locale::t("浏览…", "Browse…"),
+        BUTTON_STYLE,
+        ID_BROWSE,
+    );
     for (index, id) in COMPONENT_IDS.iter().enumerate() {
         let check = add(
             "BUTTON",
@@ -683,11 +807,36 @@ unsafe fn build_ui(parent: HWND, hinstance: HINSTANCE) {
         let check = add("BUTTON", label, CHECKBOX_STYLE, *id);
         unsafe { send_msg(check, BM_SETCHECK_MSG, BST_CHECKED as usize, 0) };
     }
-    add("BUTTON", win_locale::t("全选", "Select all"), BUTTON_STYLE, ID_BTN_ALL);
-    add("BUTTON", win_locale::t("清空选择", "Clear selection"), BUTTON_STYLE, ID_BTN_CLEAR);
-    add("BUTTON", win_locale::t("开始安装", "Install now"), BUTTON_STYLE, ID_BTN_INSTALL);
-    add("BUTTON", win_locale::t("关闭", "Close"), BUTTON_STYLE, ID_BTN_CLOSE);
-    add("BUTTON", win_locale::t("卸载所选组件", "Uninstall selected"), BUTTON_STYLE, ID_BTN_UNINSTALL);
+    add(
+        "BUTTON",
+        win_locale::t("全选", "Select all"),
+        BUTTON_STYLE,
+        ID_BTN_ALL,
+    );
+    add(
+        "BUTTON",
+        win_locale::t("清空选择", "Clear selection"),
+        BUTTON_STYLE,
+        ID_BTN_CLEAR,
+    );
+    add(
+        "BUTTON",
+        win_locale::t("开始安装", "Install now"),
+        BUTTON_STYLE,
+        ID_BTN_INSTALL,
+    );
+    add(
+        "BUTTON",
+        win_locale::t("关闭", "Close"),
+        BUTTON_STYLE,
+        ID_BTN_CLOSE,
+    );
+    add(
+        "BUTTON",
+        win_locale::t("卸载所选组件", "Uninstall selected"),
+        BUTTON_STYLE,
+        ID_BTN_UNINSTALL,
+    );
     add("STATIC", ui::initial_status(), STATIC_STYLE, ID_STATUS);
 
     // The only visible native child: a borderless edit placed inside the
@@ -851,6 +1000,22 @@ unsafe fn trigger_control(hwnd: HWND, id: i32) {
     }
 }
 
+unsafe fn confirm_continue_without_restore_point(hwnd: HWND, reason: &str) -> bool {
+    let text = win_locale::tr_format!(
+        "无法创建系统还原点：\n{reason}\n\n是否仍要继续安装？\n选择“是”继续安装；选择“否”取消安装（不会写入任何文件）。"
+    );
+    let text_w = wide(&text);
+    let title_w = wide(win_locale::tr("系统还原点"));
+    unsafe {
+        MessageBoxW(
+            Some(hwnd),
+            PCWSTR(text_w.as_ptr()),
+            PCWSTR(title_w.as_ptr()),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        ) == IDYES
+    }
+}
+
 unsafe fn do_install(hwnd: HWND) {
     let mut selected = Vec::new();
     for (index, id) in COMPONENT_IDS.iter().enumerate() {
@@ -882,7 +1047,10 @@ unsafe fn do_install(hwnd: HWND) {
     };
     unsafe {
         set_controls_enabled(hwnd, false);
-        set_status(hwnd, win_locale::t("正在准备安装...", "Preparing to install..."));
+        set_status(
+            hwnd,
+            win_locale::t("正在准备安装...", "Preparing to install..."),
+        );
         set_progress(hwnd, 0, 100);
     }
     let result = install_with_restore_point(
@@ -894,6 +1062,7 @@ unsafe fn do_install(hwnd: HWND) {
             let pos = (step * 100).checked_div(total).unwrap_or(0);
             set_progress(hwnd, pos, 100);
         },
+        |reason| unsafe { confirm_continue_without_restore_point(hwnd, reason) },
     );
     unsafe {
         set_controls_enabled(hwnd, true);
@@ -920,8 +1089,12 @@ unsafe fn do_install(hwnd: HWND) {
                         status.push_str(win_locale::tr(" 测试模式已跳过还原点。"));
                     }
                     Some(RestorePointSkipReason::SystemRestoreUnavailable) => {
-                        status
-                            .push_str(win_locale::tr(" 此系统未安装“系统还原”组件，已跳过创建还原点并继续安装。"));
+                        status.push_str(win_locale::tr(
+                            " 此系统未安装“系统还原”组件，已选择继续安装且未创建还原点。",
+                        ));
+                    }
+                    Some(RestorePointSkipReason::CreationFailed) => {
+                        status.push_str(win_locale::tr(" 系统还原点未创建（已选择继续安装）。"));
                     }
                     None => {
                         status.push_str(&win_locale::tr_format!(
@@ -961,7 +1134,10 @@ unsafe fn do_uninstall(hwnd: HWND) {
         unsafe {
             set_status_kind(
                 hwnd,
-                win_locale::t("请至少勾选一个要卸载的已安装组件。", "Select at least one installed component to uninstall."),
+                win_locale::t(
+                    "请至少勾选一个要卸载的已安装组件。",
+                    "Select at least one installed component to uninstall.",
+                ),
                 ui::StatusKind::Error,
             )
         };
@@ -971,7 +1147,10 @@ unsafe fn do_uninstall(hwnd: HWND) {
     let dir = unsafe { get_text(get_item(hwnd, ID_DIR_EDIT)) };
     unsafe {
         set_controls_enabled(hwnd, false);
-        set_status(hwnd, win_locale::t("正在读取安装清单...", "Reading installed manifest..."));
+        set_status(
+            hwnd,
+            win_locale::t("正在读取安装清单...", "Reading installed manifest..."),
+        );
         set_progress(hwnd, 0, 100);
     }
     let result = uninstall::uninstall_selected(
@@ -1002,7 +1181,7 @@ unsafe fn do_uninstall(hwnd: HWND) {
                     ));
                 }
                 if summary.dir_removed {
-                    status.push_str(" 空安装目录已删除。");
+                    status.push_str(win_locale::tr(" 空安装目录已删除。"));
                 }
                 if !summary.takeover_restored.is_empty() {
                     status.push_str(&win_locale::tr_format!(
@@ -1047,7 +1226,13 @@ unsafe fn handle_command(hwnd: HWND, wparam: WPARAM) {
             for id in TAKEOVER_ROW_IDS {
                 set_checked(hwnd, id, true);
             }
-            set_status(hwnd, win_locale::t("已全选所有组件与系统接管项；可自行取消不需要的项目。", "All components and takeover items selected; you can uncheck anything you do not need."));
+            set_status(
+                hwnd,
+                win_locale::t(
+                    "已全选所有组件与系统接管项；可自行取消不需要的项目。",
+                    "All components and takeover items selected; you can uncheck anything you do not need.",
+                ),
+            );
         },
         ID_BTN_CLEAR => unsafe {
             for id in COMPONENT_CHECK_IDS {
@@ -1066,7 +1251,9 @@ unsafe fn handle_command(hwnd: HWND, wparam: WPARAM) {
         id if COMPONENT_CHECK_IDS.contains(&id) || TAKEOVER_ROW_IDS.contains(&id) => unsafe {
             set_status(
                 hwnd,
-                win_locale::tr("选择已更新：点击“开始安装”安装并接管所选功能，或点击“卸载所选组件”恢复原系统并卸载。"),
+                win_locale::tr(
+                    "选择已更新：点击“开始安装”安装并接管所选功能，或点击“卸载所选组件”恢复原系统并卸载。",
+                ),
             );
         },
         _ => {}
@@ -1398,7 +1585,10 @@ fn run_gui() -> i32 {
 
         let token = ui::gdiplus_startup();
         if token == 0 {
-            eprintln!("{}", win_locale::tr_format!("初始化 GDI+ 失败，无法绘制安装器界面。"));
+            eprintln!(
+                "{}",
+                win_locale::tr_format!("初始化 GDI+ 失败，无法绘制安装器界面。")
+            );
             return 1;
         }
 
@@ -1434,7 +1624,11 @@ fn run_gui() -> i32 {
         let init_scale = ui::scale_from_dpi(GetDpiForSystem());
         let width = (820.0 * init_scale).round() as i32;
         let height = (900.0 * init_scale).round() as i32;
-        let title = wide(&format!("WinShell-RS {} v{}", win_locale::t("安装器", "Installer"), env!("CARGO_PKG_VERSION")));
+        let title = wide(&format!(
+            "WinShell-RS {} v{}",
+            win_locale::t("安装器", "Installer"),
+            env!("CARGO_PKG_VERSION")
+        ));
         let style = 0x02CA_0000u32; // WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN
         let hwnd = match CreateWindowExW(
             WINDOW_EX_STYLE(0),

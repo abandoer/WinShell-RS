@@ -23,17 +23,25 @@ pub mod backup;
 pub mod engine;
 pub mod plan;
 pub mod policy;
+pub mod protected_backup;
 pub mod registry;
 
-pub use backup::{BackupSnapshot, LoadBackupError, SavedValue, load_snapshot, save_snapshot};
+pub use backup::{
+    BackupSnapshot, LoadBackupError, SavedValue, load_snapshot, save_snapshot,
+    validate_shell_snapshot_safety,
+};
 pub use engine::{
-    ApplyOutcome, EngineError, HiveRouting, cleanup_drill, default_backup_path, install,
-    install_confirmed_production, install_confirmed_production_for, restore,
-    restore_confirmed_production, status,
+    ApplyOutcome, EngineError, HiveRouting, cleanup_drill, default_backup_path,
+    default_restore_backup_path, install, install_confirmed_production,
+    install_confirmed_production_for, restore, restore_confirmed_production, status,
 };
 pub use plan::{
     PlanFeatures, PlanOptions, PlannedValue, build_plan, build_plan_for, format_value,
     is_planned_target, plan_warnings, plan_warnings_for,
 };
 pub use policy::{CrashPolicy, WatchdogAction};
+pub use protected_backup::{
+    backup_scope_key, default_state_dir, protected_shell_backup_path_for_state_dir,
+    resolve_production_restore_backup_path,
+};
 pub use registry::{Hive, RegValueData, RegistryBase};

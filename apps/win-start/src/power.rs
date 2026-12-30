@@ -72,8 +72,9 @@ impl PowerAction {
     /// Executes the action. Returns `Ok(())` once Windows accepted the request.
     pub fn execute(self) -> Result<(), String> {
         match self {
-            Self::Lock => unsafe { LockWorkStation() }
-                .map_err(|error| win_locale::tr_format!("LockWorkStation 失败：{}", error.code().0)),
+            Self::Lock => unsafe { LockWorkStation() }.map_err(|error| {
+                win_locale::tr_format!("LockWorkStation 失败：{}", error.code().0)
+            }),
             Self::SignOut => {
                 enable_shutdown_privilege()?;
                 shdn_flags(EWX_LOGOFF)
@@ -85,7 +86,9 @@ impl PowerAction {
                     Ok(())
                 } else {
                     let code = unsafe { windows::Win32::Foundation::GetLastError().0 };
-                    Err(win_locale::tr_format!("SetSuspendState 失败（Win32 错误 {code}）"))
+                    Err(win_locale::tr_format!(
+                        "SetSuspendState 失败（Win32 错误 {code}）"
+                    ))
                 }
             }
             Self::ShutDown => {
@@ -121,8 +124,9 @@ fn enable_shutdown_privilege() -> Result<(), String> {
         .map_err(|error| win_locale::tr_format!("OpenProcessToken 失败：{}", error.code().0))?;
         let result = (|| -> Result<(), String> {
             let mut luid = LUID::default();
-            LookupPrivilegeValueW(PCWSTR::null(), SE_SHUTDOWN_NAME, &mut luid)
-                .map_err(|error| win_locale::tr_format!("LookupPrivilegeValueW 失败：{}", error.code().0))?;
+            LookupPrivilegeValueW(PCWSTR::null(), SE_SHUTDOWN_NAME, &mut luid).map_err(
+                |error| win_locale::tr_format!("LookupPrivilegeValueW 失败：{}", error.code().0),
+            )?;
             let privileges = TOKEN_PRIVILEGES {
                 PrivilegeCount: 1,
                 Privileges: [LUID_AND_ATTRIBUTES {
@@ -130,11 +134,14 @@ fn enable_shutdown_privilege() -> Result<(), String> {
                     Attributes: SE_PRIVILEGE_ENABLED,
                 }],
             };
-            AdjustTokenPrivileges(token, false, Some(&privileges), 0, None, None)
-                .map_err(|error| win_locale::tr_format!("AdjustTokenPrivileges 失败：{}", error.code().0))?;
+            AdjustTokenPrivileges(token, false, Some(&privileges), 0, None, None).map_err(
+                |error| win_locale::tr_format!("AdjustTokenPrivileges 失败：{}", error.code().0),
+            )?;
             let code = windows::Win32::Foundation::GetLastError().0;
             if code != 0 {
-                return Err(win_locale::tr_format!("SE_SHUTDOWN_NAME 未授予（Win32 错误 {code}）"));
+                return Err(win_locale::tr_format!(
+                    "SE_SHUTDOWN_NAME 未授予（Win32 错误 {code}）"
+                ));
             }
             Ok(())
         })();

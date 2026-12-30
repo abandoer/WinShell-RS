@@ -20,17 +20,19 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering}
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use windows::Win32::Foundation::{
-    COLORREF, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, FILETIME, GlobalFree, HANDLE, HGLOBAL,
-    HWND, LPARAM, POINT, SIZE, SYSTEMTIME, WPARAM,
+    COLORREF, CloseHandle, ERROR_FILE_NOT_FOUND, ERROR_PATH_NOT_FOUND, FILETIME, GlobalFree,
+    HANDLE, HGLOBAL, HWND, LPARAM, POINT, SIZE, SYSTEMTIME, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits,
     GetObjectW, HBITMAP, HDC, HGDIOBJ, ReleaseDC,
 };
 use windows::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL, FILE_FLAGS_AND_ATTRIBUTES, FindClose,
-    FindFirstFileW, FindNextFileW, GetDiskFreeSpaceExW, GetDriveTypeW, GetLogicalDrives,
-    GetVolumeInformationW, WIN32_FIND_DATAW,
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_NORMAL,
+    FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAGS_AND_ATTRIBUTES,
+    FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FindClose,
+    FindFirstFileW, FindNextFileW, GetDiskFreeSpaceExW, GetDriveTypeW, GetFileInformationByHandle,
+    GetLogicalDrives, GetVolumeInformationW, OPEN_EXISTING, WIN32_FIND_DATAW,
 };
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize, IDataObject,
@@ -49,31 +51,29 @@ use windows::Win32::System::Time::FileTimeToSystemTime;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_RBUTTON};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    BHID_DataObject, BHID_SFUIObject, CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX, DROPFILES, GCS_VERBW,
-    DragQueryFileW, FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, HDROP,
-    IContextMenu, IContextMenu2, IContextMenu3, IShellFolder, IShellItem, IShellItemArray,
-    IShellItemImageFactory, IShellView, SHBindToParent, SHCNE_UPDATEDIR, SHCNF_PATHW,
-    SHChangeNotify, SHCreateItemFromParsingName, SHCreateShellItemArrayFromIDLists,
-    SHObjectProperties, SHOP_FILEPATH,
+    BHID_DataObject, BHID_SFUIObject, CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX, DROPFILES,
+    DragQueryFileW, FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+    GCS_VERBW, HDROP, IContextMenu, IContextMenu2, IContextMenu3, IShellFolder, IShellItem,
+    IShellItemArray, IShellItemImageFactory, IShellView, SHBindToParent, SHCNE_UPDATEDIR,
+    SHCNF_PATHW, SHChangeNotify, SHCreateItemFromParsingName, SHCreateShellItemArrayFromIDLists,
     SHDefExtractIconW, SHFILEINFOW, SHFILEOPSTRUCTW, SHFileOperationW, SHGFI_DISPLAYNAME,
     SHGFI_ICON, SHGFI_LARGEICON, SHGFI_SMALLICON, SHGFI_USEFILEATTRIBUTES, SHGSI_ICON,
     SHGSI_ICONLOCATION, SHGSI_LARGEICON, SHGetDesktopFolder, SHGetFileInfoW, SHGetStockIconInfo,
-    SHMultiFileProperties, SHParseDisplayName, SHQUERYRBINFO, SHQueryRecycleBinW, SHSTOCKICONINFO,
-    SIGDN_NORMALDISPLAY, SIID_RECYCLER, SIID_RECYCLERFULL, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY,
-    SIIGBF_THUMBNAILONLY, SVGIO_BACKGROUND, StrCmpLogicalW,
+    SHMultiFileProperties, SHOP_FILEPATH, SHObjectProperties, SHParseDisplayName, SHQUERYRBINFO,
+    SHQueryRecycleBinW, SHSTOCKICONINFO, SIGDN_NORMALDISPLAY, SIID_RECYCLER, SIID_RECYCLERFULL,
+    SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY, SVGIO_BACKGROUND, StrCmpLogicalW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CallWindowProcW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DeleteMenu,
     DestroyIcon, DestroyMenu, DestroyWindow, DispatchMessageW, EnumWindows, GWLP_USERDATA,
-    GWLP_WNDPROC, GetClassNameW, GetCursorPos, IsWindow, IsWindowVisible, ModifyMenuW, MF_DISABLED,
-    GetIconInfo, GetMenuItemCount, GetMenuStringW, GetSubMenu, GetWindowLongPtrW, HICON, HMENU,
-    ICONINFO, InsertMenuW, LWA_ALPHA, MENUITEMINFOW, MF_BYPOSITION, MF_CHECKED, MF_GRAYED,
-    MF_POPUP, MF_SEPARATOR, MF_STRING, MIIM_ID, MIIM_STATE, MFS_ENABLED, MSG, PM_REMOVE,
-    PeekMessageW, PostMessageW, SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
-    SetForegroundWindow, SetLayeredWindowAttributes, SetMenuItemInfoW, SetWindowLongPtrW,
-    ShowWindow, TrackPopupMenuEx, TranslateMessage, WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM,
-    WM_MENUCHAR, WM_MENUSELECT, WM_NULL, WNDPROC, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-    WS_POPUP,
+    GWLP_WNDPROC, GetClassNameW, GetCursorPos, GetIconInfo, GetMenuItemCount, GetMenuStringW,
+    GetSubMenu, GetWindowLongPtrW, HICON, HMENU, ICONINFO, InsertMenuW, IsWindow, IsWindowVisible,
+    LWA_ALPHA, MENUITEMINFOW, MF_BYPOSITION, MF_CHECKED, MF_DISABLED, MF_GRAYED, MF_POPUP,
+    MF_SEPARATOR, MF_STRING, MFS_ENABLED, MIIM_ID, MIIM_STATE, MSG, ModifyMenuW, PM_REMOVE,
+    PeekMessageW, PostMessageW, SW_SHOWNOACTIVATE, SW_SHOWNORMAL, SetForegroundWindow,
+    SetLayeredWindowAttributes, SetMenuItemInfoW, SetWindowLongPtrW, ShowWindow, TrackPopupMenuEx,
+    TranslateMessage, WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR, WM_MENUSELECT,
+    WM_NULL, WNDPROC, WS_EX_LAYERED, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
 };
 use windows::core::{BOOL, HRESULT, Interface, PCSTR, PCWSTR};
 
@@ -2808,8 +2808,56 @@ pub fn create_shortcut(
     result.map_err(|err| err.code().0 as u32)
 }
 
+/// Opens `path` without following a final reparse point and returns the
+/// volume serial / file index identity used to distinguish a case-only alias
+/// of the source entry from a real destination conflict.
+fn entry_file_identity(path: &Path) -> Option<(u32, u32, u32)> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let handle = unsafe {
+        CreateFileW(
+            windows::core::PCWSTR(wide.as_ptr()),
+            FILE_READ_ATTRIBUTES.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+            None,
+        )
+    }
+    .ok()?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    let ok = unsafe { GetFileInformationByHandle(handle, &mut info) }.is_ok();
+    let _ = unsafe { CloseHandle(handle) };
+    ok.then_some((
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+    ))
+}
+
+fn same_file_entry(first: &Path, second: &Path) -> bool {
+    match (entry_file_identity(first), entry_file_identity(second)) {
+        (Some(a), Some(b)) => a == b,
+        _ => false,
+    }
+}
+
+/// True only for a case-only spelling change of the same directory entry.
+/// Checking the names as well as the file identity prevents a distinct hard
+/// link to the same file (or another alias) from bypassing the destination
+/// conflict check while still allowing case-only renames on case-insensitive
+/// volumes.
+fn is_case_only_name_change(path: &Path, new_name: &str) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|old| old.to_lowercase() == new_name.to_lowercase())
+}
+
 /// Renames a file or folder in place (same parent directory). Returns the new path.
 /// Refuses invalid names (123) and existing destination names (183) instead of overwriting.
+/// On case-insensitive volumes a case-only rename resolves the destination to
+/// the source entry itself and is therefore allowed to proceed.
 pub fn rename_entry(path: &Path, new_name: &str) -> Result<PathBuf, u32> {
     validate_entry_name(new_name)?;
     let Some(parent) = path.parent() else {
@@ -2819,7 +2867,9 @@ pub fn rename_entry(path: &Path, new_name: &str) -> Result<PathBuf, u32> {
     if path == target {
         return Ok(target);
     }
-    if path_exists_no_follow(&target) {
+    if path_exists_no_follow(&target)
+        && !(is_case_only_name_change(path, new_name) && same_file_entry(path, &target))
+    {
         return Err(183);
     }
     std::fs::rename(path, &target).map_err(|err| err.raw_os_error().unwrap_or(1) as u32)?;
@@ -3007,12 +3057,7 @@ fn copy_dir_recursive_progress(
                 Err(err) => return Err(io_code(err)),
             }
             copy_file_atomic(
-                &child_src,
-                &child_dst,
-                overwrite,
-                bytes_done,
-                cancel,
-                progress,
+                &child_src, &child_dst, overwrite, bytes_done, cancel, progress,
             )?;
         }
     }
@@ -3543,7 +3588,10 @@ unsafe fn shell_command_canonical_verb(ctx: &IContextMenu, offset: u32) -> Optio
             buffer.len() as u32,
         );
         if result.is_ok() {
-            let len = buffer.iter().position(|&unit| unit == 0).unwrap_or(buffer.len());
+            let len = buffer
+                .iter()
+                .position(|&unit| unit == 0)
+                .unwrap_or(buffer.len());
             if len > 0 {
                 let mut verb: Vec<u16> = buffer[..len].to_vec();
                 verb.push(0);
@@ -4013,11 +4061,7 @@ fn is_choose_another_app_label(label: &str) -> bool {
     )
 }
 
-unsafe fn rewrite_menu_item_id(
-    menu: HMENU,
-    index: i32,
-    host_id: u32,
-) -> bool {
+unsafe fn rewrite_menu_item_id(menu: HMENU, index: i32, host_id: u32) -> bool {
     let info = MENUITEMINFOW {
         cbSize: size_of::<MENUITEMINFOW>() as u32,
         fMask: MIIM_ID,
@@ -4108,13 +4152,37 @@ unsafe fn build_view_submenu(
                 win_locale::tr("超大图标(&X)"),
             );
         }
-        add(BG_CMD_VIEW_LARGE, ShellViewStyle::Large, win_locale::tr("大图标(&R)"));
-        add(BG_CMD_VIEW_MEDIUM, ShellViewStyle::Medium, win_locale::tr("中等图标(&M)"));
-        add(BG_CMD_VIEW_SMALL, ShellViewStyle::Small, win_locale::tr("小图标(&N)"));
+        add(
+            BG_CMD_VIEW_LARGE,
+            ShellViewStyle::Large,
+            win_locale::tr("大图标(&R)"),
+        );
+        add(
+            BG_CMD_VIEW_MEDIUM,
+            ShellViewStyle::Medium,
+            win_locale::tr("中等图标(&M)"),
+        );
+        add(
+            BG_CMD_VIEW_SMALL,
+            ShellViewStyle::Small,
+            win_locale::tr("小图标(&N)"),
+        );
         if !desktop {
-            add(BG_CMD_VIEW_LIST, ShellViewStyle::List, win_locale::tr("列表(&L)"));
-            add(BG_CMD_VIEW_DETAILS, ShellViewStyle::Details, win_locale::tr("详细信息(&D)"));
-            add(BG_CMD_VIEW_TILES, ShellViewStyle::Tiles, win_locale::tr("平铺(&S)"));
+            add(
+                BG_CMD_VIEW_LIST,
+                ShellViewStyle::List,
+                win_locale::tr("列表(&L)"),
+            );
+            add(
+                BG_CMD_VIEW_DETAILS,
+                ShellViewStyle::Details,
+                win_locale::tr("详细信息(&D)"),
+            );
+            add(
+                BG_CMD_VIEW_TILES,
+                ShellViewStyle::Tiles,
+                win_locale::tr("平铺(&S)"),
+            );
         }
         append_labeled_item(menu, MF_SEPARATOR, 0, "");
         append_labeled_item(
@@ -4146,17 +4214,45 @@ unsafe fn build_sort_submenu(desktop: bool, state: ShellBackgroundMenuState) -> 
         let menu = CreatePopupMenu().ok()?;
         let entries: [(u32, ShellSortKey, &str); 4] = if desktop {
             [
-                (BG_CMD_SORT_NAME, ShellSortKey::Name, win_locale::tr("名称(&N)")),
-                (BG_CMD_SORT_SECOND, ShellSortKey::Size, win_locale::tr("大小")),
-                (BG_CMD_SORT_TYPE, ShellSortKey::Type, win_locale::tr("项目类型")),
-                (BG_CMD_SORT_FOURTH, ShellSortKey::Modified, win_locale::tr("修改日期")),
+                (
+                    BG_CMD_SORT_NAME,
+                    ShellSortKey::Name,
+                    win_locale::tr("名称(&N)"),
+                ),
+                (
+                    BG_CMD_SORT_SECOND,
+                    ShellSortKey::Size,
+                    win_locale::tr("大小"),
+                ),
+                (
+                    BG_CMD_SORT_TYPE,
+                    ShellSortKey::Type,
+                    win_locale::tr("项目类型"),
+                ),
+                (
+                    BG_CMD_SORT_FOURTH,
+                    ShellSortKey::Modified,
+                    win_locale::tr("修改日期"),
+                ),
             ]
         } else {
             [
-                (BG_CMD_SORT_NAME, ShellSortKey::Name, win_locale::tr("名称(&N)")),
-                (BG_CMD_SORT_SECOND, ShellSortKey::Modified, win_locale::tr("修改日期")),
+                (
+                    BG_CMD_SORT_NAME,
+                    ShellSortKey::Name,
+                    win_locale::tr("名称(&N)"),
+                ),
+                (
+                    BG_CMD_SORT_SECOND,
+                    ShellSortKey::Modified,
+                    win_locale::tr("修改日期"),
+                ),
                 (BG_CMD_SORT_TYPE, ShellSortKey::Type, win_locale::tr("类型")),
-                (BG_CMD_SORT_FOURTH, ShellSortKey::Size, win_locale::tr("大小")),
+                (
+                    BG_CMD_SORT_FOURTH,
+                    ShellSortKey::Size,
+                    win_locale::tr("大小"),
+                ),
             ]
         };
         for (id, key, label) in entries {
@@ -4342,7 +4438,8 @@ unsafe fn prepare_background_menu(menu: HMENU, desktop: bool, state: ShellBackgr
                     }
                     continue;
                 }
-                let host_id = if label.starts_with("属性") || label.starts_with("屬性")
+                let host_id = if label.starts_with("属性")
+                    || label.starts_with("屬性")
                     || label == "properties"
                 {
                     Some(BG_CMD_PROPERTIES)
@@ -4730,21 +4827,13 @@ fn open_folder_property_page(folder: &Path, page: Option<&str>) -> Result<(), u3
                 .encode_wide()
                 .chain(std::iter::once(0))
                 .collect();
-            let page_wide: Option<Vec<u16>> = page.as_ref().map(|value| {
-                value
-                    .encode_utf16()
-                    .chain(std::iter::once(0))
-                    .collect()
-            });
+            let page_wide: Option<Vec<u16>> = page
+                .as_ref()
+                .map(|value| value.encode_utf16().chain(std::iter::once(0)).collect());
             let page_ptr = page_wide
                 .as_ref()
                 .map_or(PCWSTR::null(), |value| PCWSTR(value.as_ptr()));
-            let _ = SHObjectProperties(
-                None,
-                SHOP_FILEPATH,
-                PCWSTR(wide.as_ptr()),
-                page_ptr,
-            );
+            let _ = SHObjectProperties(None, SHOP_FILEPATH, PCWSTR(wide.as_ptr()), page_ptr);
             if co_init.is_ok() {
                 CoUninitialize();
             }
@@ -4899,9 +4988,7 @@ unsafe extern "system" fn collect_shell_dialog_window(hwnd: HWND, lparam: LPARAM
     if unsafe { IsWindowVisible(hwnd) }.as_bool() {
         let mut class_name = [0u16; 32];
         let length = unsafe { GetClassNameW(hwnd, &mut class_name) };
-        if length > 0
-            && String::from_utf16_lossy(&class_name[..length as usize]) == "#32770"
-        {
+        if length > 0 && String::from_utf16_lossy(&class_name[..length as usize]) == "#32770" {
             let windows = unsafe { &mut *(lparam.0 as *mut Vec<HWND>) };
             windows.push(hwnd);
         }
@@ -4959,8 +5046,8 @@ pub fn show_multi_properties(paths: &[PathBuf]) -> Result<(), u32> {
                         .map_err(|err| err.code().0 as u32)?;
                     pidls.push(pidl);
                 }
-                let parent: IShellFolder =
-                    SHBindToParent(pidls[0] as *const _, None).map_err(|err| err.code().0 as u32)?;
+                let parent: IShellFolder = SHBindToParent(pidls[0] as *const _, None)
+                    .map_err(|err| err.code().0 as u32)?;
                 let mut children: Vec<*const ITEMIDLIST> = Vec::with_capacity(pidls.len());
                 for &pidl in &pidls {
                     let mut child: *mut ITEMIDLIST = std::ptr::null_mut();
@@ -4976,7 +5063,8 @@ pub fn show_multi_properties(paths: &[PathBuf]) -> Result<(), u32> {
                     .GetUIObjectOf(HWND::default(), &children, None)
                     .map_err(|err| err.code().0 as u32)?;
                 let before = visible_shell_dialog_windows();
-                let call = SHMultiFileProperties(&data_object, 0).map_err(|err| err.code().0 as u32);
+                let call =
+                    SHMultiFileProperties(&data_object, 0).map_err(|err| err.code().0 as u32);
                 if call.is_ok() {
                     let start = Instant::now();
                     let mut target: Option<HWND> = None;
@@ -5584,10 +5672,36 @@ mod tests {
         let renamed_file = rename_entry(&file, "new.txt").unwrap();
         assert!(renamed_file.exists());
         assert!(!file.exists());
+        // Case-only rename on a case-insensitive volume must update the
+        // displayed name instead of returning ERROR_ALREADY_EXISTS (183).
+        let case_file = dir.join("CaseName.txt");
+        std::fs::write(&case_file, b"case").unwrap();
+        let case_renamed = rename_entry(&case_file, "casename.txt").unwrap();
+        assert_eq!(case_renamed, dir.join("casename.txt"));
+        assert_eq!(std::fs::read(&case_renamed).unwrap(), b"case");
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect();
+        assert!(names.iter().any(|name| name == "casename.txt"), "{names:?}");
+        assert!(
+            !names.iter().any(|name| name == "CaseName.txt"),
+            "{names:?}"
+        );
         assert_eq!(
             rename_entry(&renamed_dir, "已重命名"),
             Ok(renamed_dir.clone())
         );
+        // A distinct hard link shares the file identity but is not a case-only
+        // rename, so it must still be rejected as an existing destination.
+        let hard = dir.join("hard.txt");
+        let hard_alias = dir.join("hard-alias.txt");
+        std::fs::write(&hard, b"hard").unwrap();
+        std::fs::hard_link(&hard, &hard_alias).unwrap();
+        assert_eq!(rename_entry(&hard, "hard-alias.txt"), Err(183));
+        assert!(hard.exists());
+        assert!(hard_alias.exists());
 
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -5695,12 +5809,18 @@ mod tests {
         std::fs::write(&file, b"notes").unwrap();
         assert!(!is_recycle_payload(&folder));
         assert!(!is_recycle_payload(&file));
-        assert_eq!(strip_recycle_prefix("$R新建文件夹", "$r"), Some("新建文件夹"));
+        assert_eq!(
+            strip_recycle_prefix("$R新建文件夹", "$r"),
+            Some("新建文件夹")
+        );
         assert_eq!(strip_recycle_prefix("新建文件夹", "$R"), None);
         assert_eq!(strip_recycle_prefix("新", "$I"), None);
         let payload = dir.join("$R中文载荷");
         std::fs::create_dir_all(&payload).unwrap();
-        assert_eq!(recycle_info_path_for(&payload), Some(dir.join("$I中文载荷")));
+        assert_eq!(
+            recycle_info_path_for(&payload),
+            Some(dir.join("$I中文载荷"))
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -7110,7 +7230,7 @@ mod tests {
     fn prepare_background_menu_rewrites_and_disables_stale_undo_delete() {
         unsafe {
             use windows::Win32::UI::WindowsAndMessaging::{
-                AppendMenuW, CreatePopupMenu, DestroyMenu, GetMenuState, GetMenuItemID,
+                AppendMenuW, CreatePopupMenu, DestroyMenu, GetMenuItemID, GetMenuState,
             };
             let add_popup = |menu: HMENU, sub: HMENU, label: &str| {
                 let wide = wide_menu_text(label);
@@ -7147,8 +7267,7 @@ mod tests {
                     ));
                 }
             }
-            let (id, state) =
-                undo.expect("raw undo-delete item must be rewritten, not removed");
+            let (id, state) = undo.expect("raw undo-delete item must be rewritten, not removed");
             assert_eq!(id, BG_CMD_UNDO_DELETE);
             assert_ne!(
                 state & MF_GRAYED.0,
@@ -7325,7 +7444,10 @@ mod tests {
                 copy_entry_with_progress(&src2, &dest2, true, &cancel, &mut |_, _| {}),
                 Err(ERR_NOT_SUPPORTED_REPARSE)
             );
-            assert_eq!(std::fs::read(outside.join("secret.txt")).unwrap(), b"secret");
+            assert_eq!(
+                std::fs::read(outside.join("secret.txt")).unwrap(),
+                b"secret"
+            );
             assert!(!outside.join("new.txt").exists());
         } else {
             eprintln!("junction fixture unavailable; skipping reparse assertions");
@@ -7357,23 +7479,34 @@ mod tests {
         );
         for entry in std::fs::read_dir(&dest).unwrap().flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            assert!(!name.starts_with(".winshell-tmp-"), "temp file leaked: {name}");
+            assert!(
+                !name.starts_with(".winshell-tmp-"),
+                "temp file leaked: {name}"
+            );
         }
 
         let fresh = dir.join("fresh");
         std::fs::create_dir_all(&fresh).unwrap();
         let cancel2 = AtomicBool::new(false);
-        let result =
-            copy_entry_with_progress(&src.join("big.bin"), &fresh, false, &cancel2, &mut |done, _| {
+        let result = copy_entry_with_progress(
+            &src.join("big.bin"),
+            &fresh,
+            false,
+            &cancel2,
+            &mut |done, _| {
                 if done > 0 {
                     cancel2.store(true, Ordering::Relaxed);
                 }
-            });
+            },
+        );
         assert_eq!(result, Err(ERR_CANCELLED));
         assert!(!fresh.join("big.bin").exists());
         for entry in std::fs::read_dir(&fresh).unwrap().flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
-            assert!(!name.starts_with(".winshell-tmp-"), "temp file leaked: {name}");
+            assert!(
+                !name.starts_with(".winshell-tmp-"),
+                "temp file leaked: {name}"
+            );
         }
         remove_path_tree(&dir).unwrap();
     }

@@ -245,7 +245,10 @@ fn is_internal_shell_process(pid: u32, exe_name: &str) -> bool {
 /// `taskmgr` and `island` are user-facing apps. If another process's command
 /// line cannot be read, keep it visible rather than hiding user windows.
 fn internal_shell_process_from(name: &str, args: Option<&[String]>) -> bool {
-    if !matches!(name, "win-shell.exe" | "win-shell-host.exe" | "win-start.exe") {
+    if !matches!(
+        name,
+        "win-shell.exe" | "win-shell-host.exe" | "win-start.exe"
+    ) {
         return false;
     }
     let mode = args
@@ -306,8 +309,7 @@ fn build_base_rows(
                 pids: vec![p.pid],
                 group_key: (!key.is_empty()).then_some(key),
                 expanded: true,
-                has_window: visible.contains(&p.pid)
-                    && !is_internal_shell_process(p.pid, &p.name),
+                has_window: visible.contains(&p.pid) && !is_internal_shell_process(p.pid, &p.name),
                 protected,
                 efficiency: p.efficiency_mode,
                 cpu: p.cpu_percent,
@@ -888,7 +890,11 @@ impl ProcessTable {
         if row.is_section() {
             let key = row.group_key.clone().unwrap_or_default();
             let collapsed = self.collapsed.clone();
-            let label = if row.expanded { win_locale::tr("折叠") } else { win_locale::tr("展开") };
+            let label = if row.expanded {
+                win_locale::tr("折叠")
+            } else {
+                win_locale::tr("展开")
+            };
             return menu.item(
                 PopupMenuItem::new(label).on_click(move |_, _, cx: &mut App| {
                     {
@@ -909,7 +915,11 @@ impl ProcessTable {
         if row.is_group() && row.child_count > 1 {
             let key = row.group_key.clone().unwrap_or_default();
             let collapsed = self.collapsed.clone();
-            let label = if row.expanded { win_locale::tr("折叠") } else { win_locale::tr("展开") };
+            let label = if row.expanded {
+                win_locale::tr("折叠")
+            } else {
+                win_locale::tr("展开")
+            };
             menu = menu.item(
                 PopupMenuItem::new(label).on_click(move |_, _, cx: &mut App| {
                     {
@@ -929,26 +939,28 @@ impl ProcessTable {
         }
         if row.has_window {
             let pid = row.pid;
-            menu = menu.item(
-                PopupMenuItem::new(win_locale::tr("切换到")).on_click(move |_, _, _cx: &mut App| {
+            menu = menu.item(PopupMenuItem::new(win_locale::tr("切换到")).on_click(
+                move |_, _, _cx: &mut App| {
                     let _ = focus_process_window(pid);
-                }),
-            );
+                },
+            ));
         }
         let app = self.app.clone();
         let name = row.name.to_string();
         let pids = row.pids.clone();
-        menu = menu.item(PopupMenuItem::new(win_locale::tr("结束任务")).danger().on_click(
-            move |_, _, cx: &mut App| {
-                let name = name.clone();
-                let pids = pids.clone();
-                if let Some(weak) = app.borrow().clone() {
-                    let _ = weak.update(cx, |app, cx| {
-                        app.request_kill_pids(name, pids, cx);
-                    });
-                }
-            },
-        ));
+        menu = menu.item(
+            PopupMenuItem::new(win_locale::tr("结束任务"))
+                .danger()
+                .on_click(move |_, _, cx: &mut App| {
+                    let name = name.clone();
+                    let pids = pids.clone();
+                    if let Some(weak) = app.borrow().clone() {
+                        let _ = weak.update(cx, |app, cx| {
+                            app.request_kill_pids(name, pids, cx);
+                        });
+                    }
+                }),
+        );
         let app = self.app.clone();
         let pids = row.pids.clone();
         let enable = !row.efficiency;
@@ -967,26 +979,28 @@ impl ProcessTable {
         menu = menu.item(PopupMenuItem::separator());
         let app = self.app.clone();
         let pid = row.pid;
-        menu = menu.item(
-            PopupMenuItem::new(win_locale::tr("转到详细信息")).on_click(move |_, _, cx: &mut App| {
+        menu = menu.item(PopupMenuItem::new(win_locale::tr("转到详细信息")).on_click(
+            move |_, _, cx: &mut App| {
                 if let Some(weak) = app.borrow().clone() {
                     let _ = weak.update(cx, |app, cx| app.open_details_for(pid, cx));
                 }
-            }),
-        );
+            },
+        ));
         let path = row.path.to_string();
         if !path.is_empty() {
             let path_for_open = path.clone();
-            menu = menu.item(PopupMenuItem::new(win_locale::tr("打开文件所在位置")).on_click(
+            menu = menu.item(
+                PopupMenuItem::new(win_locale::tr("打开文件所在位置")).on_click(
+                    move |_, _, _cx: &mut App| {
+                        let _ = open_file_location(&path_for_open);
+                    },
+                ),
+            );
+            menu = menu.item(PopupMenuItem::new(win_locale::tr("属性")).on_click(
                 move |_, _, _cx: &mut App| {
-                    let _ = open_file_location(&path_for_open);
+                    let _ = show_properties(Path::new(&path));
                 },
             ));
-            menu = menu.item(
-                PopupMenuItem::new(win_locale::tr("属性")).on_click(move |_, _, _cx: &mut App| {
-                    let _ = show_properties(Path::new(&path));
-                }),
-            );
         }
         menu
     }
@@ -1655,24 +1669,26 @@ impl TableDelegate for DetailsTable {
         let mut menu = menu;
         if row.has_window {
             let pid = row.pid;
-            menu = menu.item(
-                PopupMenuItem::new(win_locale::tr("切换到")).on_click(move |_, _, _cx: &mut App| {
+            menu = menu.item(PopupMenuItem::new(win_locale::tr("切换到")).on_click(
+                move |_, _, _cx: &mut App| {
                     let _ = focus_process_window(pid);
-                }),
-            );
+                },
+            ));
         }
         let app = self.app.clone();
         let name = row.name.to_string();
         let pids = vec![row.pid];
-        menu = menu.item(PopupMenuItem::new(win_locale::tr("结束任务")).danger().on_click(
-            move |_, _, cx: &mut App| {
-                let name = name.clone();
-                let pids = pids.clone();
-                if let Some(weak) = app.borrow().clone() {
-                    let _ = weak.update(cx, |app, cx| app.request_kill_pids(name, pids, cx));
-                }
-            },
-        ));
+        menu = menu.item(
+            PopupMenuItem::new(win_locale::tr("结束任务"))
+                .danger()
+                .on_click(move |_, _, cx: &mut App| {
+                    let name = name.clone();
+                    let pids = pids.clone();
+                    if let Some(weak) = app.borrow().clone() {
+                        let _ = weak.update(cx, |app, cx| app.request_kill_pids(name, pids, cx));
+                    }
+                }),
+        );
         let app = self.app.clone();
         let pids = vec![row.pid];
         let enable = !row.efficiency;
@@ -1690,16 +1706,18 @@ impl TableDelegate for DetailsTable {
         let path = row.path.to_string();
         if !path.is_empty() {
             let path_for_open = path.clone();
-            menu = menu.item(PopupMenuItem::new(win_locale::tr("打开文件所在位置")).on_click(
+            menu = menu.item(
+                PopupMenuItem::new(win_locale::tr("打开文件所在位置")).on_click(
+                    move |_, _, _cx: &mut App| {
+                        let _ = open_file_location(&path_for_open);
+                    },
+                ),
+            );
+            menu = menu.item(PopupMenuItem::new(win_locale::tr("属性")).on_click(
                 move |_, _, _cx: &mut App| {
-                    let _ = open_file_location(&path_for_open);
+                    let _ = show_properties(Path::new(&path));
                 },
             ));
-            menu = menu.item(
-                PopupMenuItem::new(win_locale::tr("属性")).on_click(move |_, _, _cx: &mut App| {
-                    let _ = show_properties(Path::new(&path));
-                }),
-            );
         }
         menu
     }
@@ -2231,10 +2249,7 @@ mod tests {
         ));
         assert!(internal_shell_process_from(
             "win-shell.exe",
-            Some(&[
-                "win-shell.exe".to_string(),
-                "--settings".to_string()
-            ])
+            Some(&["win-shell.exe".to_string(), "--settings".to_string()])
         ));
         for mode in ["files", "taskmgr", "island"] {
             assert!(!internal_shell_process_from(

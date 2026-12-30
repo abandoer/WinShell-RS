@@ -73,7 +73,10 @@ fn is_taskmgr_launcher_stem(stem: &str) -> bool {
 fn current_exe_stem() -> String {
     std::env::current_exe()
         .ok()
-        .and_then(|path| path.file_stem().map(|stem| stem.to_string_lossy().into_owned()))
+        .and_then(|path| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+        })
         .unwrap_or_default()
 }
 

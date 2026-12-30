@@ -7,17 +7,17 @@
 #[path = "platform.rs"]
 mod platform;
 
+use crate::{
+    ClipItem, IslandData, LocalNow, Reminder, SearchEntry, SearchEntry as Entry, add_shelf_paths,
+    build_search_index, data_dir, export_shelf_item, format_date_zh, load_data, log_line,
+    now_local, parse_reminder, push_clipboard, push_recent, save_data, search_entries, stamp_parts,
+};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
-use crate::{
-    ClipItem, IslandData, LocalNow, Reminder, SearchEntry, SearchEntry as Entry, add_shelf_paths,
-    build_search_index, data_dir, export_shelf_item, format_date_zh, load_data, log_line,
-    now_local, parse_reminder, push_clipboard, push_recent, save_data, search_entries, stamp_parts,
-};
 use win_sysinfo::calendar;
 
 const C_BG: u32 = 0x11141b;
@@ -214,14 +214,23 @@ impl IslandApp {
         let data = load_data(&dir);
         let now = now_local();
         let search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(win_locale::t("搜索应用、设置，或输入文件/文件夹路径…", "Search apps and settings, or enter a file/folder path…"))
+            InputState::new(window, cx).placeholder(win_locale::t(
+                "搜索应用、设置，或输入文件/文件夹路径…",
+                "Search apps and settings, or enter a file/folder path…",
+            ))
         });
         let reminder_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder(win_locale::t("例如：明天 9:30 开会 / 茶 5分钟后 / 周五 18点 健身", "e.g. Meeting tomorrow 9:30 / tea in 5 minutes / gym Friday 18:00"))
+            InputState::new(window, cx).placeholder(win_locale::t(
+                "例如：明天 9:30 开会 / 茶 5分钟后 / 周五 18点 健身",
+                "e.g. Meeting tomorrow 9:30 / tea in 5 minutes / gym Friday 18:00",
+            ))
         });
-        let note_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder(win_locale::t("写点便签，自动保存到本地…", "Write a note; saved locally automatically…")));
+        let note_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(win_locale::t(
+                "写点便签，自动保存到本地…",
+                "Write a note; saved locally automatically…",
+            ))
+        });
         let notes = data.notes.clone();
         note_input.update(cx, |input, cx| input.set_value(notes, window, cx));
         let _ = window;
@@ -833,8 +842,16 @@ impl IslandApp {
                 }
                 self.status = win_locale::tr_format!(
                     "{}已{}",
-                    if wifi { "Wi-Fi" } else { win_locale::tr("蓝牙") },
-                    if on { win_locale::tr("开启") } else { win_locale::tr("关闭") }
+                    if wifi {
+                        "Wi-Fi"
+                    } else {
+                        win_locale::tr("蓝牙")
+                    },
+                    if on {
+                        win_locale::tr("开启")
+                    } else {
+                        win_locale::tr("关闭")
+                    }
                 );
                 log_line(&format!(
                     "radio kind={} on={on}",
@@ -1029,7 +1046,11 @@ impl IslandApp {
                                         }
                                         cx.notify();
                                     }))
-                                    .child(if self.pinned { win_locale::t("已固定", "Pinned") } else { win_locale::t("固定", "Pin") }),
+                                    .child(if self.pinned {
+                                        win_locale::t("已固定", "Pinned")
+                                    } else {
+                                        win_locale::t("固定", "Pin")
+                                    }),
                             )
                             .child(
                                 div()
@@ -1167,7 +1188,9 @@ impl IslandApp {
                     div()
                         .text_size(px(13.))
                         .text_color(rgb(C_MUTED))
-                        .child(win_locale::tr("没有匹配的应用；输入完整文件或文件夹路径后按 Enter 可直接打开。"))
+                        .child(win_locale::tr(
+                            "没有匹配的应用；输入完整文件或文件夹路径后按 Enter 可直接打开。",
+                        ))
                         .into_any_element(),
                 );
             }
@@ -1275,8 +1298,7 @@ impl IslandApp {
                     .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                         if platform::write_clipboard_text(&value).is_ok() {
                             this.last_clipboard = value.clone();
-                            this.last_clipboard_seq =
-                                Some(platform::clipboard_sequence_number());
+                            this.last_clipboard_seq = Some(platform::clipboard_sequence_number());
                             this.status = win_locale::tr("已复制到剪贴板").into();
                             log_line("clipboard_click_copy");
                             cx.notify();
@@ -1330,12 +1352,12 @@ impl IslandApp {
                             .flex()
                             .items_center()
                             .justify_between()
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(C_ACCENT))
-                                    .child(win_locale::tr_format!("剪贴板历史（{}）", self.data.clipboard.len())),
-                            )
+                            .child(div().text_size(px(12.)).text_color(rgb(C_ACCENT)).child(
+                                win_locale::tr_format!(
+                                    "剪贴板历史（{}）",
+                                    self.data.clipboard.len()
+                                ),
+                            ))
                             .child(
                                 div()
                                     .id("clipboard-clear")
@@ -1353,10 +1375,9 @@ impl IslandApp {
                     )
                     .when(self.data.clipboard.is_empty(), |d| {
                         d.child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(C_MUTED))
-                                .child(win_locale::tr("复制文本后会自动记住，点击条目可再次复制。")),
+                            div().text_size(px(12.)).text_color(rgb(C_MUTED)).child(
+                                win_locale::tr("复制文本后会自动记住，点击条目可再次复制。"),
+                            ),
                         )
                     })
                     .children(clip_rows),
@@ -1373,16 +1394,24 @@ impl IslandApp {
                 .grid_cols(7)
                 .gap(px(4.))
                 .children(
-                    [win_locale::tr("日"), win_locale::tr("一"), win_locale::tr("二"), win_locale::tr("三"), win_locale::tr("四"), win_locale::tr("五"), win_locale::tr("六")]
-                        .into_iter()
-                        .map(|d| {
-                            div()
-                                .text_center()
-                                .text_size(px(11.))
-                                .text_color(rgb(C_MUTED))
-                                .child(d)
-                                .into_any_element()
-                        }),
+                    [
+                        win_locale::tr("日"),
+                        win_locale::tr("一"),
+                        win_locale::tr("二"),
+                        win_locale::tr("三"),
+                        win_locale::tr("四"),
+                        win_locale::tr("五"),
+                        win_locale::tr("六"),
+                    ]
+                    .into_iter()
+                    .map(|d| {
+                        div()
+                            .text_center()
+                            .text_size(px(11.))
+                            .text_color(rgb(C_MUTED))
+                            .child(d)
+                            .into_any_element()
+                    }),
                 )
                 .into_any_element(),
         );
@@ -1447,7 +1476,9 @@ impl IslandApp {
                 div()
                     .text_size(px(12.))
                     .text_color(rgb(C_MUTED))
-                    .child(win_locale::tr("还没有提醒。输入“明天 9:30 开会”或“茶 5分钟后”后按 Enter。"))
+                    .child(win_locale::tr(
+                        "还没有提醒。输入“明天 9:30 开会”或“茶 5分钟后”后按 Enter。",
+                    ))
                     .into_any_element(),
             );
         }
@@ -1514,7 +1545,11 @@ impl IslandApp {
                                 div()
                                     .text_size(px(16.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(win_locale::tr_format!("{} 年 {} 月", self.cal_year, self.cal_month)),
+                                    .child(win_locale::tr_format!(
+                                        "{} 年 {} 月",
+                                        self.cal_year,
+                                        self.cal_month
+                                    )),
                             )
                             .child(
                                 div()
@@ -1725,13 +1760,18 @@ impl IslandApp {
                                         &path_text,
                                     )) {
                                         Ok(()) => {
-                                            this.status =
-                                                win_locale::tr("已把文件放到剪贴板，可在目标文件夹 Ctrl+V").into();
+                                            this.status = win_locale::tr(
+                                                "已把文件放到剪贴板，可在目标文件夹 Ctrl+V",
+                                            )
+                                            .into();
                                             log_line(&format!(
                                                 "shelf_clipboard_files path=\"{path_text}\""
                                             ));
                                         }
-                                        Err(err) => this.status = win_locale::tr_format!("写剪贴板失败：{err}"),
+                                        Err(err) => {
+                                            this.status =
+                                                win_locale::tr_format!("写剪贴板失败：{err}")
+                                        }
                                     }
                                     cx.notify();
                                 },
@@ -1756,8 +1796,10 @@ impl IslandApp {
                                             !this.data.shelf_copy,
                                         ) {
                                             Ok(dest) => {
-                                                this.status =
-                                                    win_locale::tr_format!("已导出到 {}", dest.display());
+                                                this.status = win_locale::tr_format!(
+                                                    "已导出到 {}",
+                                                    dest.display()
+                                                );
                                                 if !this.data.shelf_copy {
                                                     this.data.shelf.retain(|s| s.path != item.path);
                                                 }
@@ -1767,7 +1809,10 @@ impl IslandApp {
                                                     dest.display()
                                                 ));
                                             }
-                                            Err(err) => this.status = win_locale::tr_format!("导出失败：{err}"),
+                                            Err(err) => {
+                                                this.status =
+                                                    win_locale::tr_format!("导出失败：{err}")
+                                            }
                                         }
                                     }
                                     cx.notify();
@@ -1806,7 +1851,10 @@ impl IslandApp {
                                 div()
                                     .text_size(px(14.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(win_locale::tr_format!("文件暂存架（{}）", self.data.shelf.len())),
+                                    .child(win_locale::tr_format!(
+                                        "文件暂存架（{}）",
+                                        self.data.shelf.len()
+                                    )),
                             )
                             .child(
                                 div()
@@ -1844,7 +1892,8 @@ impl IslandApp {
                                     let hwnd = own_hwnd();
                                     let paths = platform::pick_files(hwnd);
                                     let added = add_shelf_paths(&mut this.data, &paths);
-                                    this.status = win_locale::tr_format!("已添加 {added} 个文件到暂存架");
+                                    this.status =
+                                        win_locale::tr_format!("已添加 {added} 个文件到暂存架");
                                     this.save();
                                     log_line(&format!("shelf_add count={added}"));
                                     cx.notify();
@@ -1874,11 +1923,23 @@ impl IslandApp {
             .unwrap_or_else(|| win_locale::tr("不可用").into());
         let wifi_label = self
             .wifi
-            .map(|on| if on { win_locale::tr("已开启") } else { win_locale::tr("已关闭") })
+            .map(|on| {
+                if on {
+                    win_locale::tr("已开启")
+                } else {
+                    win_locale::tr("已关闭")
+                }
+            })
             .unwrap_or(win_locale::tr("不可用"));
         let bt_label = self
             .bt
-            .map(|on| if on { win_locale::tr("已开启") } else { win_locale::tr("已关闭") })
+            .map(|on| {
+                if on {
+                    win_locale::tr("已开启")
+                } else {
+                    win_locale::tr("已关闭")
+                }
+            })
             .unwrap_or(win_locale::tr("不可用"));
         div()
             .flex()
@@ -1986,7 +2047,8 @@ impl IslandApp {
                                 cx,
                                 move |this, cx| {
                                     if let Err(code) = win_sysinfo::terminate_process(pid) {
-                                        this.status = win_locale::tr_format!("结束失败 error={code}");
+                                        this.status =
+                                            win_locale::tr_format!("结束失败 error={code}");
                                     } else {
                                         this.status = win_locale::tr_format!("已结束 PID {pid}");
                                         log_line(&format!("task_kill pid={pid}"));
@@ -2014,15 +2076,13 @@ impl IslandApp {
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(win_locale::t("轻量任务管理器", "Compact Task Manager")),
                     )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(C_ACCENT))
-                            .child(win_locale::tr_format!(
-                                "CPU {:.1}%    内存 {}%",
-                                self.cpu_percent, self.mem_percent
-                            )),
-                    ),
+                    .child(div().text_size(px(12.)).text_color(rgb(C_ACCENT)).child(
+                        win_locale::tr_format!(
+                            "CPU {:.1}%    内存 {}%",
+                            self.cpu_percent,
+                            self.mem_percent
+                        ),
+                    )),
             )
             .child(div().flex().flex_col().gap(px(4.)).children(rows))
             .into_any_element()
@@ -2245,9 +2305,12 @@ pub fn run() {
         }
         if args[i] == "--help" || args[i] == "-h" {
             println!("{}", win_locale::tr_format!("WinShell Island — 顶部灵动岛"));
-            println!("{}", win_locale::tr_format!(
-                "用法: win-shell.exe island [--tab music|search|calendar|notes|shelf|controls|tasks|tools]"
-            ));
+            println!(
+                "{}",
+                win_locale::tr_format!(
+                    "用法: win-shell.exe island [--tab music|search|calendar|notes|shelf|controls|tasks|tools]"
+                )
+            );
             return;
         }
         i += 1;

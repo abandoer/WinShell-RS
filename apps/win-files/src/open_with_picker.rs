@@ -134,7 +134,9 @@ impl OpenWithPicker {
             }
             Err(code) => {
                 self.notice = None;
-                self.error = Some(win_locale::tr_format!("无法使用所选应用打开此文件（0x{code:08X}）"));
+                self.error = Some(win_locale::tr_format!(
+                    "无法使用所选应用打开此文件（0x{code:08X}）"
+                ));
                 cx.notify();
             }
         }
@@ -227,25 +229,23 @@ impl Render for OpenWithPicker {
             .overflow_y_scroll()
             .gap(px(2.));
         if self.choices.is_empty() {
-            list = list.child(
-                v_flex()
-                    .w_full()
-                    .py(px(28.))
-                    .items_center()
-                    .gap(px(6.))
-                    .child(
-                        div()
-                            .text_base()
-                            .text_color(rgb(p.text))
-                            .child(win_locale::tr("未找到可用于打开此文件的应用")),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(rgb(p.text_muted))
-                            .child(win_locale::tr("请点击下方“选择其他应用…”手动指定应用程序。")),
-                    ),
-            );
+            list =
+                list.child(
+                    v_flex()
+                        .w_full()
+                        .py(px(28.))
+                        .items_center()
+                        .gap(px(6.))
+                        .child(
+                            div()
+                                .text_base()
+                                .text_color(rgb(p.text))
+                                .child(win_locale::tr("未找到可用于打开此文件的应用")),
+                        )
+                        .child(div().text_sm().text_color(rgb(p.text_muted)).child(
+                            win_locale::tr("请点击下方“选择其他应用…”手动指定应用程序。"),
+                        )),
+                );
         }
         for index in 0..self.choices.len() {
             let choice = &self.choices[index];
@@ -293,17 +293,13 @@ impl Render for OpenWithPicker {
                     .when(!is_selected, |row| row.hover(move |style| style.bg(p.card)))
                     .child(row_icon)
                     .child(
-                        v_flex()
-                            .min_w_0()
-                            .flex_1()
-                            .gap(px(1.))
-                            .child(
-                                div()
-                                    .text_base()
-                                    .text_color(rgb(p.text))
-                                    .truncate()
-                                    .child(choice.ui_name.clone()),
-                            ),
+                        v_flex().min_w_0().flex_1().gap(px(1.)).child(
+                            div()
+                                .text_base()
+                                .text_color(rgb(p.text))
+                                .truncate()
+                                .child(choice.ui_name.clone()),
+                        ),
                     )
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.selected = Some(index);

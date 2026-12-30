@@ -7495,7 +7495,7 @@ dependencies = [
 
 [[package]]
 name = "win-files"
-version = "0.3.13"
+version = "0.3.14"
 dependencies = [
  "gpui-kit",
  "win-fs",
@@ -7506,7 +7506,7 @@ dependencies = [
 
 [[package]]
 name = "win-fs"
-version = "0.3.13"
+version = "0.3.14"
 dependencies = [
  "png",
  "win-locale",
@@ -7517,7 +7517,7 @@ dependencies = [
 
 [[package]]
 name = "win-installer"
-version = "0.3.13"
+version = "0.3.14"
 dependencies = [
  "embed-resource",
  "flate2",
@@ -7529,7 +7529,7 @@ dependencies = [
 
 [[package]]
 name = "win-island"
-version = "0.3.13"
+version = "0.3.14"
 dependencies = [
  "gpui-kit",
  "png",
@@ -7544,7 +7544,7 @@ dependencies = [
 
 [[package]]
 name = "win-locale"
-version = "0.3.13"
+version = "0.3.14"
 dependencies = [
  "win-locale-macros",
  "windows 0.101.0",
@@ -7552,7 +7552,7 @@ dependencies = [
 
 [[package]]
 name = "win-locale-macros"
-version = "0.3.13"
+version = "0.3.14"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -7561,11 +7561,12 @@ dependencies = [
 
 [[package]]
 name = "win-shell"
-version = "0.3.13"
+version = "0.3.14"
 dependencies = [
  "embed-resource",
  "win-files",
  "win-island",
+ "win-locale",
  "win-shell-host",
  "win-start",
  "win-sysinfo",
@@ -7574,7 +7575,7 @@ dependencies = [
 
 [[package]]
 name = "win-shell-host"
-version = "0.3.13"
+version = "0.3.14"
 dependencies = [
  "gpui-kit",
  "win-fs",
@@ -7586,7 +7587,7 @@ dependencies = [
 
 [[package]]
 name = "win-shell-install"
-version = "0.3.13"
+version = "0.3.14"
 dependencies = [
  "embed-resource",
  "win-locale",
@@ -7595,7 +7596,7 @@ dependencies = [
 
 [[package]]
 name = "win-shell-launcher"
-version = "0.3.13"
+version = "0.3.14"
 dependencies = [
  "embed-resource",
  "windows 0.101.0",
@@ -7603,15 +7604,16 @@ dependencies = [
 
 [[package]]
 name = "win-shell-setup"
-version = "0.3.13"
+version = "0.3.14"
 dependencies = [
+ "sha2",
  "win-locale",
  "windows 0.101.0",
 ]
 
 [[package]]
 name = "win-shell-watchdog"
-version = "0.3.13"
+version = "0.3.14"
 dependencies = [
  "embed-resource",
  "win-locale",
@@ -7621,11 +7623,11 @@ dependencies = [
 
 [[package]]
 name = "win-shellhook"
-version = "0.3.13"
+version = "0.3.14"
 
 [[package]]
 name = "win-start"
-version = "0.3.13"
+version = "0.3.14"
 dependencies = [
  "gpui-kit",
  "win-fs",
@@ -7637,7 +7639,7 @@ dependencies = [
 
 [[package]]
 name = "win-sysinfo"
-version = "0.3.13"
+version = "0.3.14"
 dependencies = [
  "png",
  "roxmltree",
@@ -7648,7 +7650,7 @@ dependencies = [
 
 [[package]]
 name = "win-taskmgr"
-version = "0.3.13"
+version = "0.3.14"
 dependencies = [
  "gpui-kit",
  "win-fs",
@@ -7659,7 +7661,7 @@ dependencies = [
 
 [[package]]
 name = "win-taskmgr-install"
-version = "0.3.13"
+version = "0.3.14"
 dependencies = [
  "embed-resource",
  "win-locale",
@@ -8310,7 +8312,7 @@ dependencies = [
 
 [[package]]
 name = "winui-core"
-version = "0.3.13"
+version = "0.3.14"
 dependencies = [
  "gpui-kit",
  "win-locale",

@@ -9,6 +9,7 @@ use std::collections::HashSet;
 use std::fmt;
 use std::path::Path;
 
+use crate::plan::is_planned_target;
 use crate::registry::{Hive, RegValueData};
 
 const HEADER: &str = "WIN_SHELL_SETUP_BACKUP_V2";
@@ -196,12 +197,17 @@ pub fn decode_snapshot(text: &str) -> Result<BackupSnapshot, String> {
         if parts.len() != 8 || parts[0] != "entry" {
             return Err(win_locale::tr_format!("第 {} 行格式错误", index + 2));
         }
-        let hive =
-            Hive::from_label(parts[1]).ok_or_else(|| win_locale::tr_format!("第 {} 行 hive 非法", index + 2))?;
+        let hive = Hive::from_label(parts[1])
+            .ok_or_else(|| win_locale::tr_format!("第 {} 行 hive 非法", index + 2))?;
         let existed = match parts[2] {
             "1" => true,
             "0" => false,
-            _ => return Err(win_locale::tr_format!("第 {} 行 existed 标志非法", index + 2)),
+            _ => {
+                return Err(win_locale::tr_format!(
+                    "第 {} 行 existed 标志非法",
+                    index + 2
+                ));
+            }
         };
         let subkey = String::from_utf8(hex_decode(parts[4])?)
             .map_err(|_| win_locale::tr_format!("第 {} 行 subkey 不是合法 UTF-8", index + 2))?;
@@ -218,14 +224,22 @@ pub fn decode_snapshot(text: &str) -> Result<BackupSnapshot, String> {
             Some(decode_data(parts[3], &data)?)
         } else {
             if parts[3] != "none" || !data.is_empty() {
-                return Err(win_locale::tr_format!("第 {} 行未存在值却携带数据", index + 2));
+                return Err(win_locale::tr_format!(
+                    "第 {} 行未存在值却携带数据",
+                    index + 2
+                ));
             }
             None
         };
         let key_existed = match parts[7] {
             "1" => true,
             "0" => false,
-            _ => return Err(win_locale::tr_format!("第 {} 行 key_existed 标志非法", index + 2)),
+            _ => {
+                return Err(win_locale::tr_format!(
+                    "第 {} 行 key_existed 标志非法",
+                    index + 2
+                ));
+            }
         };
         if !seen.insert((hive, subkey.clone(), name.clone())) {
             return Err(win_locale::tr_format!("第 {} 行是重复目标", index + 2));
@@ -256,8 +270,14 @@ impl fmt::Display for LoadBackupError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             LoadBackupError::NotFound => write!(f, "{}", win_locale::tr_format!("未找到备份文件")),
-            LoadBackupError::Io(message) => write!(f, "{}", win_locale::tr_format!("读取备份文件失败：{message}")),
-            LoadBackupError::Corrupt(message) => write!(f, "{}", win_locale::tr_format!("备份文件损坏：{message}")),
+            LoadBackupError::Io(message) => write!(
+                f,
+                "{}",
+                win_locale::tr_format!("读取备份文件失败：{message}")
+            ),
+            LoadBackupError::Corrupt(message) => {
+                write!(f, "{}", win_locale::tr_format!("备份文件损坏：{message}"))
+            }
         }
     }
 }
@@ -298,6 +318,79 @@ pub fn load_snapshot(path: &Path) -> Result<BackupSnapshot, LoadBackupError> {
         Err(error) => return Err(LoadBackupError::Io(error.to_string())),
     };
     decode_snapshot(&text).map_err(LoadBackupError::Corrupt)
+}
+
+/// Refuses to restore machine-wide values from backups unless they are the
+/// stock Windows defaults this shell may legitimately restore:
+/// - Winlogon `Shell` may be absent or `explorer.exe` (never an arbitrary command);
+/// - IFEO `explorer.exe\Debugger` may only be absent (never an arbitrary command).
+///
+/// Per-user HKCU entries remain allowed because the user can already edit them.
+pub fn validate_shell_snapshot_safety(snapshot: &BackupSnapshot) -> Result<(), String> {
+    for entry in &snapshot.entries {
+        if !is_planned_target(entry.hive, &entry.subkey, &entry.name) {
+            return Err(win_locale::tr_format!(
+                "备份包含计划外的注册表目标（{}\\{}\\{}），已拒绝恢复",
+                match entry.hive {
+                    Hive::Hkcu => "HKCU",
+                    Hive::Hklm => "HKLM",
+                },
+                entry.subkey,
+                entry.name
+            ));
+        }
+        if entry.hive != Hive::Hklm {
+            continue;
+        }
+        let is_winlogon_shell = entry
+            .subkey
+            .eq_ignore_ascii_case(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon")
+            && entry.name.eq_ignore_ascii_case("Shell");
+        let is_explorer_ifoe = entry
+            .subkey
+            .eq_ignore_ascii_case(r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\explorer.exe")
+            && entry.name.eq_ignore_ascii_case("Debugger");
+        if is_winlogon_shell {
+            if !entry.key_existed {
+                return Err(win_locale::tr_format!(
+                    "备份中的 HKLM Winlogon 键状态异常（{}\\{}），已拒绝恢复",
+                    entry.subkey,
+                    entry.name
+                ));
+            }
+            if entry.existed {
+                let stock = match entry.value.as_ref() {
+                    Some(RegValueData::Sz(text)) | Some(RegValueData::ExpandSz(text)) => text
+                        .trim()
+                        .trim_matches('"')
+                        .eq_ignore_ascii_case("explorer.exe"),
+                    _ => false,
+                };
+                if !stock {
+                    return Err(win_locale::tr_format!(
+                        "备份包含非默认的 HKLM Winlogon Shell 原值（{}\\{}），为避免篡改风险已拒绝自动恢复",
+                        entry.subkey,
+                        entry.name
+                    ));
+                }
+            }
+        } else if is_explorer_ifoe {
+            if entry.existed {
+                return Err(win_locale::tr_format!(
+                    "备份包含非默认的 HKLM IFEO Debugger 原值（{}\\{}），为避免篡改风险已拒绝自动恢复",
+                    entry.subkey,
+                    entry.name
+                ));
+            }
+        } else {
+            return Err(win_locale::tr_format!(
+                "备份包含不受支持的 HKLM 目标（{}\\{}），已拒绝恢复",
+                entry.subkey,
+                entry.name
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -423,5 +516,50 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
         assert_eq!(load_snapshot(&path), Ok(first));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn snapshot_safety_rejects_malicious_hklm_and_accepts_stock_values() {
+        let winlogon = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon";
+        let ifeo = r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\explorer.exe";
+        let malicious = BackupSnapshot {
+            entries: vec![SavedValue::capture(
+                Hive::Hklm,
+                winlogon,
+                "Shell",
+                Some(RegValueData::Sz(r"C:\evil.exe".into())),
+            )],
+        };
+        assert!(validate_shell_snapshot_safety(&malicious).is_err());
+
+        let stock = BackupSnapshot {
+            entries: vec![SavedValue::capture(
+                Hive::Hklm,
+                winlogon,
+                "Shell",
+                Some(RegValueData::Sz("explorer.exe".into())),
+            )],
+        };
+        assert!(validate_shell_snapshot_safety(&stock).is_ok());
+
+        let ifeo_present = BackupSnapshot {
+            entries: vec![SavedValue::capture(
+                Hive::Hklm,
+                ifeo,
+                "Debugger",
+                Some(RegValueData::Sz(r"C:\evil.exe".into())),
+            )],
+        };
+        assert!(validate_shell_snapshot_safety(&ifeo_present).is_err());
+
+        let hkcu = BackupSnapshot {
+            entries: vec![SavedValue::capture(
+                Hive::Hkcu,
+                r"Software\Classes\Directory\shell",
+                "",
+                Some(RegValueData::Sz("OpenInWinShell".into())),
+            )],
+        };
+        assert!(validate_shell_snapshot_safety(&hkcu).is_ok());
     }
 }

@@ -70,7 +70,7 @@ fn write_cli(out: &mut impl std::io::Write, text: &str) {
 }
 
 fn print_help() {
-    write_cli(&mut std::io::stdout(), HELP_TEXT);
+    write_cli(&mut std::io::stdout(), win_locale::tr(HELP_TEXT));
 }
 
 fn main() {
@@ -82,13 +82,14 @@ fn main() {
             &format!("win-shell {}\n", env!("CARGO_PKG_VERSION")),
         ),
         Invocation::Run(mode) => match mode {
-        Mode::Host => {
-            if first.is_none() && win_shell_host::should_run_shell_supervisor(first.as_deref()) {
-                win_shell_host::run_shell_supervisor();
-            } else {
-                win_shell_host::run();
+            Mode::Host => {
+                if first.is_none() && win_shell_host::should_run_shell_supervisor(first.as_deref())
+                {
+                    win_shell_host::run_shell_supervisor();
+                } else {
+                    win_shell_host::run();
+                }
             }
-        }
             Mode::Files => win_files::run(),
             Mode::Taskmgr => win_taskmgr::run(),
             Mode::Start => win_start::run(),
@@ -117,14 +118,8 @@ mod tests {
             invocation_for(Some("--settings"), None),
             Invocation::Run(Mode::Host)
         );
-        assert_eq!(
-            invocation_for(Some("--help"), None),
-            Invocation::Help
-        );
-        assert_eq!(
-            invocation_for(Some("--version"), None),
-            Invocation::Version
-        );
+        assert_eq!(invocation_for(Some("--help"), None), Invocation::Help);
+        assert_eq!(invocation_for(Some("--version"), None), Invocation::Version);
         assert_eq!(
             invocation_for(Some("--this-pc"), Some(Mode::Files)),
             Invocation::Run(Mode::Files)
@@ -176,6 +171,7 @@ mod tests {
         let mut pipe = ClosedPipe;
         // Must not panic like `println!` does on a broken pipe.
         write_cli(&mut pipe, HELP_TEXT);
-        write_cli(&mut pipe, "win-shell 0.3.4\n");
+        let version = format!("win-shell {}\n", env!("CARGO_PKG_VERSION"));
+        write_cli(&mut pipe, &version);
     }
 }

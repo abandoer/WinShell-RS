@@ -491,9 +491,7 @@ pub fn installed_font_families() -> Vec<String> {
 }
 
 fn font_installed(fonts: &[String], family: &str) -> bool {
-    fonts
-        .iter()
-        .any(|name| name.eq_ignore_ascii_case(family))
+    fonts.iter().any(|name| name.eq_ignore_ascii_case(family))
 }
 
 fn language_font_candidates(lang: Language) -> &'static [&'static str] {
@@ -674,46 +672,16 @@ mod tests {
             resolve_language(&[], Some("auto"), 0x0804, "zh-CN"),
             Language::ZhCn
         );
-        assert_eq!(
-            resolve_language(&[], None, 0x0409, "en-US"),
-            Language::EnUs
-        );
-        assert_eq!(
-            resolve_language(&[], None, 0x0411, "ja-JP"),
-            Language::JaJp
-        );
-        assert_eq!(
-            resolve_language(&[], None, 0x0412, "ko-KR"),
-            Language::KoKr
-        );
-        assert_eq!(
-            resolve_language(&[], None, 0x0407, "de-DE"),
-            Language::DeDe
-        );
-        assert_eq!(
-            resolve_language(&[], None, 0x040C, "fr-FR"),
-            Language::FrFr
-        );
-        assert_eq!(
-            resolve_language(&[], None, 0x040A, "es-ES"),
-            Language::EsEs
-        );
-        assert_eq!(
-            resolve_language(&[], None, 0x0419, "ru-RU"),
-            Language::RuRu
-        );
-        assert_eq!(
-            resolve_language(&[], None, 0x0416, "pt-BR"),
-            Language::PtBr
-        );
-        assert_eq!(
-            resolve_language(&[], None, 0x0410, "it-IT"),
-            Language::ItIt
-        );
-        assert_eq!(
-            resolve_language(&[], None, 0x9999, "xx-YY"),
-            Language::EnUs
-        );
+        assert_eq!(resolve_language(&[], None, 0x0409, "en-US"), Language::EnUs);
+        assert_eq!(resolve_language(&[], None, 0x0411, "ja-JP"), Language::JaJp);
+        assert_eq!(resolve_language(&[], None, 0x0412, "ko-KR"), Language::KoKr);
+        assert_eq!(resolve_language(&[], None, 0x0407, "de-DE"), Language::DeDe);
+        assert_eq!(resolve_language(&[], None, 0x040C, "fr-FR"), Language::FrFr);
+        assert_eq!(resolve_language(&[], None, 0x040A, "es-ES"), Language::EsEs);
+        assert_eq!(resolve_language(&[], None, 0x0419, "ru-RU"), Language::RuRu);
+        assert_eq!(resolve_language(&[], None, 0x0416, "pt-BR"), Language::PtBr);
+        assert_eq!(resolve_language(&[], None, 0x0410, "it-IT"), Language::ItIt);
+        assert_eq!(resolve_language(&[], None, 0x9999, "xx-YY"), Language::EnUs);
     }
 
     #[test]
@@ -762,9 +730,15 @@ mod tests {
     #[test]
     fn catalog_has_sorted_entries_with_all_columns() {
         assert!(!catalog::CATALOG.is_empty());
-        assert!(catalog::CATALOG.windows(2).all(|pair| pair[0].0 < pair[1].0));
-        assert!(catalog::CATALOG.iter().all(|(_, columns)| {
-            columns.iter().all(|value| !value.is_empty())
-        }));
+        assert!(
+            catalog::CATALOG
+                .windows(2)
+                .all(|pair| pair[0].0 < pair[1].0)
+        );
+        assert!(
+            catalog::CATALOG
+                .iter()
+                .all(|(_, columns)| { columns.iter().all(|value| !value.is_empty()) })
+        );
     }
 }

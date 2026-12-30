@@ -371,7 +371,10 @@ fn is_file_explorer_shortcut(path: &Path, label: &str) -> bool {
     {
         return true;
     }
-    let stem = path.file_stem().and_then(|stem| stem.to_str()).unwrap_or("");
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("");
     if stem.eq_ignore_ascii_case("file explorer")
         || stem == "文件资源管理器"
         || stem == win_locale::tr("文件资源管理器")
@@ -385,7 +388,8 @@ fn is_file_explorer_shortcut(path: &Path, label: &str) -> bool {
 }
 
 fn spawn_win_files_window() -> Result<(), String> {
-    let current = std::env::current_exe().map_err(|err| win_locale::tr_format!("无法定位当前程序：{err}"))?;
+    let current =
+        std::env::current_exe().map_err(|err| win_locale::tr_format!("无法定位当前程序：{err}"))?;
     std::process::Command::new(current)
         .arg("files")
         .arg("--this-pc")
@@ -556,7 +560,12 @@ impl StartMenuApp {
         };
         let search_index_off = win_sysinfo::search_index_disabled();
 
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(win_locale::t("搜索应用、设置和文档", "Search apps, settings, and documents")));
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(win_locale::t(
+                "搜索应用、设置和文档",
+                "Search apps, settings, and documents",
+            ))
+        });
         let initial_query = options.initial_query.trim().to_string();
         if !initial_query.is_empty() {
             search.update(cx, |input, cx| {
@@ -926,7 +935,13 @@ impl StartMenuApp {
         cx.notify();
         std::thread::spawn(move || {
             if let Err(code) = win_sysinfo::show_properties(&path) {
-                eprintln!("{}", win_locale::tr_format!("win-start: 无法显示属性（错误 {code}）：{}", path.display()));
+                eprintln!(
+                    "{}",
+                    win_locale::tr_format!(
+                        "win-start: 无法显示属性（错误 {code}）：{}",
+                        path.display()
+                    )
+                );
             }
         });
     }
@@ -942,10 +957,13 @@ impl StartMenuApp {
                 app.name,
                 shortcut.display()
             ),
-            Err(err) => eprintln!("{}", win_locale::tr_format!(
-                "win-start: 无法从任务栏取消固定 name={} err={err}",
-                app.name
-            )),
+            Err(err) => eprintln!(
+                "{}",
+                win_locale::tr_format!(
+                    "win-start: 无法从任务栏取消固定 name={} err={err}",
+                    app.name
+                )
+            ),
         }
         cx.notify();
     }
@@ -977,7 +995,10 @@ impl StartMenuApp {
         let store = pinned_store_path();
         match save_pinned_to(&store, &self.pins) {
             Ok(()) => eprintln!("win-start: pin toggled name={name} pinned={now_pinned}"),
-            Err(err) => eprintln!("{}", win_locale::tr_format!("win-start: 无法保存固定布局：{err}")),
+            Err(err) => eprintln!(
+                "{}",
+                win_locale::tr_format!("win-start: 无法保存固定布局：{err}")
+            ),
         }
         self.pin_menu = None;
         self.popup = Popup::None;
@@ -991,7 +1012,10 @@ impl StartMenuApp {
             let store = pinned_store_path();
             match save_pinned_to(&store, &self.pins) {
                 Ok(()) => eprintln!("win-start: pin order saved from={from} to={to}"),
-                Err(err) => eprintln!("{}", win_locale::tr_format!("win-start: 无法保存固定布局：{err}")),
+                Err(err) => eprintln!(
+                    "{}",
+                    win_locale::tr_format!("win-start: 无法保存固定布局：{err}")
+                ),
             }
             cx.notify();
         }
@@ -1009,10 +1033,16 @@ impl StartMenuApp {
                 "win-start: folder created id={} name={} first_app={}",
                 folder.id, folder.name, app.name
             ),
-            Err(err) => eprintln!("{}", win_locale::tr_format!("win-start: 无法保存开始菜单文件夹：{err}")),
+            Err(err) => eprintln!(
+                "{}",
+                win_locale::tr_format!("win-start: 无法保存开始菜单文件夹：{err}")
+            ),
         }
         if let Err(err) = save_pinned_to(&pinned_store_path(), &self.pins) {
-            eprintln!("{}", win_locale::tr_format!("win-start: 无法保存固定布局：{err}"));
+            eprintln!(
+                "{}",
+                win_locale::tr_format!("win-start: 无法保存固定布局：{err}")
+            );
         }
         self.pin_menu = None;
         self.popup = Popup::None;
@@ -1330,7 +1360,10 @@ impl StartMenuApp {
             == Some("1")
         {
             self.log_search_index_action("action=enable_index dry_run=1 ok=1 error=0");
-            eprintln!("{}", win_locale::tr_format!("win-start: 演练：已请求重新打开搜索索引"));
+            eprintln!(
+                "{}",
+                win_locale::tr_format!("win-start: 演练：已请求重新打开搜索索引")
+            );
             cx.notify();
             return;
         }
@@ -1354,7 +1387,10 @@ impl StartMenuApp {
                 self.log_search_index_action(&format!(
                     "action=enable_index dry_run=0 ok=0 error={code}"
                 ));
-                eprintln!("{}", win_locale::tr_format!("win-start: 无法请求重新打开搜索索引 error={code}"));
+                eprintln!(
+                    "{}",
+                    win_locale::tr_format!("win-start: 无法请求重新打开搜索索引 error={code}")
+                );
             }
         }
         cx.notify();
@@ -1496,7 +1532,10 @@ impl StartMenuApp {
         if is_file_explorer_shortcut(&path, &label) {
             std::thread::spawn(move || match spawn_win_files_window() {
                 Ok(()) => eprintln!("win-start: launched WinShell Files"),
-                Err(err) => eprintln!("{}", win_locale::tr_format!("win-start: 启动文件资源管理器失败：{err}")),
+                Err(err) => eprintln!(
+                    "{}",
+                    win_locale::tr_format!("win-start: 启动文件资源管理器失败：{err}")
+                ),
             });
             return;
         }
@@ -1506,7 +1545,10 @@ impl StartMenuApp {
         // the keyboard hook stay responsive even if activation fails.
         std::thread::spawn(move || match win_sysinfo::open_path(&path) {
             Ok(()) => eprintln!("win-start: launched {label}"),
-            Err(code) => eprintln!("{}", win_locale::tr_format!("win-start: 启动失败（错误 {code}）：{label}")),
+            Err(code) => eprintln!(
+                "{}",
+                win_locale::tr_format!("win-start: 启动失败（错误 {code}）：{label}")
+            ),
         });
     }
 
@@ -1528,7 +1570,10 @@ impl StartMenuApp {
             std::thread::spawn(move || {
                 match win_sysinfo::settings_launcher::spawn_settings_app("home") {
                     Ok(()) => eprintln!("win-start: launched WinShell Settings"),
-                    Err(code) => eprintln!("{}", win_locale::tr_format!("win-start: 启动设置失败（错误 {code}）")),
+                    Err(code) => eprintln!(
+                        "{}",
+                        win_locale::tr_format!("win-start: 启动设置失败（错误 {code}）")
+                    ),
                 }
             });
             return;
@@ -1539,7 +1584,10 @@ impl StartMenuApp {
         };
         std::thread::spawn(move || match win_sysinfo::activate_packaged_app(&id) {
             Ok(_) => eprintln!("win-start: launched packaged app {label}"),
-            Err(code) => eprintln!("{}", win_locale::tr_format!("win-start: 启动失败（错误 0x{code:08X}）：{label}")),
+            Err(code) => eprintln!(
+                "{}",
+                win_locale::tr_format!("win-start: 启动失败（错误 0x{code:08X}）：{label}")
+            ),
         });
     }
 
@@ -1555,7 +1603,12 @@ impl StartMenuApp {
         eprintln!("win-start: opening settings page={page}");
         std::thread::spawn(move || {
             if let Err(code) = win_sysinfo::settings_launcher::spawn_settings_app(page) {
-                eprintln!("{}", win_locale::tr_format!("win-start: 无法启动 WinShell 设置（错误 {code}）：{page}"));
+                eprintln!(
+                    "{}",
+                    win_locale::tr_format!(
+                        "win-start: 无法启动 WinShell 设置（错误 {code}）：{page}"
+                    )
+                );
             }
         });
     }
@@ -1595,7 +1648,10 @@ impl StartMenuApp {
                     let _ = child.wait();
                     eprintln!("win-start: launched InPrivate {label}");
                 }
-                Err(err) => eprintln!("{}", win_locale::tr_format!("win-start: 无法启动 InPrivate {label}: {err}")),
+                Err(err) => eprintln!(
+                    "{}",
+                    win_locale::tr_format!("win-start: 无法启动 InPrivate {label}: {err}")
+                ),
             }
         });
     }
@@ -1607,10 +1663,16 @@ impl StartMenuApp {
         if power::dry_run_enabled() {
             let result: Result<(), String> = Ok(());
             power::log_power_event(action, true, &result);
-            eprintln!("{}", win_locale::tr_format!("win-start: 演练：已请求{}", action.label()));
+            eprintln!(
+                "{}",
+                win_locale::tr_format!("win-start: 演练：已请求{}", action.label())
+            );
             return;
         }
-        eprintln!("{}", win_locale::tr_format!("win-start: 请求{}", action.label()));
+        eprintln!(
+            "{}",
+            win_locale::tr_format!("win-start: 请求{}", action.label())
+        );
         std::thread::spawn(move || {
             let result = action.execute();
             power::log_power_event(action, false, &result);
@@ -1699,7 +1761,10 @@ impl StartMenuApp {
         if let Some(app) = matches.get(index).cloned() {
             self.launch_app(&app, cx);
         } else {
-            eprintln!("{}", win_locale::tr_format!("win-start: 未找到匹配的应用：“{query}”"));
+            eprintln!(
+                "{}",
+                win_locale::tr_format!("win-start: 未找到匹配的应用：“{query}”")
+            );
         }
     }
 
@@ -1758,7 +1823,10 @@ impl StartMenuApp {
                                     .bordered(false)
                                     .focus_bordered(false)
                                     .w_full()
-                                    .aria_label(win_locale::t("搜索应用、设置和文档", "Search apps, settings, and documents")),
+                                    .aria_label(win_locale::t(
+                                        "搜索应用、设置和文档",
+                                        "Search apps, settings, and documents",
+                                    )),
                             ),
                         ),
                 )
@@ -2197,7 +2265,10 @@ impl StartMenuApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         if apps.is_empty() {
-            return self.render_empty_apps(win_locale::t("开始菜单目录为空。", "The Start menu catalogue is empty."));
+            return self.render_empty_apps(win_locale::t(
+                "开始菜单目录为空。",
+                "The Start menu catalogue is empty.",
+            ));
         }
         let p = self.palette;
         let groups = group_apps_by_initial(apps);
@@ -2235,7 +2306,10 @@ impl StartMenuApp {
 
     fn render_all_list(&self, apps: &[StartApp], cx: &mut Context<Self>) -> AnyElement {
         if apps.is_empty() {
-            return self.render_empty_apps(win_locale::t("开始菜单目录为空。", "The Start menu catalogue is empty."));
+            return self.render_empty_apps(win_locale::t(
+                "开始菜单目录为空。",
+                "The Start menu catalogue is empty.",
+            ));
         }
         let p = self.palette;
         let groups = group_apps_by_initial(apps);
@@ -2313,7 +2387,10 @@ impl StartMenuApp {
         let p = self.palette;
         let groups = group_apps_by_category(&self.all_apps);
         if groups.is_empty() {
-            return self.render_empty_apps(win_locale::t("开始菜单目录为空。", "The Start menu catalogue is empty."));
+            return self.render_empty_apps(win_locale::t(
+                "开始菜单目录为空。",
+                "The Start menu catalogue is empty.",
+            ));
         }
         let mut rows = v_flex().w_full().pt(px(6.)).gap(px(24.));
         for chunk in groups.chunks(4) {
@@ -2519,7 +2596,11 @@ impl StartMenuApp {
                     .h(px(38.))
                     .mt(px(18.))
                     .items_center()
-                    .child(div().flex_1().child(self.section_header(win_locale::t("全部", "All"))))
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(self.section_header(win_locale::t("全部", "All"))),
+                    )
                     .child(
                         h_flex()
                             .id("all-view-button")
@@ -2537,7 +2618,11 @@ impl StartMenuApp {
                                 div()
                                     .text_size(px(12.5))
                                     .text_color(rgb(self.palette.text))
-                                    .child(format!("{}{}", win_locale::t("视图: ", "View: "), self.all_view.label())),
+                                    .child(format!(
+                                        "{}{}",
+                                        win_locale::t("视图: ", "View: "),
+                                        self.all_view.label()
+                                    )),
                             )
                             .child(svg_icon(IC_CHEVRON_DOWN, 12., self.palette.text)),
                     ),
@@ -2637,7 +2722,10 @@ impl StartMenuApp {
                 div()
                     .text_size(px(13.5))
                     .text_color(rgb(p.text))
-                    .child(win_locale::t("没有找到匹配的应用", "No matching apps found")),
+                    .child(win_locale::t(
+                        "没有找到匹配的应用",
+                        "No matching apps found",
+                    )),
             )
             .child(div().text_size(px(12.)).child(empty_text.to_string()))
             .into_any_element()
@@ -2792,28 +2880,32 @@ impl StartMenuApp {
         let p = self.palette;
         let query = self.query.trim().to_string();
         if query.is_empty() {
-            let mut empty = v_flex().flex_1().min_h_0().w_full().child(
-                v_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .w_full()
-                    .items_center()
-                    .justify_center()
-                    .gap(px(8.))
-                    .child(svg_icon(IC_SEARCH, 32., 0x5aa7ff))
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .text_color(rgb(p.text))
-                            .child(win_locale::t("搜索应用、设置和文档", "Search apps, settings, and documents")),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(p.text_muted))
-                            .child(win_locale::t("在顶部输入关键词以查看结果", "Type above to see results")),
-                    ),
-            );
+            let mut empty =
+                v_flex().flex_1().min_h_0().w_full().child(
+                    v_flex()
+                        .flex_1()
+                        .min_h_0()
+                        .w_full()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(8.))
+                        .child(svg_icon(IC_SEARCH, 32., 0x5aa7ff))
+                        .child(div().text_size(px(14.)).text_color(rgb(p.text)).child(
+                            win_locale::t(
+                                "搜索应用、设置和文档",
+                                "Search apps, settings, and documents",
+                            ),
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(p.text_muted))
+                                .child(win_locale::t(
+                                    "在顶部输入关键词以查看结果",
+                                    "Type above to see results",
+                                )),
+                        ),
+                );
             if self.search_index_off {
                 empty = empty.child(self.render_search_index_bar(cx));
             }
@@ -2840,17 +2932,17 @@ impl StartMenuApp {
                         .items_center()
                         .justify_center()
                         .gap(px(6.))
-                        .child(
-                            div()
-                                .text_size(px(14.))
-                                .text_color(rgb(p.text))
-                                .child(win_locale::t("没有找到匹配的应用", "No matching apps found")),
-                        )
+                        .child(div().text_size(px(14.)).text_color(rgb(p.text)).child(
+                            win_locale::t("没有找到匹配的应用", "No matching apps found"),
+                        ))
                         .child(
                             div()
                                 .text_size(px(12.))
                                 .text_color(rgb(p.text_muted))
-                                .child(win_locale::t("请尝试其他关键词。", "Try a different search term.")),
+                                .child(win_locale::t(
+                                    "请尝试其他关键词。",
+                                    "Try a different search term.",
+                                )),
                         ),
                 );
         } else {
@@ -3109,12 +3201,9 @@ impl StartMenuApp {
                             },
                         ))
                         .child(svg_icon(IC_ARROW_LEFT, 13., p.text_muted))
-                        .child(
-                            div()
-                                .text_size(px(12.5))
-                                .text_color(rgb(p.text))
-                                .child(win_locale::t("新建 InPrivate 窗口(I)", "New InPrivate window (I)")),
-                        ),
+                        .child(div().text_size(px(12.5)).text_color(rgb(p.text)).child(
+                            win_locale::t("新建 InPrivate 窗口(I)", "New InPrivate window (I)"),
+                        )),
                 );
             }
         } else {
@@ -3122,7 +3211,10 @@ impl StartMenuApp {
                 div()
                     .text_size(px(12.5))
                     .text_color(rgb(p.text_muted))
-                    .child(win_locale::t("选择左侧结果以查看详情和操作", "Select a result on the left to see details and actions")),
+                    .child(win_locale::t(
+                        "选择左侧结果以查看详情和操作",
+                        "Select a result on the left to see details and actions",
+                    )),
             );
         }
         let mut results = v_flex().flex_1().min_h_0().w_full().child(
@@ -3357,7 +3449,10 @@ impl StartMenuApp {
                                             .cursor_pointer()
                                             .hover(|s| s.text_color(themed_rgb(0x8ad8ff)))
                                             .on_click(settings_click)
-                                            .child(win_locale::t("更改帐户设置", "Change account settings")),
+                                            .child(win_locale::t(
+                                                "更改帐户设置",
+                                                "Change account settings",
+                                            )),
                                     ),
                             ),
                     );
@@ -3509,7 +3604,10 @@ impl StartMenuApp {
                                         .cursor_pointer()
                                         .hover(|s| s.text_color(themed_rgb(0x8ad8ff)))
                                         .on_click(msa_click)
-                                        .child(win_locale::t("我的 Microsoft 帐户", "My Microsoft account")),
+                                        .child(win_locale::t(
+                                            "我的 Microsoft 帐户",
+                                            "My Microsoft account",
+                                        )),
                                 ),
                         ),
                 )
@@ -3613,7 +3711,12 @@ impl StartMenuApp {
         }
 
         let rows = [
-            ("power-lock-item", IC_LOCK, win_locale::t("锁定", "Lock"), power::PowerAction::Lock),
+            (
+                "power-lock-item",
+                IC_LOCK,
+                win_locale::t("锁定", "Lock"),
+                power::PowerAction::Lock,
+            ),
             (
                 "power-sleep-item",
                 IC_MOON,
@@ -4215,7 +4318,9 @@ fn parse_args() -> Result<StartOptions, String> {
             "--monitor" => {
                 index += 1;
                 let Some(value) = args.get(index) else {
-                    return Err(win_locale::tr("--monitor 需要 left,top,right,bottom,scale").to_string());
+                    return Err(
+                        win_locale::tr("--monitor 需要 left,top,right,bottom,scale").to_string()
+                    );
                 };
                 let parts: Vec<&str> = value.split(',').collect();
                 if parts.len() != 5 {
@@ -4240,32 +4345,102 @@ fn parse_args() -> Result<StartOptions, String> {
                 options.monitor = Some((left, top, right, bottom, scale));
             }
             "--help" | "-h" => {
-                println!("{}", win_locale::tr_format!("win-shell.exe start — 开始菜单"));
-                println!("{}", win_locale::tr_format!(
-                    "用法: win-shell.exe start [--all-apps] [--view categories|grid|list] [--search] [--query <关键词>] [--stay-open] [--tray] [--hidden] [--monitor left,top,right,bottom,scale]"
-                ));
-                println!("{}", win_locale::tr_format!("  --all-apps   以列表视图打开内联“全部”区（历史参数兼容）"));
-                println!("{}", win_locale::tr_format!("  --view       指定“全部”区初始视图：categories / grid / list"));
-                println!("{}", win_locale::tr_format!("  --search     直接打开搜索页（任务栏搜索按钮形态）"));
-                println!("{}", win_locale::tr_format!("  --stay-open  保持窗口打开（不因失焦或 Esc 关闭）"));
-                println!("{}", win_locale::tr_format!(
-                    "  --tray       托盘常驻模式：Win 键切换显示/隐藏，失焦或 Esc 隐藏窗口，托盘菜单可退出"
-                ));
-                println!("{}", win_locale::tr_format!(
-                    "  --no-tray-icon  配合 --tray：不注册独立通知区图标（由 win-shell-host 管理开始菜单时使用）"
-                ));
-                println!("{}", win_locale::tr_format!("  --hidden     等同 --tray 且启动后立即隐藏窗口（登录自启形态）"));
-                println!("{}", win_locale::tr_format!("  --monitor    按指定任务栏显示器定位：底部居中、紧贴任务栏"));
+                println!(
+                    "{}",
+                    win_locale::tr_format!("win-shell.exe start — 开始菜单")
+                );
+                println!(
+                    "{}",
+                    win_locale::tr_format!(
+                        "用法: win-shell.exe start [--all-apps] [--view categories|grid|list] [--search] [--query <关键词>] [--stay-open] [--tray] [--hidden] [--monitor left,top,right,bottom,scale]"
+                    )
+                );
+                println!(
+                    "{}",
+                    win_locale::tr_format!(
+                        "  --all-apps   以列表视图打开内联“全部”区（历史参数兼容）"
+                    )
+                );
+                println!(
+                    "{}",
+                    win_locale::tr_format!(
+                        "  --view       指定“全部”区初始视图：categories / grid / list"
+                    )
+                );
+                println!(
+                    "{}",
+                    win_locale::tr_format!("  --search     直接打开搜索页（任务栏搜索按钮形态）")
+                );
+                println!(
+                    "{}",
+                    win_locale::tr_format!("  --stay-open  保持窗口打开（不因失焦或 Esc 关闭）")
+                );
+                println!(
+                    "{}",
+                    win_locale::tr_format!(
+                        "  --tray       托盘常驻模式：Win 键切换显示/隐藏，失焦或 Esc 隐藏窗口，托盘菜单可退出"
+                    )
+                );
+                println!(
+                    "{}",
+                    win_locale::tr_format!(
+                        "  --no-tray-icon  配合 --tray：不注册独立通知区图标（由 win-shell-host 管理开始菜单时使用）"
+                    )
+                );
+                println!(
+                    "{}",
+                    win_locale::tr_format!(
+                        "  --hidden     等同 --tray 且启动后立即隐藏窗口（登录自启形态）"
+                    )
+                );
+                println!(
+                    "{}",
+                    win_locale::tr_format!(
+                        "  --monitor    按指定任务栏显示器定位：底部居中、紧贴任务栏"
+                    )
+                );
                 println!("{}", win_locale::tr_format!("环境变量:"));
-                println!("{}", win_locale::tr_format!("  WIN_SHELL_SURFACE=solid|translucent  覆盖材质策略"));
-                println!("{}", win_locale::tr_format!("  WIN_SHELL_START_MENU_DIRS=<dir1;dir2> 覆盖开始菜单快捷方式目录"));
-                println!("{}", win_locale::tr_format!("  WIN_SHELL_START_PINS=<file>          覆盖已固定布局文件路径"));
-                println!("{}", win_locale::tr_format!("  WIN_SHELL_START_FOLDERS=<file>       覆盖开始菜单应用文件夹存储路径"));
-                println!("{}", win_locale::tr_format!("  WIN_SHELL_START_VIEW=grid|list|categories 覆盖全部区视图"));
-                println!("{}", win_locale::tr_format!("  WIN_SHELL_START_VIEW_FILE=<file>     覆盖视图持久化文件路径"));
+                println!(
+                    "{}",
+                    win_locale::tr_format!("  WIN_SHELL_SURFACE=solid|translucent  覆盖材质策略")
+                );
+                println!(
+                    "{}",
+                    win_locale::tr_format!(
+                        "  WIN_SHELL_START_MENU_DIRS=<dir1;dir2> 覆盖开始菜单快捷方式目录"
+                    )
+                );
+                println!(
+                    "{}",
+                    win_locale::tr_format!(
+                        "  WIN_SHELL_START_PINS=<file>          覆盖已固定布局文件路径"
+                    )
+                );
+                println!(
+                    "{}",
+                    win_locale::tr_format!(
+                        "  WIN_SHELL_START_FOLDERS=<file>       覆盖开始菜单应用文件夹存储路径"
+                    )
+                );
+                println!(
+                    "{}",
+                    win_locale::tr_format!(
+                        "  WIN_SHELL_START_VIEW=grid|list|categories 覆盖全部区视图"
+                    )
+                );
+                println!(
+                    "{}",
+                    win_locale::tr_format!(
+                        "  WIN_SHELL_START_VIEW_FILE=<file>     覆盖视图持久化文件路径"
+                    )
+                );
                 return Ok(StartOptions::default());
             }
-            other => return Err(win_locale::tr_format!("未知参数：{other}（使用 --help 查看用法）")),
+            other => {
+                return Err(win_locale::tr_format!(
+                    "未知参数：{other}（使用 --help 查看用法）"
+                ));
+            }
         }
         index += 1;
     }

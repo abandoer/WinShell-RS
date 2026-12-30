@@ -22,8 +22,8 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::Input::KeyboardAndMouse::SetFocus;
 use windows::Win32::UI::WindowsAndMessaging::{
     BringWindowToTop, CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW,
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindowRect,
-    GetWindowTextW, GetWindowThreadProcessId, IsIconic, KBDLLHOOKSTRUCT, RegisterClassW, SW_RESTORE, SW_SHOW,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetMessageW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, IsIconic, KBDLLHOOKSTRUCT, RegisterClassW, SW_RESTORE, SW_SHOW,
     SetForegroundWindow, SetWindowsHookExW, ShowWindow, ShowWindowAsync, TranslateMessage,
     UnhookWindowsHookEx, WH_KEYBOARD_LL, WINDOW_EX_STYLE, WINDOW_STYLE, WM_KEYDOWN, WM_KEYUP,
     WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSW,
