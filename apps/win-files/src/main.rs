@@ -4635,7 +4635,8 @@ impl FileExplorerApp {
                     {
                         return Err(145); // ERROR_DIR_NOT_EMPTY; never delete user data
                     }
-                    delete_path_permanently(path)
+                    // Undo must be recoverable: recycle instead of permanently deleting.
+                    delete_to_recycle_bin(path)
                 } else {
                     Ok(())
                 }
@@ -4666,7 +4667,8 @@ impl FileExplorerApp {
                 } else {
                     for (_, dst) in pairs.iter().rev() {
                         if dst.exists() {
-                            delete_path_permanently(dst)?;
+                            // Recycle so undoing a copy never destroys data irreversibly.
+                            delete_to_recycle_bin(dst)?;
                         }
                     }
                 }
@@ -4736,11 +4738,16 @@ impl FileExplorerApp {
                             ));
                         }
                         Err((restored, code)) => {
+                            // Restored items move to redo (re-delete); the rest stay
+                            // on the undo stack so a failed restore is not lost.
                             if restored > 0 {
                                 app.push_redo(UndoOp::Deleted {
-                                    paths: paths[restored..].to_vec(),
+                                    paths: paths[..restored].to_vec(),
                                 });
                             }
+                            app.push_undo_keep_redo(UndoOp::Deleted {
+                                paths: paths[restored..].to_vec(),
+                            });
                             app.reload(cx);
                             app.action_message = Some((
                                 win_locale::tr_format!("无法撤销删除：{}", describe_error(code)),
@@ -4762,6 +4769,8 @@ impl FileExplorerApp {
                 self.action_message = Some((win_locale::tr_format!("已撤销：{}", label), true));
             }
             Err(code) => {
+                // Keep the record so the user can retry after fixing the cause.
+                self.push_undo_keep_redo(op);
                 self.action_message = Some((
                     win_locale::tr_format!("无法撤销{}：{}", label, describe_error(code)),
                     false,
@@ -4792,6 +4801,8 @@ impl FileExplorerApp {
                 self.action_message = Some((win_locale::tr_format!("已重做：{}", label), true));
             }
             Err(code) => {
+                // Keep the record so redo can be retried after fixing the cause.
+                self.push_redo(op);
                 self.action_message = Some((
                     win_locale::tr_format!("无法重做{}：{}", label, describe_error(code)),
                     false,

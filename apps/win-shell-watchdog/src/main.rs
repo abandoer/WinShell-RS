@@ -22,6 +22,8 @@
 
 use std::fs::OpenOptions;
 use std::io::Write;
+use std::mem::size_of;
+use std::os::windows::ffi::OsStrExt;
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
@@ -39,11 +41,14 @@ use windows::Win32::Foundation::{
     CloseHandle, ERROR_INVALID_PARAMETER, GetLastError, HANDLE, WAIT_FAILED, WAIT_OBJECT_0,
 };
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-    QueryFullProcessImageNameW, WaitForSingleObject,
+    GetExitCodeProcess, OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION,
+    PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
+};
+use windows::Win32::UI::Shell::{
+    SEE_MASK_NO_CONSOLE, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetShellWindow, GetWindowThreadProcessId,
+    FindWindowW, GetShellWindow, GetWindowThreadProcessId, SW_HIDE,
 };
 use windows::core::{Error as WinError, PCWSTR, PWSTR};
 
@@ -207,6 +212,81 @@ fn production_restore_args(backup: Option<&PathBuf>) -> Vec<String> {
         args.push(backup.to_string_lossy().into_owned());
     }
     args
+}
+
+fn quote_arg(arg: &str) -> String {
+    if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+        return arg.to_string();
+    }
+    let mut out = String::from("\"");
+    let mut backslashes = 0usize;
+    for ch in arg.chars() {
+        match ch {
+            '\\' => backslashes += 1,
+            '"' => {
+                out.push_str(&"\\".repeat(backslashes * 2 + 1));
+                out.push('"');
+                backslashes = 0;
+            }
+            _ => {
+                if backslashes > 0 {
+                    out.push_str(&"\\".repeat(backslashes));
+                    backslashes = 0;
+                }
+                out.push(ch);
+            }
+        }
+    }
+    out.push_str(&"\\".repeat(backslashes * 2));
+    out.push('"');
+    out
+}
+
+/// Runs `win-shell-install.exe uninstall --confirm-production` elevated via the
+/// `runas` verb (UAC consent when the watchdog itself is not elevated; no
+/// prompt when it already is). The installer refuses to restore from a
+/// non-elevated token, so the auto-spawned non-elevated watchdog must ask for
+/// elevation here or production recovery could never succeed.
+fn run_installer_elevated(installer: &std::path::Path, args: &[String]) -> Result<i32, String> {
+    let verb: Vec<u16> = "runas\0".encode_utf16().collect();
+    let file: Vec<u16> = installer
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    let params_text = args
+        .iter()
+        .map(|arg| quote_arg(arg))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let params: Vec<u16> = params_text
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let mut info = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS | SEE_MASK_NO_CONSOLE,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(params.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
+    };
+    unsafe { ShellExecuteExW(&mut info) }.map_err(|err| err.to_string())?;
+    if info.hProcess.is_invalid() {
+        return Err("ShellExecuteExW returned no process handle".to_string());
+    }
+    let wait = unsafe { WaitForSingleObject(info.hProcess, u32::MAX) };
+    let mut code = 0u32;
+    let exit = unsafe { GetExitCodeProcess(info.hProcess, &mut code) };
+    unsafe {
+        let _ = CloseHandle(info.hProcess);
+    }
+    if wait != WAIT_OBJECT_0 {
+        return Err(format!("WaitForSingleObject failed: {}", wait.0));
+    }
+    exit.map_err(|err| err.to_string())?;
+    Ok(code as i32)
 }
 
 /// Called after a *confirmed* production restore succeeded. If the system
@@ -451,9 +531,6 @@ fn run_restore(args: &WdArgs, installer: &PathBuf, logger: &Logger) -> i32 {
             }
         }
     } else if args.confirm_production_restore {
-        let mut command = Command::new(installer);
-        command.creation_flags(CREATE_NO_WINDOW);
-        command.args(production_restore_args(args.backup.as_ref()));
         logger.log(&format!(
             "watchdog=restore_start production=true confirmed=true installer=\"{}\" backup=\"{}\"",
             sanitize(&installer.display().to_string()),
@@ -462,22 +539,25 @@ fn run_restore(args: &WdArgs, installer: &PathBuf, logger: &Logger) -> i32 {
                 .map(|path| sanitize(&path.display().to_string()))
                 .unwrap_or_else(|| "<default>".to_string())
         ));
-        match command.output() {
-            Ok(output) => {
-                log_installer_output(logger, "restore", &output);
-                let code = output.status.code().unwrap_or(-1);
-                if output.status.success() {
-                    logger.log(&format!("watchdog=restore_ok exit={code}"));
-                    finish_production_restore(args, logger)
-                } else {
-                    logger.log(&format!("watchdog=restore_failed exit={code}"));
-                    1
-                }
+        match run_installer_elevated(installer, &production_restore_args(args.backup.as_ref())) {
+            Ok(0) => {
+                logger.log("watchdog=restore_ok exit=0");
+                finish_production_restore(args, logger)
             }
-            Err(error) => {
+            Ok(code) => {
+                logger.log(&format!("watchdog=restore_failed exit={code}"));
+                1
+            }
+            Err(message) => {
                 logger.log(&format!(
-                    "watchdog=restore_spawn_failed error=\"{}\"",
-                    sanitize(&error.to_string())
+                    "watchdog=restore_elevation_failed error=\"{}\"",
+                    sanitize(&message)
+                ));
+                // UAC was declined or elevation failed: still give the user a
+                // usable desktop; the registry restore remains pending.
+                let fallback = finish_production_restore(args, logger);
+                logger.log(&format!(
+                    "watchdog=restore_fallback_explorer result={fallback} registry_restored=false"
                 ));
                 1
             }
@@ -717,5 +797,15 @@ mod tests {
         assert!(parse_args(&s(&["--pid", "12", "--window-sec", "0"])).is_err());
         assert!(parse_args(&s(&["--pid", "12", "--drill-root", r"..\escape"])).is_err());
         assert!(parse_args(&s(&["--pid", "12", "--drill-root", "ok_id-1"])).is_ok());
+    }
+
+    #[test]
+    fn quote_arg_preserves_spaces_and_trailing_backslashes() {
+        assert_eq!(quote_arg("uninstall"), "uninstall");
+        assert_eq!(quote_arg("--confirm-production"), "--confirm-production");
+        assert_eq!(quote_arg(r"C:\a b\c"), r#""C:\a b\c""#);
+        assert_eq!(quote_arg(r"C:\a b\"), r#""C:\a b\\""#);
+        assert_eq!(quote_arg(""), r#""""#);
+        assert_eq!(quote_arg(r#"a"b"#), r#""a\"b""#);
     }
 }

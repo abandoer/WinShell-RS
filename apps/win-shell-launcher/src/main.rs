@@ -424,11 +424,9 @@ fn open_default_target(target: &str) -> Result<(), u32> {
 }
 
 fn resolve_exe(dir: &Path, name: &str) -> PathBuf {
-    let candidate = dir.join(name);
-    if candidate.is_file() {
-        return candidate;
-    }
-    PathBuf::from(name)
+    // Always resolve next to the launcher: a bare `win-shell.exe` fallback would
+    // be searched in the current directory / PATH and could run a planted exe.
+    dir.join(name)
 }
 
 fn parse_cli_args(args: &[String]) -> (bool, Option<PathBuf>, Vec<String>) {
@@ -850,5 +848,13 @@ mod tests {
             }
         );
         let _ = std::fs::remove_file(&file);
+    }
+
+    #[test]
+    fn resolve_exe_never_falls_back_to_a_bare_name() {
+        let dir = Path::new(r"C:\nonexistent-winshell-launcher-dir");
+        let resolved = resolve_exe(dir, "win-shell.exe");
+        assert_eq!(resolved, dir.join("win-shell.exe"));
+        assert!(resolved.is_absolute());
     }
 }

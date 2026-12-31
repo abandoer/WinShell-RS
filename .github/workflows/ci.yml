@@ -65,11 +65,7 @@ jobs:
       - name: Cache cargo registry and build artifacts
         uses: Swatinem/rust-cache@v2
 
-      # Advisory only: this repository has legacy formatting and the current phase
-      # forbids a repository-wide `cargo fmt` rewrite. Keep the check visible in CI
-      # without blocking work until formatting is scheduled separately.
-      - name: rustfmt check (advisory)
-        continue-on-error: true
+      - name: rustfmt check
         run: .\scripts\cargo.ps1 fmt --all -- --check
 
       # Note: PowerShell 7.6 consumes the first standalone `--` passed to a script,

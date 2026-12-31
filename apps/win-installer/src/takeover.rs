@@ -27,7 +27,8 @@ use std::ffi::c_void;
 use std::fs::{self, OpenOptions};
 use std::io::{Read, Write};
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::MetadataExt;
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -51,7 +52,10 @@ use windows::Win32::Security::{
     TOKEN_ALL_ACCESS, TOKEN_DUPLICATE, TOKEN_ELEVATION, TOKEN_PRIVILEGES, TOKEN_QUERY,
     TokenElevation, TokenPrimary,
 };
-use windows::Win32::Storage::FileSystem::{CreateDirectoryW, FILE_ATTRIBUTE_REPARSE_POINT};
+use windows::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, CreateDirectoryW, FILE_ATTRIBUTE_REPARSE_POINT,
+    FILE_FLAG_OPEN_REPARSE_POINT, GetFileInformationByHandle,
+};
 use windows::Win32::System::Com::CoTaskMemFree;
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -743,15 +747,28 @@ fn write_restore_marker(state_dir: &Path, action: RestoreAction) -> Result<(), S
         win_locale::tr_format!("创建状态目录 {} 失败：{err}", state_dir.display())
     })?;
     let marker = restore_marker_path(state_dir, action);
-    if let Ok(meta) = fs::symlink_metadata(&marker)
-        && (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 || !meta.is_file())
+    // Open without following reparse points and without truncating up front:
+    // the path lives in a user-writable directory, so a link (or hard link)
+    // planted at the marker name must never redirect the elevated write.
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT.0)
+        .open(&marker)
+        .map_err(|err| win_locale::tr_format!("打开恢复完成标记失败：{err}"))?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut info) }.is_err()
+        || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+        || info.nNumberOfLinks != 1
     {
         return Err(win_locale::tr_format!(
             "恢复完成标记路径不安全：{}",
             marker.display()
         ));
     }
-    fs::write(&marker, b"restored\n")
+    file.set_len(0)
+        .and_then(|_| file.write_all(b"restored\n"))
+        .and_then(|_| file.flush())
         .map_err(|err| win_locale::tr_format!("写入恢复完成标记失败：{err}"))
 }
 
@@ -2255,6 +2272,14 @@ fn read_taskmgr_app_path() -> Result<Option<String>, String> {
     }
 }
 
+fn taskmgr_app_path_points_to_ours(value: &str) -> bool {
+    let trimmed = value.trim().trim_matches('"');
+    Path::new(trimmed)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.eq_ignore_ascii_case(TASKMGR_LAUNCHER_FILE))
+}
+
 fn taskmgr_debugger_points_to_ours(value: &str) -> bool {
     let trimmed = value.trim_start();
     let (exe, rest) = if let Some(rest) = trimmed.strip_prefix('"') {
@@ -2364,17 +2389,35 @@ fn install_taskmgr_launcher_copy(install_dir: &Path) -> Result<PathBuf, String> 
             ));
         }
     }
-    let temp = install_dir.join(format!(
-        ".{TASKMGR_LAUNCHER_FILE}.{}.tmp",
-        std::process::id()
-    ));
-    let _ = fs::remove_file(&temp);
-    if let Err(err) = fs::copy(&source, &temp) {
-        let _ = fs::remove_file(&temp);
-        return Err(win_locale::tr_format!("复制任务管理器入口失败：{err}"));
-    }
-    if let Err(err) = fs::rename(&temp, &dest) {
-        let _ = fs::remove_file(&temp);
+    // Write the elevated copy directly with CREATE_NEW: the install directory
+    // is user-writable, so a predictable temp name or rename-over-existing
+    // would let a planted link/hard link redirect or destroy another file.
+    let mut source_file = fs::File::open(&source).map_err(|err| {
+        win_locale::tr_format!("打开任务管理器入口来源 {} 失败：{err}", source.display())
+    })?;
+    let mut dest_file = match OpenOptions::new().write(true).create_new(true).open(&dest) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            if files_identical(&source, &dest).unwrap_or(false) {
+                return Ok(dest);
+            }
+            return Err(win_locale::tr_format!(
+                "安装目录已存在内容不同的 {}，无法安全写入任务管理器入口；请先移除该文件后重试",
+                dest.display()
+            ));
+        }
+        Err(err) => {
+            return Err(win_locale::tr_format!(
+                "写入任务管理器入口 {} 失败：{err}",
+                dest.display()
+            ));
+        }
+    };
+    if let Err(err) =
+        std::io::copy(&mut source_file, &mut dest_file).and_then(|_| dest_file.flush())
+    {
+        drop(dest_file);
+        let _ = fs::remove_file(&dest);
         return Err(win_locale::tr_format!(
             "写入任务管理器入口 {} 失败：{err}",
             dest.display()
@@ -2485,6 +2528,19 @@ fn apply_taskmgr_takeover(install_dir: &Path, backup_path: &Path) -> Result<(), 
         }
     }
     let previous = read_taskmgr_app_path()?;
+    // Same fail-closed rule as the standalone win-taskmgr-install: if App Paths
+    // already points at our launcher but no backup exists, the real original
+    // value is unknown; writing the takeover path into the backup would make
+    // future restore a no-op.
+    if previous
+        .as_deref()
+        .is_some_and(taskmgr_app_path_points_to_ours)
+    {
+        return Err(win_locale::tr(
+            "当前任务管理器 App Paths 已指向 WinShell 入口，但原始备份不存在，无法确认更早的系统状态；为避免把接管路径写入备份、导致以后无法恢复，已中止接管，未修改系统设置。",
+        )
+        .to_string());
+    }
     let backup = TaskmgrBackup::PerUser {
         app_path_existed: previous.is_some(),
         app_path: previous.unwrap_or_default(),
@@ -3095,7 +3151,10 @@ fn helper_apply(
     let available: Vec<String> = fs::read_dir(&install_dir)
         .map_err(|err| win_locale::tr_format!("读取安装目录失败：{err}"))?
         .filter_map(|entry| entry.ok())
-        .filter(|entry| entry.path().is_file())
+        .filter(|entry| {
+            fs::symlink_metadata(entry.path())
+                .is_ok_and(|meta| meta.is_file() && !is_reparse_metadata(&meta))
+        })
         .filter_map(|entry| entry.file_name().into_string().ok())
         .collect();
     selection.validate_files(&available)?;
@@ -4064,5 +4123,52 @@ mod tests {
         let _ = fs::write(&path, oversized);
         assert!(ensure_regular_backup_file(&path).is_err());
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn taskmgr_app_path_points_to_launcher_is_detected() {
+        assert!(taskmgr_app_path_points_to_ours(
+            r"C:\Apps\WinShell\win-taskmgr-launcher.exe"
+        ));
+        assert!(taskmgr_app_path_points_to_ours(
+            "  \"C:\\Program Files\\WinShell\\WIN-TASKMGR-LAUNCHER.EXE\" "
+        ));
+        assert!(!taskmgr_app_path_points_to_ours(
+            r"C:\Windows\System32\Taskmgr.exe"
+        ));
+        assert!(!taskmgr_app_path_points_to_ours(""));
+        assert!(!taskmgr_app_path_points_to_ours(
+            r"C:\Windows\System32\WinShell\win-shell.exe"
+        ));
+    }
+
+    #[test]
+    fn restore_marker_refuses_hard_linked_target_without_truncating_it() {
+        let root = std::env::temp_dir().join(format!(
+            "winshell-restore-marker-hardlink-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let victim = root.join("victim.txt");
+        fs::write(&victim, b"precious").unwrap();
+        let marker = restore_marker_path(&root, RestoreAction::Shell);
+        fs::hard_link(&victim, &marker).unwrap();
+
+        assert!(write_restore_marker(&root, RestoreAction::Shell).is_err());
+        assert_eq!(
+            fs::read(&victim).unwrap(),
+            b"precious",
+            "a hard link planted at the marker name must not be written through"
+        );
+
+        let fresh = root.join("fresh");
+        fs::create_dir_all(&fresh).unwrap();
+        write_restore_marker(&fresh, RestoreAction::Shell).unwrap();
+        assert_eq!(
+            fs::read_to_string(restore_marker_path(&fresh, RestoreAction::Shell)).unwrap(),
+            "restored\n"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 }

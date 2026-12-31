@@ -32,7 +32,7 @@ use windows::Win32::Storage::FileSystem::{
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAGS_AND_ATTRIBUTES,
     FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FindClose,
     FindFirstFileW, FindNextFileW, GetDiskFreeSpaceExW, GetDriveTypeW, GetFileInformationByHandle,
-    GetLogicalDrives, GetVolumeInformationW, OPEN_EXISTING, WIN32_FIND_DATAW,
+    GetLogicalDrives, GetVolumeInformationW, OPEN_EXISTING, SetFileAttributesW, WIN32_FIND_DATAW,
 };
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize, IDataObject,
@@ -2957,7 +2957,42 @@ fn copy_file_with_progress(
         let _ = std::fs::remove_file(dst);
         return Err(code);
     }
+    copy_file_times_and_attributes(src, dst, &writer);
     Ok(())
+}
+
+/// Copies last-write/access times and Explorer-visible file attributes
+/// (read-only, hidden, system, archive) from the source file. Directory
+/// timestamps are not copied (Windows needs backup-semantics handles for those).
+fn copy_file_times_and_attributes(src: &Path, dst: &Path, dst_file: &std::fs::File) {
+    let Ok(meta) = std::fs::metadata(src) else {
+        return;
+    };
+    let mut times = std::fs::FileTimes::new();
+    if let Ok(modified) = meta.modified() {
+        times = times.set_modified(modified);
+    }
+    if let Ok(accessed) = meta.accessed() {
+        times = times.set_accessed(accessed);
+    }
+    let _ = dst_file.set_times(times);
+    const ATTR_MASK: u32 = 0x1 | 0x2 | 0x4 | 0x20; // READONLY | HIDDEN | SYSTEM | ARCHIVE
+    let attrs = meta.file_attributes() & ATTR_MASK;
+    if attrs != 0 {
+        let wide: Vec<u16> = dst
+            .as_os_str()
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect();
+        unsafe {
+            let _ = SetFileAttributesW(PCWSTR(wide.as_ptr()), FILE_FLAGS_AND_ATTRIBUTES(attrs));
+        }
+    }
+}
+
+fn discard_temp_file(path: &Path) {
+    clear_readonly(path);
+    let _ = std::fs::remove_file(path);
 }
 
 static TEMP_COPY_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -2983,20 +3018,29 @@ fn copy_file_atomic(
     }
     let tmp = sibling_temp_path(dst)?;
     if let Err(code) = copy_file_with_progress(src, &tmp, bytes_done, cancel, progress) {
-        let _ = std::fs::remove_file(&tmp);
+        discard_temp_file(&tmp);
         return Err(code);
     }
     if cancel.load(Ordering::Relaxed) {
-        let _ = std::fs::remove_file(&tmp);
+        discard_temp_file(&tmp);
         return Err(ERR_CANCELLED);
     }
     if !overwrite && path_exists_no_follow(dst) {
-        let _ = std::fs::remove_file(&tmp);
+        discard_temp_file(&tmp);
         return Err(183);
     }
-    if let Err(err) = std::fs::rename(&tmp, dst) {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(err.raw_os_error().unwrap_or(1) as u32);
+    if let Err(first) = std::fs::rename(&tmp, dst) {
+        if !(overwrite && std::fs::symlink_metadata(dst).is_ok_and(|m| m.permissions().readonly()))
+        {
+            discard_temp_file(&tmp);
+            return Err(first.raw_os_error().unwrap_or(1) as u32);
+        }
+        // Overwriting a read-only destination: clear the flag and retry once.
+        clear_readonly(dst);
+        if let Err(err) = std::fs::rename(&tmp, dst) {
+            discard_temp_file(&tmp);
+            return Err(err.raw_os_error().unwrap_or(1) as u32);
+        }
     }
     Ok(())
 }
@@ -3248,10 +3292,9 @@ pub fn move_entry_with_progress(
         }
     }
     // Overwrite or cross-volume path: copy with progress, then delete the source.
+    // Cancellation is honoured inside the copy; once the copy finished, deleting
+    // the source completes the move instead of leaving two copies behind.
     let copied = copy_entry_with_progress(src, dest_dir, overwrite, cancel, progress)?;
-    if cancel.load(Ordering::Relaxed) {
-        return Err(ERR_CANCELLED);
-    }
     remove_path_tree(src)?;
     Ok(copied)
 }
@@ -7508,6 +7551,45 @@ mod tests {
                 "temp file leaked: {name}"
             );
         }
+        remove_path_tree(&dir).unwrap();
+    }
+
+    #[test]
+    fn copy_preserves_file_times_and_attributes() {
+        let dir = temp_dir("copy-metadata");
+        let src = dir.join("src");
+        let dest = dir.join("dest");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        let file = src.join("old.txt");
+        std::fs::write(&file, b"hello").unwrap();
+        let stamp = SystemTime::UNIX_EPOCH + Duration::from_secs(1_600_000_000);
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(stamp)
+            .unwrap();
+        let mut perms = std::fs::metadata(&file).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&file, perms).unwrap();
+
+        let out = copy_entry(&file, &dest).unwrap();
+        let copied = std::fs::metadata(&out).unwrap();
+        assert_eq!(copied.modified().unwrap(), stamp, "mtime must be preserved");
+        assert!(
+            copied.permissions().readonly(),
+            "read-only attribute must be preserved"
+        );
+
+        // Overwriting a read-only destination with a read-only source still works.
+        let cancel = AtomicBool::new(false);
+        copy_entry_with_progress(&file, &dest, true, &cancel, &mut |_, _| {}).unwrap();
+        let overwritten = std::fs::metadata(dest.join("old.txt")).unwrap();
+        assert!(overwritten.permissions().readonly());
+        assert_eq!(overwritten.modified().unwrap(), stamp);
+
+        clear_readonly(&file);
         remove_path_tree(&dir).unwrap();
     }
 }

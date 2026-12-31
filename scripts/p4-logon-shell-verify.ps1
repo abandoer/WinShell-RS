@@ -3,9 +3,9 @@
 # 记录 win-shell 是否作为登录 Shell 启动、截屏、完整恢复 HKCU Policies\System 状态、
 # 结束宿主、启动 explorer.exe、验证 Shell_TrayWnd 并写 target\p4-real-logon.log。
 $ErrorActionPreference = 'Continue'
-$stateDir = Join-Path $env:LOCALAPPDATA 'win-shell-rs'
-$backupFile = Join-Path $stateDir 'policies-shell-backup.txt'
-$repoFile = Join-Path $stateDir 'p4-logon-repo.txt'
+$secureDir = Join-Path $env:ProgramData 'WinShell-RS\p4-logon-verify'
+$backupFile = Join-Path $secureDir 'policies-shell-backup.txt'
+$repoFile = Join-Path $secureDir 'p4-logon-repo.txt'
 $repoRoot = if (Test-Path -LiteralPath $repoFile) { (Get-Content -LiteralPath $repoFile -Raw).Trim() } else { '' }
 if (-not $repoRoot) { $repoRoot = Split-Path -Parent $PSScriptRoot }
 $targetDir = Join-Path $repoRoot 'target'
@@ -168,5 +168,10 @@ try {
     Log 'scheduled_task_removed=true'
 } catch {
     Log "scheduled_task_remove_error=$($_.Exception.Message)"
+}
+try {
+    Remove-Item -LiteralPath $secureDir -Recurse -Force -ErrorAction SilentlyContinue
+} catch {
+    Log "secure_dir_remove_error=$($_.Exception.Message)"
 }
 Log 'verify_end'

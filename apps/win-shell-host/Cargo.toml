@@ -11,6 +11,7 @@ rust-version.workspace = true
 win-locale = { path = "../../crates/win-locale" }
 gpui-kit = { version = "1.0.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
 win-fs = { path = "../../crates/win-fs" }
+win-shell-setup = { path = "../../crates/win-shell-setup" }
 win-sysinfo = { path = "../../crates/win-sysinfo" }
 winui-core = { path = "../../crates/winui-core" }
 windows = { workspace = true, features = [

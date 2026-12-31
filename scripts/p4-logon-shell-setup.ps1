@@ -48,13 +48,58 @@ if (-not (Test-IsAdmin)) {
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $hostExe = Join-Path $repoRoot 'target\debug\win-shell.exe'
-$stateDir = Join-Path $env:LOCALAPPDATA 'win-shell-rs'
-$backupFile = Join-Path $stateDir 'policies-shell-backup.txt'
-$repoFile = Join-Path $stateDir 'p4-logon-repo.txt'
+# The logon task runs elevated, so its script and inputs must live in an
+# admin-owned directory the normal user cannot write to.
+$secureRoot = Join-Path $env:ProgramData 'WinShell-RS'
+$secureDir = Join-Path $secureRoot 'p4-logon-verify'
+$backupFile = Join-Path $secureDir 'policies-shell-backup.txt'
+$repoFile = Join-Path $secureDir 'p4-logon-repo.txt'
 $taskName = 'WinShellRsLogonVerify'
 $regKeyPath = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\System'
 $verifySrc = Join-Path $PSScriptRoot 'p4-logon-shell-verify.ps1'
-$verifyDst = Join-Path $stateDir 'p4-logon-shell-verify.ps1'
+$verifyDst = Join-Path $secureDir 'p4-logon-shell-verify.ps1'
+
+function Test-Reparse([string]$Path) {
+    $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+    return $item -and (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0)
+}
+
+function Test-TrustedOwner([string]$Path) {
+    $owner = (Get-Acl -LiteralPath $Path).GetOwner([Security.Principal.SecurityIdentifier]).Value
+    return ($owner -eq 'S-1-5-18') -or ($owner -eq 'S-1-5-32-544')
+}
+
+function Initialize-SecureDir {
+    if ((Test-Path -LiteralPath $secureRoot) -and ((Test-Reparse $secureRoot) -or -not (Test-Path -LiteralPath $secureRoot -PathType Container) -or -not (Test-TrustedOwner $secureRoot))) {
+        throw "目录 $secureRoot 已存在但不是管理员拥有的普通目录，拒绝在其中写入以管理员运行的计划任务脚本。未做任何修改。"
+    }
+    if (-not (Test-Path -LiteralPath $secureRoot)) {
+        New-Item -ItemType Directory -Path $secureRoot | Out-Null
+        & icacls.exe $secureRoot /setowner '*S-1-5-32-544' | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "无法设置 $secureRoot 的所有者。未做任何修改。" }
+    }
+    if ((Test-Path -LiteralPath $secureDir) -and ((Test-Reparse $secureDir) -or -not (Test-Path -LiteralPath $secureDir -PathType Container))) {
+        throw "目录 $secureDir 不是普通目录，拒绝写入。未做任何修改。"
+    }
+    New-Item -ItemType Directory -Path $secureDir -Force | Out-Null
+    $userSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    foreach ($dir in @($secureRoot, $secureDir)) {
+        & icacls.exe $dir /setowner '*S-1-5-32-544' | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "无法设置 $dir 的所有者。未做任何修改。" }
+        & icacls.exe $dir /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' "*$($userSid):(OI)(CI)RX" | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "无法锁定 $dir 的访问权限。未做任何修改。" }
+    }
+}
+
+function Remove-SecureDir {
+    if (Test-Path -LiteralPath $secureDir) {
+        if ((Test-Reparse $secureDir) -or -not (Test-TrustedOwner $secureDir)) {
+            Write-Host "警告：$secureDir 不是管理员拥有的普通目录，未自动删除，请手动检查。"
+        } else {
+            Remove-Item -LiteralPath $secureDir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
 
 function Remove-EmptyPolicyKey {
     if (-not (Test-Path -LiteralPath $regKeyPath)) { return }
@@ -91,6 +136,7 @@ function Restore-PreviousState {
         Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction SilentlyContinue
         Write-Host "已删除计划任务 $taskName"
     }
+    Remove-SecureDir
 }
 
 if ($RestoreOnly) {
@@ -108,7 +154,7 @@ if (Test-Path -LiteralPath $backupFile) {
     Write-Host '检测到上次未清理的备份文件；请先运行本脚本加 -RestoreOnly 撤销后再重试。未做任何修改。'
     exit 1
 }
-New-Item -ItemType Directory -Path $stateDir -Force | Out-Null
+Initialize-SecureDir
 
 # 保存原始 HKCU Shell 状态（含 System 键是否存在，便于完全恢复）.
 $keyPresent = Test-Path -LiteralPath $regKeyPath

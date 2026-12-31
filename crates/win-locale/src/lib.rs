@@ -741,4 +741,75 @@ mod tests {
                 .all(|(_, columns)| { columns.iter().all(|value| !value.is_empty()) })
         );
     }
+
+    #[test]
+    fn generated_catalog_matches_the_macro_data_source() {
+        fn unescape_json(text: &str) -> String {
+            let mut out = String::with_capacity(text.len());
+            let mut chars = text.chars();
+            while let Some(ch) = chars.next() {
+                if ch != '\\' {
+                    out.push(ch);
+                    continue;
+                }
+                match chars.next() {
+                    Some('"') => out.push('"'),
+                    Some('\\') => out.push('\\'),
+                    Some('/') => out.push('/'),
+                    Some('b') => out.push('\u{0008}'),
+                    Some('f') => out.push('\u{000C}'),
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some('t') => out.push('\t'),
+                    Some('u') => {
+                        let hex: String = chars.by_ref().take(4).collect();
+                        if let Ok(code) = u32::from_str_radix(&hex, 16)
+                            && let Some(c) = char::from_u32(code)
+                        {
+                            out.push(c);
+                        }
+                    }
+                    Some(other) => out.push(other),
+                    None => break,
+                }
+            }
+            out
+        }
+
+        let data = include_str!("catalog_data.txt");
+        let mut rows: Vec<(String, [String; 9])> = Vec::new();
+        for line in data.lines() {
+            if line.is_empty() {
+                continue;
+            }
+            let fields: Vec<String> = line.split('\t').map(unescape_json).collect();
+            assert_eq!(fields.len(), 10, "row must have 10 columns: {:.40}", line);
+            let mut columns: [String; 9] = Default::default();
+            for (slot, value) in columns.iter_mut().zip(fields.iter().skip(1)) {
+                *slot = value.clone();
+            }
+            rows.push((fields[0].clone(), columns));
+        }
+        rows.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
+        rows.dedup_by(|a, b| a.0 == b.0);
+        assert_eq!(
+            rows.len(),
+            catalog::CATALOG.len(),
+            "catalog_data.txt and catalog.rs have different entry counts"
+        );
+        for (index, ((data_key, data_columns), (catalog_key, catalog_columns))) in
+            rows.iter().zip(catalog::CATALOG.iter()).enumerate()
+        {
+            assert_eq!(
+                data_key, catalog_key,
+                "entry {index}: source string differs between catalog_data.txt and catalog.rs"
+            );
+            for column in 0..9 {
+                assert_eq!(
+                    data_columns[column], catalog_columns[column],
+                    "entry {index} ({data_key:.30}): column {column} differs"
+                );
+            }
+        }
+    }
 }

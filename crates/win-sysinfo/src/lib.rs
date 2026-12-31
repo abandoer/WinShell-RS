@@ -1288,6 +1288,18 @@ pub fn open_path(path: &std::path::Path) -> Result<(), u32> {
     if path_str.trim().is_empty() {
         return Err(87);
     }
+    // A missing local drive path fails fast and deterministically instead of
+    // relying on the launcher thread to report it within 250 ms (the timeout
+    // path returns Ok for slow shell launches such as OpenWith hand-offs).
+    // URLs, shell: names and other non-disk targets skip this check.
+    if matches!(
+        path.components().next(),
+        Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::Disk(_))
+    ) && let Err(err) = std::fs::symlink_metadata(path)
+        && err.kind() == std::io::ErrorKind::NotFound
+    {
+        return Err(err.raw_os_error().unwrap_or(2) as u32);
+    }
     // Files without a registered default handler open the built-in WinShell
     // chooser.  On Windows 11 26H2 the system OpenWith.exe UI can appear with
     // no selectable applications (notably when WinShell replaces Explorer), so
@@ -2179,6 +2191,10 @@ mod tests {
         let missing = std::env::temp_dir().join("win-shell-rs-no-such-file-xyz.txt");
         let err = open_path(&missing);
         assert!(err.is_err(), "missing path should fail to open");
+        // Local missing paths must report failure without the 250 ms timeout race.
+        for _ in 0..5 {
+            assert_eq!(open_path(&missing), Err(2), "missing path must fail fast");
+        }
     }
 
     #[test]

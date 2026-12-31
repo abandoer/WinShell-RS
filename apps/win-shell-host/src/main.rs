@@ -14784,19 +14784,19 @@ fn parse_args() -> Result<HostOptions, String> {
 /// state after the installer migrates and removes the legacy copy, so the
 /// watchdog must recognise both layouts.
 fn production_shell_backup_present(local: Option<&Path>, program_data: Option<&Path>) -> bool {
-    if local.is_some_and(|base| base.join("win-shell-rs").join("shell-backup.txt").is_file()) {
+    let Some(local) = local else {
+        return false;
+    };
+    let state_dir = local.join("win-shell-rs");
+    if state_dir.join("shell-backup.txt").is_file() {
         return true;
     }
-    let Some(backups) = program_data.map(|base| base.join("WinShell-RS").join("backups")) else {
+    let Some(program_data) = program_data else {
         return false;
     };
-    let Ok(entries) = std::fs::read_dir(backups) else {
-        return false;
-    };
-    entries.flatten().any(|entry| {
-        entry.file_type().is_ok_and(|kind| kind.is_dir())
-            && entry.path().join("shell-backup.txt").is_file()
-    })
+    // Only this user's own scope counts: another account's leftover backup would
+    // otherwise arm production restore for a machine state this user never set.
+    win_shell_setup::protected_shell_backup_path_for_state_dir(&state_dir, program_data).is_file()
 }
 
 /// Starts the crash watchdog automatically when the shell is installed in
@@ -16165,14 +16165,26 @@ mod tests {
         ));
         std::fs::remove_file(&stray).unwrap();
 
-        let scope = backups.join("0123456789abcdef");
+        let scope_path =
+            win_shell_setup::protected_shell_backup_path_for_state_dir(&legacy_dir, &program_data);
+        let scope = scope_path.parent().unwrap().to_path_buf();
         std::fs::create_dir_all(&scope).unwrap();
-        std::fs::write(scope.join("shell-backup.txt"), b"protected").unwrap();
+        // Another account's scope directory must not arm this user's watchdog.
+        let other = backups.join("0123456789abcdef");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("shell-backup.txt"), b"other-user").unwrap();
+        if scope != other {
+            assert!(!production_shell_backup_present(
+                Some(&local),
+                Some(&program_data)
+            ));
+        }
+        std::fs::write(&scope_path, b"protected").unwrap();
         assert!(production_shell_backup_present(
             Some(&local),
             Some(&program_data)
         ));
-        assert!(production_shell_backup_present(None, Some(&program_data)));
+        assert!(!production_shell_backup_present(None, Some(&program_data)));
         assert!(!production_shell_backup_present(Some(&local), None));
 
         let _ = std::fs::remove_dir_all(&root);

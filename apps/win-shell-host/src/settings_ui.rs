@@ -745,8 +745,22 @@ fn reg_sz_in(
     path: windows::core::PCWSTR,
     value: windows::core::PCWSTR,
 ) -> Option<String> {
-    let mut buffer = [0u16; 512];
-    let mut size = (buffer.len() * std::mem::size_of::<u16>()) as u32;
+    let mut size = 0u32;
+    let probe = unsafe {
+        RegGetValueW(
+            root,
+            path,
+            value,
+            RRF_RT_REG_SZ,
+            None,
+            None,
+            Some(&mut size),
+        )
+    };
+    if probe.is_err() || !(2..=1 << 20).contains(&size) {
+        return None;
+    }
+    let mut buffer = vec![0u16; size as usize / 2];
     let result = unsafe {
         RegGetValueW(
             root,
