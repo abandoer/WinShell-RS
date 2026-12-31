@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::UI::Shell::{CSIDL_DESKTOPDIRECTORY, CSIDL_PROGRAMS};
 
@@ -52,6 +52,27 @@ fn remove_manifest(install_dir: &Path) -> Result<bool, String> {
             "移除安装清单 {} 失败：{err}",
             path.display()
         )),
+    }
+}
+
+/// Stops the host/watchdog only after the shell registration has been restored.
+/// `win_shellhook.dll` is a system-wide WH_SHELL hook module that Windows maps
+/// into every other GUI process; when the host dies those mappings are only
+/// released when each process next handles hook cleanup messages, so the DLL
+/// can stay locked for a short while after the stop. Retry transient sharing /
+/// access errors instead of reporting the file as a leftover.
+fn remove_file_with_lock_retry(path: &Path, timeout: Duration) -> std::io::Result<()> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match fs::remove_file(path) {
+            Ok(()) => return Ok(()),
+            Err(err)
+                if matches!(err.raw_os_error(), Some(5 | 32 | 33)) && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(150));
+            }
+            Err(err) => return Err(err),
+        }
     }
 }
 
@@ -251,7 +272,7 @@ where
                 }
                 match sha256_file(&path) {
                     Ok((sha256, size)) if sha256 == file.sha256 && size == file.size => {
-                        match fs::remove_file(&path) {
+                        match remove_file_with_lock_retry(&path, Duration::from_secs(6)) {
                             Ok(()) => removed_files.push(file.name.clone()),
                             Err(err) => skipped_files.push(win_locale::tr_format!(
                                 "{}（删除失败：{err}，已保留）",
@@ -439,6 +460,40 @@ mod tests {
         assert!(file.exists(), "modified file must be preserved");
         assert!(summary.manifest_removed);
         assert!(!summary.dir_removed);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn remove_file_retries_until_a_transient_lock_is_released() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = temp_dir("lock-retry");
+        let file = dir.join("win_shellhook.dll");
+        fs::write(&file, b"locked").unwrap();
+        let holder = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
+            .unwrap();
+        let released = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(350));
+            drop(holder);
+        });
+        remove_file_with_lock_retry(&file, Duration::from_secs(3)).unwrap();
+        assert!(!file.exists(), "file must be removed once the lock is gone");
+        released.join().unwrap();
+
+        // A file locked past the timeout is still reported instead of retried forever.
+        fs::write(&file, b"still locked").unwrap();
+        let holder = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&file)
+            .unwrap();
+        let started = Instant::now();
+        let err = remove_file_with_lock_retry(&file, Duration::from_millis(300)).unwrap_err();
+        assert_eq!(err.raw_os_error(), Some(32));
+        assert!(started.elapsed() >= Duration::from_millis(250));
+        drop(holder);
         let _ = fs::remove_dir_all(&dir);
     }
 }

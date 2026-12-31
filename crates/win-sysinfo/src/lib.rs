@@ -65,6 +65,14 @@ pub fn app_args_from(mut args: Vec<String>) -> Vec<String> {
     args
 }
 
+/// True while either Shift key is held. Used by call sites that need the
+/// modifier state at the moment an external (native Shell) context menu
+/// command completes, where GPUI click modifiers are not available.
+pub fn shift_key_down() -> bool {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_SHIFT};
+    (unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) } as u16 & 0x8000) != 0
+}
+
 pub fn app_args() -> Vec<String> {
     let args: Vec<String> = std::env::args().collect();
     let single_exe = std::env::current_exe().is_ok_and(|path| {

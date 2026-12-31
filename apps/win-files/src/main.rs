@@ -197,6 +197,27 @@ enum DeletePrompt {
     EmptyRecycleBin,
 }
 
+/// Chooses the correct confirmation for a delete request. `permanent` is set
+/// by Shift+Delete (keyboard), Shift-click on Delete (command bar / in-app
+/// menu), or Shift held while picking Delete from the native Shell menu.
+/// Inside the Recycle Bin deleting is always permanent; other special views
+/// do not support deleting.
+fn delete_prompt_for(
+    paths: Vec<PathBuf>,
+    permanent: bool,
+    special: Option<SpecialView>,
+) -> Option<DeletePrompt> {
+    if paths.is_empty() {
+        return None;
+    }
+    match special {
+        Some(SpecialView::RecycleBin) => Some(DeletePrompt::PermanentRecycle(paths)),
+        None if permanent => Some(DeletePrompt::PermanentFiles(paths)),
+        None => Some(DeletePrompt::Recycle(paths)),
+        Some(_) => None,
+    }
+}
+
 /// In-app clipboard fallback (mirrors the system CF_HDROP clipboard).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ClipMode {
@@ -438,6 +459,114 @@ const GRID_PAD: f32 = 16.0;
 const GRID_GAP: f32 = 6.0;
 const LIST_COL_WIDTH: f32 = 230.0;
 const LIST_PAD: f32 = 6.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ListHitLayout {
+    Grid,
+    List,
+    Details,
+    Content,
+}
+
+/// Pure geometry for mapping a pointer position onto a visible file entry.
+/// Kept separate from GPUI state so blank-area/marquee boundaries are testable.
+#[derive(Clone, Copy, Debug)]
+struct ListHitTest {
+    layout: ListHitLayout,
+    bounds_x: f32,
+    bounds_y: f32,
+    bounds_w: f32,
+    bounds_h: f32,
+    scroll_x: f32,
+    scroll_y: f32,
+    count: usize,
+    row_height: f32,
+    grid_cell_w: f32,
+    grid_cell_h: f32,
+    grid_cols: usize,
+    list_col_width: f32,
+    list_rows_per_col: usize,
+    list_pad: f32,
+    /// Left padding + content columns width for Details rows.
+    details_width: f32,
+}
+
+impl ListHitTest {
+    fn hit(&self, x: f32, y: f32) -> Option<usize> {
+        if self.count == 0
+            || x < self.bounds_x
+            || x >= self.bounds_x + self.bounds_w
+            || y < self.bounds_y
+            || y >= self.bounds_y + self.bounds_h
+        {
+            return None;
+        }
+        // Row/cell positions are relative to the scrollable content, while the
+        // pointer remains in viewport coordinates.
+        let content_x = x - self.bounds_x - self.scroll_x;
+        let content_y = y - self.bounds_y - self.scroll_y;
+        match self.layout {
+            ListHitLayout::Grid => {
+                let stride_x = self.grid_cell_w + GRID_GAP;
+                let stride_y = self.grid_cell_h + GRID_GAP;
+                let local_x = content_x - GRID_PAD;
+                let local_y = content_y - GRID_PAD;
+                if local_x < 0.0 || local_y < 0.0 {
+                    return None;
+                }
+                let col = (local_x / stride_x).floor() as usize;
+                let row = (local_y / stride_y).floor() as usize;
+                if col >= self.grid_cols.max(1) {
+                    return None;
+                }
+                if local_x - col as f32 * stride_x > self.grid_cell_w
+                    || local_y - row as f32 * stride_y > self.grid_cell_h
+                {
+                    return None;
+                }
+                let index = row * self.grid_cols.max(1) + col;
+                (index < self.count).then_some(index)
+            }
+            ListHitLayout::List => {
+                let local_x = content_x - self.list_pad;
+                let local_y = content_y - self.list_pad;
+                if local_x < 0.0 || local_y < 0.0 || self.list_col_width <= 0.0 {
+                    return None;
+                }
+                let col = (local_x / self.list_col_width).floor() as usize;
+                let row = (local_y / self.row_height).floor() as usize;
+                if row >= self.list_rows_per_col.max(1) {
+                    return None;
+                }
+                let index = col * self.list_rows_per_col.max(1) + row;
+                (index < self.count).then_some(index)
+            }
+            ListHitLayout::Details => {
+                if content_y < 0.0 {
+                    return None;
+                }
+                let index = (content_y / self.row_height).floor() as usize;
+                if index >= self.count {
+                    return None;
+                }
+                // The row box spans the viewport width so the highlight is
+                // full-width, but only the columns themselves select/drag the
+                // item; the blank strip on the right is marquee background.
+                if x > self.bounds_x + self.details_width {
+                    return None;
+                }
+                Some(index)
+            }
+            ListHitLayout::Content => {
+                if content_y < 0.0 {
+                    return None;
+                }
+                let index = (content_y / self.row_height).floor() as usize;
+                (index < self.count).then_some(index)
+            }
+        }
+    }
+}
 
 /// Tab width is computed deterministically so drag-to-tab hit testing can reuse
 /// the same layout arithmetic without recording paint bounds.
@@ -2281,6 +2410,7 @@ impl FileExplorerApp {
         path: PathBuf,
         is_dir: bool,
         mods: Modifiers,
+        click_position: Option<Point<Pixels>>,
         cx: &mut Context<Self>,
     ) {
         // A drag ends with a mouse-up that may still synthesize a click on the
@@ -2288,6 +2418,15 @@ impl FileExplorerApp {
         if self
             .suppress_click_until
             .is_some_and(|until| Instant::now() < until)
+        {
+            return;
+        }
+        // Clicks in the empty area to the right of the Details columns belong
+        // to the background (marquee), not to the row whose full-width box
+        // happens to be underneath the pointer. This PC uses a custom tile
+        // layout, so the list hit-test geometry does not apply there.
+        if self.tabs[self.active].special != Some(SpecialView::ThisPc)
+            && click_position.is_some_and(|position| self.entry_hit_at(position).is_none())
         {
             return;
         }
@@ -2378,24 +2517,14 @@ impl FileExplorerApp {
     }
 
     fn start_marquee(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
-        let Some(bounds) = self.list_bounds.get() else {
+        if self.list_bounds.get().is_none() {
             return;
-        };
-        let rows = self.visible_entries().len();
-        let y = event.position.y / px(1.0);
-        let top = bounds.origin.y / px(1.0);
-        let scroll_y = self.scroll_offset_y();
-        let bottom = if self.is_grid_view() {
-            let cols = self.grid_columns();
-            let rows = rows.div_ceil(cols);
-            let (_, cell_h) = self.grid_cell_size();
-            top + scroll_y + GRID_PAD * 2.0 + rows as f32 * (cell_h + GRID_GAP)
-        } else {
-            top + scroll_y + rows as f32 * self.row_height()
-        };
-        // Clicks on a row/cell are handled by that item; only empty area below
-        // the last item starts a rubber-band selection (and clears selection).
-        if y >= top + scroll_y && y < bottom {
+        }
+        // Clicks on a row/cell are handled by that item; any empty area —
+        // below the last row, between cells, or to the right of the Details
+        // columns/grid cells — starts a rubber-band selection (and clears the
+        // selection unless Ctrl is held).
+        if self.entry_hit_at(event.position).is_some() {
             return;
         }
         let ctrl = event.modifiers.control;
@@ -2508,9 +2637,78 @@ impl FileExplorerApp {
     }
 
     fn finish_marquee(&mut self, cursor: Point<Pixels>, cx: &mut Context<Self>) {
+        let moved = self
+            .marquee
+            .as_ref()
+            .is_some_and(|marquee| marquee.start != marquee.current);
         self.apply_marquee(cursor, cx);
         self.marquee = None;
+        if moved {
+            // Suppress the synthetic row click that can follow a drag that
+            // started in the blank right side of a full-width row.
+            self.suppress_click_until = Some(Instant::now() + Duration::from_millis(250));
+        }
         cx.notify();
+    }
+
+    fn details_row_content_width(&self) -> f32 {
+        let scale = self.zoom_scale();
+        let gap = (12.0 * scale).max(8.0);
+        let in_recycle = self.tabs[self.active].special == Some(SpecialView::RecycleBin);
+        let mut width = self.name_col_width();
+        if in_recycle && self.show_col_origin {
+            width += gap + self.origin_col_width();
+        }
+        if self.show_col_modified {
+            width += gap + self.scaled_col_width(0);
+        }
+        if self.show_col_type {
+            width += gap + self.scaled_col_width(1);
+        }
+        if self.show_col_size {
+            width += gap + self.scaled_col_width(2);
+        }
+        width
+    }
+
+    /// Returns the visible entry index whose clickable hit-box contains the
+    /// window-space position, or `None` for blank background.
+    fn entry_hit_at(&self, position: Point<Pixels>) -> Option<usize> {
+        let bounds = self.list_bounds.get()?;
+        let mode = self.effective_view_mode();
+        let layout = if mode.is_grid() {
+            ListHitLayout::Grid
+        } else if mode == ViewMode::List {
+            ListHitLayout::List
+        } else if mode == ViewMode::Details {
+            ListHitLayout::Details
+        } else {
+            ListHitLayout::Content
+        };
+        let (cell_w, cell_h) = self.grid_cell_size();
+        let geometry = ListHitTest {
+            layout,
+            bounds_x: bounds.origin.x / px(1.0),
+            bounds_y: bounds.origin.y / px(1.0),
+            bounds_w: bounds.size.width / px(1.0),
+            bounds_h: bounds.size.height / px(1.0),
+            scroll_x: self.grid_scroll.offset().x / px(1.0),
+            scroll_y: self.scroll_offset_y(),
+            count: self.visible_entries().len(),
+            row_height: self.row_height(),
+            grid_cell_w: cell_w,
+            grid_cell_h: cell_h,
+            grid_cols: self.grid_columns(),
+            list_col_width: self.list_column_width(),
+            list_rows_per_col: self.list_rows_per_col(),
+            list_pad: LIST_PAD * self.zoom_scale(),
+            details_width: if layout == ListHitLayout::Details {
+                16.0 + self.details_row_content_width()
+            } else {
+                0.0
+            },
+        };
+        geometry.hit(position.x / px(1.0), position.y / px(1.0))
     }
 
     // -----------------------------------------------------------------------
@@ -4061,8 +4259,9 @@ impl FileExplorerApp {
                                 &paths, screen_x, screen_y, true,
                             ) {
                                 Ok(item_action) => {
+                                    let shift = win_sysinfo::shift_key_down();
                                     let deleted = detect_native_deleted_paths(&paths);
-                                    Ok((None, item_action, deleted, paths, Vec::new()))
+                                    Ok((None, item_action, deleted, paths, Vec::new(), shift))
                                 }
                                 Err(code) => Err(code),
                             }
@@ -4085,7 +4284,7 @@ impl FileExplorerApp {
                                 } else {
                                     Vec::new()
                                 };
-                                (action, None, Vec::new(), Vec::new(), created)
+                                (action, None, Vec::new(), Vec::new(), created, false)
                             })
                         }
                     }
@@ -4093,9 +4292,9 @@ impl FileExplorerApp {
                 .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match result {
-                    Ok((action, item_action, deleted, menu_paths, created)) => {
+                    Ok((action, item_action, deleted, menu_paths, created, shift)) => {
                         if let Some(win_fs::ShellItemAction::Delete) = item_action {
-                            this.begin_delete_paths(menu_paths, false, cx);
+                            this.begin_delete_paths(menu_paths, shift, cx);
                             cx.notify();
                             return;
                         }
@@ -4204,7 +4403,13 @@ impl FileExplorerApp {
         cx.notify();
     }
 
-    fn run_menu_action(&mut self, action: MenuAction, window: &mut Window, cx: &mut Context<Self>) {
+    fn run_menu_action(
+        &mut self,
+        action: MenuAction,
+        shift: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.context_menu = None;
         match action {
             MenuAction::Open => {
@@ -4230,7 +4435,7 @@ impl FileExplorerApp {
             MenuAction::Copy => self.copy_selected(false, cx),
             MenuAction::Paste => self.paste_clipboard(window, cx),
             MenuAction::Rename => self.begin_rename(window, cx),
-            MenuAction::Delete => self.begin_delete(cx),
+            MenuAction::Delete => self.begin_delete_mode(shift, cx),
             MenuAction::RestoreRecycle => self.restore_selected_recycle(window, cx),
             MenuAction::EmptyRecycleBin => {
                 if !self.visible_entries().is_empty() {
@@ -4318,18 +4523,19 @@ impl FileExplorerApp {
                                         0,
                                         win_fs::ShellBackgroundMenuState::default(),
                                     )
-                                    .map(|action| (action, None, Vec::new(), Vec::new()))
+                                    .map(|action| (action, None, Vec::new(), Vec::new(), false))
                                 } else {
                                     win_fs::run_folder_background_context_menu_with_state(
                                         &folder, 0, 0, menu_state,
                                     )
-                                    .map(|action| (action, None, Vec::new(), Vec::new()))
+                                    .map(|action| (action, None, Vec::new(), Vec::new(), false))
                                 }
                             } else {
                                 match win_fs::run_shell_items_context_menu(&paths, 0, 0, true) {
                                     Ok(item_action) => {
+                                        let shift = win_sysinfo::shift_key_down();
                                         let deleted = detect_native_deleted_paths(&paths);
-                                        Ok((None, item_action, deleted, paths))
+                                        Ok((None, item_action, deleted, paths, shift))
                                     }
                                     Err(code) => Err(code),
                                 }
@@ -4338,9 +4544,9 @@ impl FileExplorerApp {
                         .await;
                     let _ = this.update_in(cx, |this, window, cx| {
                         match result {
-                            Ok((action, item_action, deleted, menu_paths)) => {
+                            Ok((action, item_action, deleted, menu_paths, shift)) => {
                                 if let Some(win_fs::ShellItemAction::Delete) = item_action {
-                                    this.begin_delete_paths(menu_paths, false, cx);
+                                    this.begin_delete_paths(menu_paths, shift, cx);
                                     cx.notify();
                                     return;
                                 }
@@ -5770,23 +5976,13 @@ impl FileExplorerApp {
         if paths.is_empty() {
             return;
         }
-        match self.tabs[self.active].special {
-            Some(SpecialView::RecycleBin) => {
-                self.delete_prompt = Some(DeletePrompt::PermanentRecycle(paths));
-            }
-            None if permanent => {
-                self.delete_prompt = Some(DeletePrompt::PermanentFiles(paths));
-            }
-            None => {
-                self.delete_prompt = Some(DeletePrompt::Recycle(paths));
-            }
-            Some(_) => {
-                self.action_message =
-                    Some((win_locale::tr("无法在此位置删除项目").to_string(), false));
-                cx.notify();
-                return;
-            }
-        }
+        let Some(prompt) = delete_prompt_for(paths, permanent, self.tabs[self.active].special)
+        else {
+            self.action_message = Some((win_locale::tr("无法在此位置删除项目").to_string(), false));
+            cx.notify();
+            return;
+        };
+        self.delete_prompt = Some(prompt);
         self.pending = PendingOp::None;
         self.context_menu = None;
         self.history_open = false;
@@ -6620,12 +6816,15 @@ impl FileExplorerApp {
         action: F,
     ) -> AnyElement
     where
-        F: Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        F: Fn(&mut Self, bool, &mut Window, &mut Context<Self>) + 'static,
     {
         let click = cx.listener(
-            move |this: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| {
+            move |this: &mut Self,
+                  event: &ClickEvent,
+                  window: &mut Window,
+                  cx: &mut Context<Self>| {
                 if enabled {
-                    action(this, window, cx);
+                    action(this, event.modifiers().shift, window, cx);
                 }
             },
         );
@@ -6861,7 +7060,7 @@ impl FileExplorerApp {
                 ),
                 has_selection,
                 cx,
-                |this, _, cx| this.copy_selected(true, cx),
+                |this, _, _, cx| this.copy_selected(true, cx),
             )))
             .child(self.command_icon_button(
                 "cmd-copy",
@@ -6874,7 +7073,7 @@ impl FileExplorerApp {
                 ),
                 has_selection,
                 cx,
-                |this, _, cx| this.copy_selected(false, cx),
+                |this, _, _, cx| this.copy_selected(false, cx),
             ))
             .child(self.command_icon_button(
                 "cmd-paste",
@@ -6887,7 +7086,7 @@ impl FileExplorerApp {
                 ),
                 has_clipboard,
                 cx,
-                |this, window, cx| this.paste_clipboard(window, cx),
+                |this, _, window, cx| this.paste_clipboard(window, cx),
             ))
             .child(self.command_icon_button(
                 "cmd-rename",
@@ -6900,7 +7099,7 @@ impl FileExplorerApp {
                 ),
                 has_selection,
                 cx,
-                |this, window, cx| this.begin_rename(window, cx),
+                |this, _, window, cx| this.begin_rename(window, cx),
             ))
             .child(self.command_icon_button(
                 "cmd-share",
@@ -6913,14 +7112,14 @@ impl FileExplorerApp {
                 ),
                 has_selection,
                 cx,
-                |this, _, cx| this.share_selected(cx),
+                |this, _, _, cx| this.share_selected(cx),
             ))
             .child(self.command_icon_button(
                 "cmd-delete",
                 svg_icon(IC_CMD_DELETE, 16., cmd_base).into_any_element(),
                 has_selection,
                 cx,
-                |this, _, cx| this.begin_delete(cx),
+                |this, shift, _, cx| this.begin_delete_mode(shift, cx),
             ))
             .child(div().ml(px(-1.)).child(self.command_bar_separator()))
             .child(
@@ -6983,7 +7182,7 @@ impl FileExplorerApp {
                 svg_icon(IC_CMD_MORE, 16., p.text).into_any_element(),
                 true,
                 cx,
-                |this, _, cx| this.toggle_toolbar_menu(ToolbarMenuKind::More, cx),
+                |this, _, _, cx| this.toggle_toolbar_menu(ToolbarMenuKind::More, cx),
             )))
             .child(div().flex_1())
             .child(
@@ -8659,7 +8858,7 @@ impl FileExplorerApp {
             .hover(|s| s.bg(themed_rgba(0xffffff10)))
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 let mods = event.modifiers();
-                this.handle_row_click(path_click.clone(), true, mods, cx)
+                this.handle_row_click(path_click.clone(), true, mods, event.mouse_position(), cx)
             }))
             .on_mouse_down(
                 MouseButton::Right,
@@ -9492,16 +9691,21 @@ impl FileExplorerApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                    this.begin_drag_candidate(path_down.clone(), event.position);
+                    if this.entry_hit_at(event.position).is_some() {
+                        this.begin_drag_candidate(path_down.clone(), event.position);
+                    }
                 }),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 let mods = event.modifiers();
-                this.handle_row_click(path_click.clone(), is_dir, mods, cx)
+                this.handle_row_click(path_click.clone(), is_dir, mods, event.mouse_position(), cx)
             }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if this.entry_hit_at(event.position).is_none() {
+                        return;
+                    }
                     cx.stop_propagation();
                     let tab = &mut this.tabs[this.active];
                     if !tab.selected.iter().any(|p| p == &path_menu) {
@@ -9703,16 +9907,21 @@ impl FileExplorerApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                    this.begin_drag_candidate(path_down.clone(), event.position);
+                    if this.entry_hit_at(event.position).is_some() {
+                        this.begin_drag_candidate(path_down.clone(), event.position);
+                    }
                 }),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 let mods = event.modifiers();
-                this.handle_row_click(path_click.clone(), is_dir, mods, cx)
+                this.handle_row_click(path_click.clone(), is_dir, mods, event.mouse_position(), cx)
             }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if this.entry_hit_at(event.position).is_none() {
+                        return;
+                    }
                     cx.stop_propagation();
                     let tab = &mut this.tabs[this.active];
                     if !tab.selected.iter().any(|p| p == &path_menu) {
@@ -9893,16 +10102,21 @@ impl FileExplorerApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, _| {
-                    this.begin_drag_candidate(path_down.clone(), event.position);
+                    if this.entry_hit_at(event.position).is_some() {
+                        this.begin_drag_candidate(path_down.clone(), event.position);
+                    }
                 }),
             )
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 let mods = event.modifiers();
-                this.handle_row_click(path_click.clone(), is_dir, mods, cx)
+                this.handle_row_click(path_click.clone(), is_dir, mods, event.mouse_position(), cx)
             }))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    if this.entry_hit_at(event.position).is_none() {
+                        return;
+                    }
                     cx.stop_propagation();
                     let tab = &mut this.tabs[this.active];
                     if !tab.selected.iter().any(|p| p == &path_menu) {
@@ -10006,8 +10220,8 @@ impl FileExplorerApp {
             .when(enabled, |d| {
                 d.cursor_pointer()
                     .hover(|s| s.bg(themed_rgba(0xffffff16)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.run_menu_action(action, window, cx)
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        this.run_menu_action(action, event.modifiers().shift, window, cx)
                     }))
             })
             .child(
@@ -11505,10 +11719,10 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        ContextMenuKind, FileExplorerApp, NativeContextMenuRequest, SpecialView,
-        absolutize_path_args, is_wsl_unc_path, native_context_menu_request_for, nav_path_label,
-        optional_nav_visibility, partition_initial_targets, resolve_cli_path,
-        select_icon_font_for_fonts_dir,
+        ContextMenuKind, DeletePrompt, FileExplorerApp, ListHitLayout, ListHitTest,
+        NativeContextMenuRequest, SpecialView, absolutize_path_args, delete_prompt_for,
+        is_wsl_unc_path, native_context_menu_request_for, nav_path_label, optional_nav_visibility,
+        partition_initial_targets, resolve_cli_path, select_icon_font_for_fonts_dir,
     };
 
     #[test]
@@ -11654,6 +11868,114 @@ mod tests {
             "512 MB"
         );
         assert_eq!(FileExplorerApp::format_capacity_short(512), "512 字节");
+    }
+
+    #[test]
+    fn delete_prompts_follow_shift_and_location() {
+        use std::path::PathBuf;
+        let paths = vec![PathBuf::from(r"C:\Users\example\Documents\a.txt")];
+
+        // Plain Delete in a normal folder recycles; Shift forces permanent.
+        assert!(matches!(
+            delete_prompt_for(paths.clone(), false, None),
+            Some(DeletePrompt::Recycle(_))
+        ));
+        assert!(matches!(
+            delete_prompt_for(paths.clone(), true, None),
+            Some(DeletePrompt::PermanentFiles(_))
+        ));
+        // Anything deleted inside the Recycle Bin is already permanent.
+        assert!(matches!(
+            delete_prompt_for(paths.clone(), false, Some(SpecialView::RecycleBin)),
+            Some(DeletePrompt::PermanentRecycle(_))
+        ));
+        // Unsupported special pages and empty selections do nothing.
+        assert_eq!(
+            delete_prompt_for(paths, false, Some(SpecialView::ThisPc)),
+            None
+        );
+        assert_eq!(delete_prompt_for(Vec::new(), true, None), None);
+    }
+
+    #[test]
+    fn hit_test_excludes_blank_right_strip_for_details_marquee() {
+        let details = ListHitTest {
+            layout: ListHitLayout::Details,
+            bounds_x: 100.0,
+            bounds_y: 50.0,
+            bounds_w: 800.0,
+            bounds_h: 600.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+            count: 5,
+            row_height: 28.0,
+            grid_cell_w: 0.0,
+            grid_cell_h: 0.0,
+            grid_cols: 1,
+            list_col_width: 0.0,
+            list_rows_per_col: 1,
+            list_pad: 0.0,
+            // 16px row padding + 400px of columns.
+            details_width: 416.0,
+        };
+        // Over a row's columns: hit.
+        assert_eq!(details.hit(200.0, 60.0), Some(0));
+        assert_eq!(details.hit(100.0 + 416.0, 50.0 + 2.0 * 28.0 + 5.0), Some(2));
+        // Blank area to the right of the last column belongs to the marquee.
+        assert_eq!(details.hit(600.0, 60.0), None);
+        assert_eq!(details.hit(100.0 + 416.0 + 0.5, 60.0), None);
+        // Blank space below the last entry also belongs to the marquee.
+        assert_eq!(details.hit(200.0, 50.0 + 5.0 * 28.0), None);
+    }
+
+    #[test]
+    fn hit_test_reports_blank_gaps_in_grid_and_list_views() {
+        let mut grid = ListHitTest {
+            layout: ListHitLayout::Grid,
+            bounds_x: 0.0,
+            bounds_y: 0.0,
+            bounds_w: 800.0,
+            bounds_h: 600.0,
+            scroll_x: 0.0,
+            scroll_y: 0.0,
+            count: 4,
+            row_height: 0.0,
+            grid_cell_w: 100.0,
+            grid_cell_h: 100.0,
+            grid_cols: 3,
+            list_col_width: 0.0,
+            list_rows_per_col: 1,
+            list_pad: 0.0,
+            details_width: 0.0,
+        };
+        assert_eq!(grid.hit(21.0, 21.0), Some(0));
+        assert_eq!(grid.hit(16.0 + 2.0 * 106.0 + 5.0, 21.0), Some(2));
+        // Gap between cells and the right edge beyond the last column.
+        assert_eq!(grid.hit(16.0 + 102.0, 21.0), None);
+        assert_eq!(grid.hit(16.0 + 3.0 * 106.0, 21.0), None);
+        // Row 1 / col 0 exists; an empty trailing cell does not.
+        assert_eq!(grid.hit(21.0, 16.0 + 106.0 + 5.0), Some(3));
+        assert_eq!(grid.hit(16.0 + 106.0 + 5.0, 16.0 + 106.0 + 5.0), None);
+
+        grid.layout = ListHitLayout::List;
+        grid.count = 5;
+        grid.row_height = 24.0;
+        grid.list_col_width = 230.0;
+        grid.list_rows_per_col = 3;
+        grid.list_pad = 6.0;
+        grid.bounds_x = 10.0;
+        grid.bounds_y = 20.0;
+        assert_eq!(grid.hit(26.0, 36.0), Some(0));
+        assert_eq!(grid.hit(26.0, 20.0 + 6.0 + 2.0 * 24.0 + 5.0), Some(2));
+        assert_eq!(grid.hit(10.0 + 6.0 + 230.0 + 5.0, 36.0), Some(3));
+        assert_eq!(
+            grid.hit(10.0 + 6.0 + 230.0 + 5.0, 20.0 + 6.0 + 24.0 + 5.0),
+            Some(4)
+        );
+        // Row 2 of column 1 is past the final entry.
+        assert_eq!(grid.hit(10.0 + 6.0 + 230.0 + 5.0, 79.0), None);
+        // Column 2 has no entries.
+        assert_eq!(grid.hit(10.0 + 6.0 + 2.0 * 230.0 + 5.0, 36.0), None);
     }
 
     #[test]

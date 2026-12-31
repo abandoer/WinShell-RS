@@ -1176,9 +1176,22 @@ unsafe fn do_uninstall(hwnd: HWND) {
                 );
                 let skipped = summary.skipped_files.len() + summary.skipped_shortcuts.len();
                 if skipped > 0 {
+                    let mut items: Vec<&str> = summary
+                        .skipped_files
+                        .iter()
+                        .chain(summary.skipped_shortcuts.iter())
+                        .map(String::as_str)
+                        .collect();
+                    let extra = items.len().saturating_sub(3);
+                    items.truncate(3);
                     status.push_str(&win_locale::tr_format!(
-                        " 保留 {skipped} 项（被修改、被占用或非本安装器创建）。"
+                        " 已保留 {skipped} 项：{}",
+                        items.join("；")
                     ));
+                    if extra > 0 {
+                        status.push_str(&win_locale::tr_format!(" 等 {extra} 项"));
+                    }
+                    status.push('。');
                 }
                 if summary.dir_removed {
                     status.push_str(win_locale::tr(" 空安装目录已删除。"));
